@@ -160,6 +160,8 @@ a:hover { text-decoration: underline; }
 .alert-success { color: var(--success); background: var(--success-soft); border-color: color-mix(in srgb, var(--success) 25%, transparent); }
 .alert p { color: var(--foreground); }
 .alert strong { font-weight: 600; }
+/* Link trong câu: nới vùng chạm lên 44px mà không đẩy dòng (padding dọc của phần tử inline không đổi chiều cao dòng) */
+.alert a { padding: 13px 0; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---------- Badge ---------- */
 .badge {
