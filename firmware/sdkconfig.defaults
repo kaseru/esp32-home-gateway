@@ -34,3 +34,7 @@ CONFIG_ESP_TIMER_TASK_STACK_SIZE=4096
 
 # Cập nhật firmware qua web: tự quay về bản cũ nếu bản mới không chạy ổn
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Đo % CPU theo task (trang Cài đặt → Hệ thống)
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

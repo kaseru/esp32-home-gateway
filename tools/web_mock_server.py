@@ -138,7 +138,11 @@ def status():
                      "idf": "v5.5.1", "zigbee": "v2.1.1-880a203a-a8d152dd", "build_id": "3f9a1c0e7b2d4a61",
                      "partition": s["fw"]["partition"], "pending_verify": False},
         "system": {"chip": "ESP32-C6 rev v0.2", "mac": "ac:eb:e6:da:5b:74", "uptime_s": int(time.time() - BOOT) + 93784,
-                   "heap_free": 302112, "heap_min": 287440, "reset_reason": "Cắm điện"},
+                   "heap_free": 198700, "heap_min": 186396, "reset_reason": "Cắm điện",
+                   "heap_total": 354872, "heap_largest": 180224, "cpu_pct": 3.4 if s["scenario"] != "mesh" else 12.6,
+                   "temp_c": 41.5 if s["scenario"] != "mesh" else 63.2,
+                   "tasks": [{"name": "wifi", "pct": 1.9}, {"name": "zigbee_main", "pct": 0.8}, {"name": "httpd", "pct": 0.4}],
+                   "flash_size": 16777216, "app_size": 1549296, "app_partition_size": 4194304, "nvs_used": 118, "nvs_total": 4032},
         "wifi": s["wifi"],
         "zigbee": {"state": "off" if s["wifi"]["ap"]["active"] else "running",  # chế độ cài đặt: Zigbee tạm tắt
                    "channel": 15, "pan_id": 0x327A, "ext_pan_id": "ac:eb:e6:ff:fe:da:5b:74",

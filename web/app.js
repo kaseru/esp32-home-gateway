@@ -38,6 +38,8 @@ const ICONS = {
   thermometer: '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/>',
   droplet: '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
   'battery-low': '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/><line x1="6" x2="6" y1="11" y2="13"/>',
+  'memory-stick': '<path d="M6 19v-3"/><path d="M10 19v-3"/><path d="M14 19v-3"/><path d="M18 19v-3"/><path d="M8 11V9"/><path d="M16 11V9"/><path d="M12 11V9"/><path d="M2 15h20"/><path d="M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v1.1a2 2 0 0 0 0 3.837V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5.1a2 2 0 0 0 0-3.837Z"/>',
+  'hard-drive': '<line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/>',
   pen: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
 };
 const ic = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -749,7 +751,8 @@ function pageSettings() {
   </section>`;
   const sysGroup = `<section class="card" aria-labelledby="g-sys">
     <div class="group-head"><div class="group-icon">${ic('cpu', 'icon-20')}</div>
-      <div class="grow"><h2 class="group-title" id="g-sys">Hệ thống</h2><p class="group-desc">Phiên bản firmware, phần cứng và tình trạng bộ nhớ</p></div></div>
+      <div class="grow"><h2 class="group-title" id="g-sys">Hệ thống</h2><p class="group-desc">Tình trạng phần cứng của hub, cập nhật 5 giây một lần</p></div></div>
+    ${hwStats(sys)}
     <dl class="rows" style="margin:0">
       <div class="row"><dt>Firmware</dt><dd><span class="chip-mono">${esc(fw.version)}</span><span class="muted">build ${esc(fw.build)}</span>${fw.pending_verify ? '<span class="badge badge-warning">Đang chạy thử</span>' : ''}</dd></div>
       <div class="row"><dt>ESP-IDF</dt><dd class="mono">${esc(fw.idf)}</dd></div>
@@ -757,7 +760,9 @@ function pageSettings() {
       <div class="row"><dt>Chip</dt><dd>${esc(sys.chip)}</dd></div>
       <div class="row"><dt>MAC</dt><dd><span class="chip-mono">${esc(sys.mac)}</span></dd></div>
       <div class="row"><dt>Thời gian chạy</dt><dd class="num">${fmtUptime(sys.uptime_s)}</dd></div>
-      <div class="row"><dt>RAM trống</dt><dd class="num">${fmtKB(sys.heap_free)} <span class="muted">(thấp nhất ${fmtKB(sys.heap_min)})</span></dd></div>
+      ${sys.tasks?.length ? `<div class="row"><dt>Dùng CPU nhiều nhất</dt><dd>${sys.tasks.slice(0, 3).map((t) => `<span class="chip-mono">${esc(t.name)}</span><span class="muted num">${nf1.format(t.pct)}%</span>`).join('')}</dd></div>` : ''}
+      ${sys.flash_size ? `<div class="row"><dt>Bộ nhớ flash</dt><dd class="num">${fmtMB(sys.flash_size)}${sys.app_size ? `<span class="muted">firmware ${fmtMB(sys.app_size)} / vùng ${fmtMB(sys.app_partition_size)}</span>` : ''}</dd></div>` : ''}
+      ${sys.nvs_total ? `<div class="row"><dt>Bộ nhớ cài đặt (NVS)</dt><dd class="num">${pct(sys.nvs_used, sys.nvs_total)}% <span class="muted">${nf.format(sys.nvs_used)} / ${nf.format(sys.nvs_total)} mục</span></dd></div>` : ''}
       <div class="row"><dt>Lần khởi động gần nhất</dt><dd>${esc(sys.reset_reason)}</dd></div>
     </dl>
     <div class="group-foot">
@@ -766,6 +771,31 @@ function pageSettings() {
     </div>
   </section>`;
   return head + `<div class="grid-2"><div class="stack">${wifiGroup}</div><div class="stack">${secGroup}</div></div>${sysGroup}`;
+}
+
+/* ---------- Phần cứng hub ---------- */
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+function hwTile(icon, label, value, bar, level, sub) {
+  return `<div class="hw-tile">
+    <span class="metric-label">${ic(icon)}${label}</span>
+    <span class="metric-value num">${value}</span>
+    ${bar != null ? `<div class="progress progress-sm ${level}" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(bar)}"><div class="progress-bar" style="width:${Math.min(100, Math.max(2, bar))}%"></div></div>` : ''}
+    <span class="hint">${sub}</span>
+  </div>`;
+}
+function hwStats(sys) {
+  const ramUsed = sys.heap_total ? pct(sys.heap_total - sys.heap_free, sys.heap_total) : null;
+  const cpu = sys.cpu_pct;
+  const t = sys.temp_c;
+  const tLevel = t == null ? '' : t >= 75 ? 'is-error' : t >= 60 ? 'is-warning' : '';
+  const tText = t == null ? 'Chưa đọc được' : t >= 75 ? 'Quá nóng, để mạch nơi thoáng' : t >= 60 ? 'Hơi nóng' : 'Bình thường';
+  const app = sys.app_size && sys.app_partition_size ? pct(sys.app_size, sys.app_partition_size) : null;
+  return `<div class="hw-stats">
+    ${hwTile('cpu', 'CPU', cpu == null ? '—' : `${nf1.format(cpu)} %`, cpu, cpu >= 80 ? 'is-warning' : '', cpu == null ? 'Đang đo…' : 'Trung bình 5 giây')}
+    ${ramUsed == null ? '' : hwTile('memory-stick', 'RAM', `${ramUsed} %`, ramUsed, ramUsed >= 85 ? 'is-warning' : '', `Trống ${fmtKB(sys.heap_free)} / ${fmtKB(sys.heap_total)}`)}
+    ${hwTile('thermometer', 'Nhiệt độ chip', t == null ? '—' : `${nf1.format(t)} °C`, t == null ? null : (t / 80) * 100, tLevel, tText)}
+    ${app == null ? '' : hwTile('hard-drive', 'Vùng firmware', `${app} %`, app, app >= 90 ? 'is-warning' : '', `${fmtMB(sys.app_size)} / ${fmtMB(sys.app_partition_size)}`)}
+  </div>`;
 }
 
 /* ---------- Dialog ---------- */

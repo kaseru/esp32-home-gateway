@@ -17,12 +17,18 @@
 #include "esp_http_server.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
+#include "esp_flash.h"
+#include "esp_heap_caps.h"
+#include "esp_image_format.h"
 #include "esp_mac.h"
+#include "esp_ota_ops.h"
+#include "nvs.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_zigbee_version.h"
 
 #include "auth.h"
+#include "hw_mon.h"
 #include "ota_mgr.h"
 #include "sys_util.h"
 #include "web_files.h"
@@ -324,6 +330,40 @@ static esp_err_t h_status(httpd_req_t *req)
     cJSON_AddNumberToObject(sys, "heap_free", esp_get_free_heap_size());
     cJSON_AddNumberToObject(sys, "heap_min", esp_get_minimum_free_heap_size());
     cJSON_AddStringToObject(sys, "reset_reason", sys_reset_reason_str(esp_reset_reason()));
+    cJSON_AddNumberToObject(sys, "heap_total", heap_caps_get_total_size(MALLOC_CAP_DEFAULT));
+    cJSON_AddNumberToObject(sys, "heap_largest", heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
+
+    hw_mon_stats_t hw;
+    hw_mon_get(&hw);
+    if (hw.cpu_pct >= 0) cJSON_AddNumberToObject(sys, "cpu_pct", (int)(hw.cpu_pct * 10 + 0.5f) / 10.0);
+    else cJSON_AddNullToObject(sys, "cpu_pct");
+    if (hw.temp_c > -100) cJSON_AddNumberToObject(sys, "temp_c", (int)(hw.temp_c * 10 + 0.5f) / 10.0);
+    else cJSON_AddNullToObject(sys, "temp_c");
+    cJSON *top = cJSON_AddArrayToObject(sys, "tasks");
+    for (int i = 0; i < hw.top_count; i++) {
+        cJSON *t = cJSON_CreateObject();
+        cJSON_AddStringToObject(t, "name", hw.top[i].name);
+        cJSON_AddNumberToObject(t, "pct", (int)(hw.top[i].pct * 10 + 0.5f) / 10.0);
+        cJSON_AddItemToArray(top, t);
+    }
+
+    uint32_t flash = 0;
+    esp_flash_get_size(NULL, &flash);
+    cJSON_AddNumberToObject(sys, "flash_size", flash);
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    static uint32_t        s_app_size; /* đọc cả ảnh firmware để đo nên chỉ làm một lần */
+    if (!s_app_size) {
+        esp_partition_pos_t  pos = {.offset = run->address, .size = run->size};
+        esp_image_metadata_t meta;
+        if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &meta) == ESP_OK) s_app_size = meta.image_len;
+    }
+    if (s_app_size) cJSON_AddNumberToObject(sys, "app_size", s_app_size);
+    cJSON_AddNumberToObject(sys, "app_partition_size", run->size);
+    nvs_stats_t nvs;
+    if (nvs_get_stats(NULL, &nvs) == ESP_OK) {
+        cJSON_AddNumberToObject(sys, "nvs_used", nvs.used_entries);
+        cJSON_AddNumberToObject(sys, "nvs_total", nvs.total_entries);
+    }
 
     cJSON_AddItemToObject(o, "wifi", wifi_json());
     cJSON_AddItemToObject(o, "zigbee", zigbee_json());

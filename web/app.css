@@ -449,3 +449,12 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .metric .badge { justify-self: start; }
 /* Màn hẹp: dòng có số đo thì bỏ huy hiệu sóng cho đỡ chật (sóng vẫn xem trong hộp thoại) */
 @media (max-width: 559px) { .list-btn .reading + .badge.plain { display: none; } }
+
+/* ---------- Phần cứng hub ---------- */
+.hw-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 16px 20px; border-top: 1px solid var(--border); }
+@media (min-width: 900px) { .hw-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
+.hw-tile { display: grid; gap: 6px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--card); min-width: 0; }
+.hw-tile .metric-value { font-size: 24px; }
+.progress-sm { height: 6px; }
+.progress.is-warning .progress-bar { background: var(--warning); }
+.progress.is-error .progress-bar { background: var(--destructive); }

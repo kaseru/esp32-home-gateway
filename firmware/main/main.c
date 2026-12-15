@@ -5,6 +5,7 @@
 #include "app_console.h"
 #include "auth.h"
 #include "web_server.h"
+#include "hw_mon.h"
 #include "ota_mgr.h"
 #include "zb_devices.h"
 #include "wifi_mgr.h"
@@ -32,6 +33,7 @@ void app_main(void)
     init_nvs();
     ESP_ERROR_CHECK(auth_init());
     ESP_ERROR_CHECK(zb_devices_init());
+    hw_mon_start();
     ESP_ERROR_CHECK(wifi_mgr_start());
     ESP_ERROR_CHECK(web_server_start());
     ESP_ERROR_CHECK(app_console_start());
