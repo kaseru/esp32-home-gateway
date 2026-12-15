@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
@@ -19,6 +20,7 @@
 #include "auth.h"
 #include "sys_util.h"
 #include "wifi_mgr.h"
+#include "zb_devices.h"
 #include "zb_gateway.h"
 
 static int cmd_version(int argc, char **argv)
@@ -118,6 +120,52 @@ static int cmd_zb(int argc, char **argv)
     return 0;
 }
 
+static int cmd_zb_dev(int argc, char **argv)
+{
+    zb_device_t *devs = malloc(ZB_DEV_MAX * sizeof(zb_device_t));
+    if (!devs) return 1;
+    size_t  n   = zb_devices_snapshot(devs, ZB_DEV_MAX);
+    int64_t now = esp_timer_get_time();
+    printf("%u thiết bị\n", (unsigned)n);
+    for (size_t i = 0; i < n; i++) {
+        const zb_device_t *d = &devs[i];
+        char ieee[24];
+        sys_format_eui64(d->ieee, ieee, sizeof(ieee));
+        printf("0x%04X %s %-10s hãng=\"%s\" model=\"%s\" tên=\"%s\" nguồn=%d nhận diện=%s(%d lần)", d->short_addr, ieee,
+               zb_dev_type_str(d->type), d->manufacturer, d->model, d->name, d->power_source == 0xFF ? -1 : d->power_source,
+               d->interviewed ? "rồi" : "chưa", d->interview_tries);
+        if (d->has_signal) printf(" lqi=%u", d->lqi);
+        if (d->has_rssi) printf(" rssi=%d", d->rssi);
+        if (d->parent != 0xFFFF) printf(" cha=0x%04X", d->parent);
+        if (d->last_seen_us) printf(" thấy %llds trước", (now - d->last_seen_us) / 1000000);
+        printf("\n");
+    }
+    free(devs);
+    return 0;
+}
+
+static int cmd_zb_map(int argc, char **argv)
+{
+    if (argc > 1 && strcmp(argv[1], "scan") == 0) {
+        esp_err_t err = zb_devices_scan_map();
+        printf(err == ESP_OK ? "Đang quét, gõ zb_map sau vài giây để xem\n" : "Lỗi: %s\n", esp_err_to_name(err));
+        return err == ESP_OK ? 0 : 1;
+    }
+    zb_link_t *links = malloc(ZB_LINK_MAX * sizeof(zb_link_t));
+    if (!links) return 1;
+    zb_map_info_t info;
+    size_t        n = zb_devices_get_map(links, ZB_LINK_MAX, &info);
+    printf("%s, %u router, %u không trả lời, %u liên kết\n", info.scanning ? "Đang quét" : "Đã quét", info.routers_total,
+           info.routers_failed, (unsigned)n);
+    static const char *rel[] = {"cha", "con", "anh em", "khác"};
+    for (size_t i = 0; i < n; i++) {
+        printf("0x%04X nghe 0x%04X: lqi=%3u (%s)\n", links[i].from, links[i].to, links[i].lqi,
+               links[i].relation < 4 ? rel[links[i].relation] : "?");
+    }
+    free(links);
+    return 0;
+}
+
 static int cmd_zb_permit(int argc, char **argv)
 {
     int sec = argc > 1 ? atoi(argv[1]) : 180;
@@ -141,6 +189,8 @@ static void register_commands(void)
         {.command = "wifi_forget", .help = "Xóa WiFi nhà, bật lại WiFi cài đặt", .func = cmd_wifi_forget},
         {.command = "web_reset", .help = "Xóa mật khẩu trang web (khi quên mật khẩu)", .func = cmd_web_reset},
         {.command = "zb", .help = "Thông tin mạng Zigbee", .func = cmd_zb},
+        {.command = "zb_dev", .help = "Danh sách thiết bị Zigbee", .func = cmd_zb_dev},
+        {.command = "zb_map", .help = "Bản đồ sóng: zb_map (xem), zb_map scan (quét lại)", .func = cmd_zb_map},
         {.command = "zb_permit", .help = "Mở ghép thiết bị: zb_permit [giây], 0 để đóng", .func = cmd_zb_permit},
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {

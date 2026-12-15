@@ -59,3 +59,6 @@ void zb_gateway_get_info(zb_gateway_info_t *out);
 esp_err_t zb_gateway_permit_join(uint8_t seconds);
 
 void zb_gateway_set_event_cb(zb_gateway_event_cb_t cb);
+
+/* Gửi sự kiện JSON tới web (dùng nội bộ cho các module Zigbee). */
+void zb_gateway_emit(const char *json);

@@ -5,6 +5,8 @@
 #include "app_console.h"
 #include "auth.h"
 #include "web_server.h"
+#include "ota_mgr.h"
+#include "zb_devices.h"
 #include "wifi_mgr.h"
 #include "zb_gateway.h"
 
@@ -26,8 +28,10 @@ void app_main(void)
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "Zigbee Gateway phiên bản %s (build %s %s)", app->version, app->date, app->time);
 
+    ota_mgr_boot_check();
     init_nvs();
     ESP_ERROR_CHECK(auth_init());
+    ESP_ERROR_CHECK(zb_devices_init());
     ESP_ERROR_CHECK(wifi_mgr_start());
     ESP_ERROR_CHECK(web_server_start());
     ESP_ERROR_CHECK(app_console_start());

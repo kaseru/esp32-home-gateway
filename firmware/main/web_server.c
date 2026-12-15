@@ -23,10 +23,12 @@
 #include "esp_zigbee_version.h"
 
 #include "auth.h"
+#include "ota_mgr.h"
 #include "sys_util.h"
 #include "web_files.h"
 #include "web_server.h"
 #include "wifi_mgr.h"
+#include "zb_devices.h"
 #include "zb_gateway.h"
 
 static const char *TAG = "WEB";
@@ -291,10 +293,16 @@ static esp_err_t h_status(httpd_req_t *req)
 
     cJSON *fw = cJSON_AddObjectToObject(o, "firmware");
     cJSON_AddStringToObject(fw, "version", app->version);
+    cJSON_AddStringToObject(fw, "project", app->project_name);
     snprintf(buf, sizeof(buf), "%s %s", app->date, app->time);
     cJSON_AddStringToObject(fw, "build", buf);
     cJSON_AddStringToObject(fw, "idf", esp_get_idf_version());
     cJSON_AddStringToObject(fw, "zigbee", esp_zigbee_get_version_string());
+    char sha[17];
+    esp_app_get_elf_sha256(sha, sizeof(sha));
+    cJSON_AddStringToObject(fw, "build_id", sha);
+    cJSON_AddStringToObject(fw, "partition", ota_mgr_running_label());
+    cJSON_AddBoolToObject(fw, "pending_verify", ota_mgr_pending_verify());
 
     esp_chip_info_t chip;
     esp_chip_info(&chip);
@@ -374,7 +382,171 @@ static esp_err_t h_permit(httpd_req_t *req)
     return send_json(req, 200, o);
 }
 
+/* ---------- Thiết bị và bản đồ sóng ---------- */
+static bool parse_eui64(const char *s, uint8_t le[8])
+{
+    unsigned b[8];
+    if (!s || sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) != 8) {
+        return false;
+    }
+    for (int i = 0; i < 8; i++) le[i] = (uint8_t)b[7 - i]; /* chuỗi viết byte cao trước */
+    return true;
+}
+
+static bool zigbee_running(void)
+{
+    zb_gateway_info_t *z = malloc(sizeof(*z));
+    if (!z) return false;
+    zb_gateway_get_info(z);
+    bool ok = z->state == ZB_GATEWAY_RUNNING;
+    free(z);
+    return ok;
+}
+
+static esp_err_t h_devices(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    zb_device_t *devs = malloc(ZB_DEV_MAX * sizeof(zb_device_t));
+    if (!devs) return send_error(req, 500, "Thiếu bộ nhớ");
+    size_t  n   = zb_devices_snapshot(devs, ZB_DEV_MAX);
+    int64_t now = esp_timer_get_time();
+    cJSON  *o   = cJSON_CreateObject();
+    cJSON  *arr = cJSON_AddArrayToObject(o, "devices");
+    char    buf[24];
+    for (size_t i = 0; i < n; i++) {
+        const zb_device_t *d = &devs[i];
+        if (d->short_addr == 0xFFFF) continue; /* đã rời mạng / đổi địa chỉ */
+        cJSON *j = cJSON_CreateObject();
+        sys_format_eui64(d->ieee, buf, sizeof(buf));
+        cJSON_AddStringToObject(j, "ieee", buf);
+        cJSON_AddNumberToObject(j, "short_addr", d->short_addr);
+        cJSON_AddStringToObject(j, "name", d->name);
+        cJSON_AddStringToObject(j, "manufacturer", d->manufacturer);
+        cJSON_AddStringToObject(j, "model", d->model);
+        cJSON_AddStringToObject(j, "type", zb_dev_type_str(d->type));
+        cJSON_AddNumberToObject(j, "power_source", d->power_source == 0xFF ? -1 : d->power_source);
+        cJSON_AddBoolToObject(j, "interviewed", d->interviewed);
+        cJSON_AddNumberToObject(j, "interview_tries", d->interview_tries);
+        cJSON_AddNumberToObject(j, "last_seen_s", d->last_seen_us ? (double)((now - d->last_seen_us) / 1000000) : -1);
+        if (d->has_signal) cJSON_AddNumberToObject(j, "lqi", d->lqi);
+        else cJSON_AddNullToObject(j, "lqi");
+        if (d->has_rssi) cJSON_AddNumberToObject(j, "rssi", d->rssi);
+        else cJSON_AddNullToObject(j, "rssi");
+        if (d->parent != 0xFFFF) cJSON_AddNumberToObject(j, "parent", d->parent);
+        else cJSON_AddNullToObject(j, "parent");
+        cJSON_AddItemToArray(arr, j);
+    }
+    free(devs);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t h_device_name(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *in = read_json(req);
+    if (!in) return ESP_OK;
+    uint8_t     ieee[8];
+    const char *name = json_str(in, "name");
+    bool        ok   = parse_eui64(json_str(in, "ieee"), ieee) && name;
+    bool        long_name = ok && strlen(name) >= 32;
+    char        clean[32] = "";
+    if (ok && !long_name) {
+        while (*name == ' ') name++; /* bỏ khoảng trắng đầu/cuối */
+        strlcpy(clean, name, sizeof(clean));
+        for (int i = (int)strlen(clean) - 1; i >= 0 && clean[i] == ' '; i--) clean[i] = 0;
+    }
+    cJSON_Delete(in);
+    if (!ok) return send_error(req, 400, "Thiếu thiết bị hoặc tên");
+    if (long_name) return send_error(req, 400, "Tên quá dài, tối đa khoảng 15 chữ có dấu");
+    esp_err_t err = zb_devices_rename(ieee, clean);
+    if (err == ESP_ERR_NOT_FOUND) return send_error(req, 404, "Không tìm thấy thiết bị này");
+    if (err != ESP_OK) return send_error(req, 400, "Tên không hợp lệ");
+    return send_json(req, 200, cJSON_CreateObject());
+}
+
+static esp_err_t h_map(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    zb_link_t *links = malloc(ZB_LINK_MAX * sizeof(zb_link_t));
+    if (!links) return send_error(req, 500, "Thiếu bộ nhớ");
+    zb_map_info_t info;
+    size_t        n = zb_devices_get_map(links, ZB_LINK_MAX, &info);
+    cJSON        *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "scanning", info.scanning);
+    cJSON_AddNumberToObject(o, "scanned_ago_s",
+                            info.scanned_us ? (double)((esp_timer_get_time() - info.scanned_us) / 1000000) : -1);
+    cJSON_AddNumberToObject(o, "routers_total", info.routers_total);
+    cJSON_AddNumberToObject(o, "routers_failed", info.routers_failed);
+    cJSON *arr = cJSON_AddArrayToObject(o, "links");
+    for (size_t i = 0; i < n; i++) {
+        cJSON *l = cJSON_CreateObject();
+        cJSON_AddNumberToObject(l, "from", links[i].from);
+        cJSON_AddNumberToObject(l, "to", links[i].to);
+        cJSON_AddNumberToObject(l, "lqi", links[i].lqi);
+        cJSON_AddNumberToObject(l, "relation", links[i].relation);
+        cJSON_AddItemToArray(arr, l);
+    }
+    free(links);
+    return send_json(req, 200, o);
+}
+
+static esp_err_t h_map_scan(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    if (!zigbee_running()) return send_error(req, 503, "Zigbee chưa sẵn sàng");
+    if (zb_devices_scan_map() != ESP_OK) return send_error(req, 503, "Zigbee đang bận, thử lại sau vài giây");
+    return send_json(req, 202, cJSON_CreateObject());
+}
+
 static void restart_cb(void *arg) { esp_restart(); }
+
+static void schedule_restart(int ms)
+{
+    static esp_timer_handle_t t;
+    const esp_timer_create_args_t args = {.callback = restart_cb, .name = "reboot"};
+    if (!t) esp_timer_create(&args, &t);
+    esp_timer_stop(t);
+    esp_timer_start_once(t, (uint64_t)ms * 1000);
+}
+
+/* Nhận file firmware (thân request là nội dung file .bin), ghi vào phân vùng OTA còn lại rồi khởi động lại. */
+static esp_err_t h_ota(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    if (httpd_req_get_hdr_value_len(req, "X-Requested-With") == 0) return send_error(req, 403, "Thiếu header X-Requested-With");
+    char err[96] = "";
+    if (ota_mgr_begin(req->content_len, err, sizeof(err)) != ESP_OK) return send_error(req, 400, err);
+    char  *buf  = malloc(4096);
+    size_t left = req->content_len;
+    if (!buf) {
+        ota_mgr_abort();
+        return send_error(req, 500, "Thiếu bộ nhớ");
+    }
+    int64_t t0 = esp_timer_get_time();
+    while (left) {
+        int r = httpd_req_recv(req, buf, left < 4096 ? left : 4096);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        if (r <= 0) {
+            free(buf);
+            ota_mgr_abort();
+            ESP_LOGW(TAG, "Mất kết nối khi đang nhận firmware");
+            return ESP_FAIL;
+        }
+        if (ota_mgr_write(buf, r, err, sizeof(err)) != ESP_OK) {
+            free(buf);
+            ota_mgr_abort();
+            /* Bỏ phần còn lại để trình duyệt nhận được thông báo lỗi */
+            httpd_resp_set_hdr(req, "Connection", "close");
+            return send_error(req, 400, err);
+        }
+        left -= r;
+    }
+    free(buf);
+    if (ota_mgr_end(err, sizeof(err)) != ESP_OK) return send_error(req, 400, err);
+    ESP_LOGW(TAG, "Nhận firmware xong sau %lld ms, khởi động lại để chạy bản mới", (esp_timer_get_time() - t0) / 1000);
+    schedule_restart(1000);
+    return send_json(req, 200, cJSON_CreateObject());
+}
 
 static esp_err_t h_reboot(httpd_req_t *req)
 {
@@ -383,10 +555,7 @@ static esp_err_t h_reboot(httpd_req_t *req)
     if (!in) return ESP_OK;
     cJSON_Delete(in);
     ESP_LOGW(TAG, "Khởi động lại theo yêu cầu từ web");
-    static esp_timer_handle_t t;
-    const esp_timer_create_args_t args = {.callback = restart_cb, .name = "reboot"};
-    if (!t) esp_timer_create(&args, &t);
-    esp_timer_start_once(t, 800 * 1000);
+    schedule_restart(800);
     return send_json(req, 202, NULL);
 }
 
@@ -491,10 +660,11 @@ static esp_err_t h_static(httpd_req_t *req)
 esp_err_t web_server_start(void)
 {
     httpd_config_t cfg   = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 16;
+    cfg.max_uri_handlers = 24;
     cfg.uri_match_fn     = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.stack_size       = 8192;
+    cfg.recv_wait_timeout = 15; /* tải firmware: flash xoá chậm có lúc làm chậm việc đọc socket */
     cfg.max_open_sockets = 8;
     ESP_RETURN_ON_ERROR(httpd_start(&s_server, &cfg), TAG, "Không mở được web server");
 
@@ -509,6 +679,11 @@ esp_err_t web_server_start(void)
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = h_wifi_set},
         {.uri = "/api/zigbee/permit", .method = HTTP_POST, .handler = h_permit},
         {.uri = "/api/reboot", .method = HTTP_POST, .handler = h_reboot},
+        {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota},
+        {.uri = "/api/devices", .method = HTTP_GET, .handler = h_devices},
+        {.uri = "/api/devices/name", .method = HTTP_POST, .handler = h_device_name},
+        {.uri = "/api/zigbee/map", .method = HTTP_GET, .handler = h_map},
+        {.uri = "/api/zigbee/map/scan", .method = HTTP_POST, .handler = h_map_scan},
         {.uri = "/ws", .method = HTTP_GET, .handler = h_ws, .is_websocket = true},
         {.uri = "/*", .method = HTTP_GET, .handler = h_static},
     };

@@ -8,7 +8,8 @@ Kịch bản (--scenario):
   setup    chưa đặt mật khẩu, đang phát WiFi cài đặt (lần đầu bật gateway)
   login    đã cài đặt, trình duyệt chưa đăng nhập (mật khẩu: 12345678)
   fresh    đã đăng nhập, chưa có thiết bị
-  joined   đã đăng nhập, có thiết bị vừa vào mạng, đang mở ghép
+  joined   đã đăng nhập, có 3 thiết bị (1 chưa nhận diện), đang mở ghép
+  mesh     đã đăng nhập, mạng 12 thiết bị: router, thiết bị pin, sóng yếu, bản đồ sóng
   wififail đã đăng nhập, WiFi không kết nối được
 Thêm ?scenario=<tên> vào URL bất kỳ để đổi kịch bản ngay khi đang chạy.
 """
@@ -62,7 +63,62 @@ def set_scenario(name):
                 {"short_addr": 0x3C02, "ieee": "a4:c1:38:0d:77:e2:10:9c", "t": time.time() - 380},
                 {"short_addr": 0xE5B0, "ieee": "", "t": time.time() - 2900},
             ] if name == "joined" else [],
+            devices=mesh_devices(name),
+            map_scanned=time.time() - 600 if name in ("mesh", "joined") else 0,
+            fw={"version": "ecd719f", "build": "Dec 15 2026 19:40:12", "partition": "ota_0"},
         )
+
+
+def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1):
+    return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
+            "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
+            "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent}
+
+
+def mesh_devices(name):
+    """Dữ liệu mẫu: mạng ~15 thiết bị Tuya, 3 router, có thiết bị sóng yếu và thiết bị chưa nhận diện."""
+    if name == "joined":
+        return [
+            _dev(0x6A1F, "a4:c1:38:9e:12:4b:7f:01", "", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 168, 0, -58, 12),
+            _dev(0x3C02, "a4:c1:38:0d:77:e2:10:9c", "Cảm biến cửa chính", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 96, 0x6A1F, None, 380),
+            _dev(0xE5B0, "a4:c1:38:55:01:aa:3e:02", "", "", "", "unknown", -1, None, None, None, -1, False, 2),
+        ]
+    if name != "mesh":
+        return []
+    R1, R2, R3 = 0x1A2B, 0x4C11, 0x7D02
+    return [
+        _dev(R1, "a4:c1:38:11:22:33:44:01", "Ổ cắm phòng khách", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 182, 0, -54, 4),
+        _dev(R2, "a4:c1:38:11:22:33:44:02", "Công tắc bếp 3 nút", "_TZ3000_wkr3jqmr", "TS0003", "router", 1, 141, 0, -63, 9),
+        _dev(R3, "a4:c1:38:11:22:33:44:03", "Ổ cắm phòng ngủ tầng 2 cạnh cửa sổ", "_TZ3000_cphmq0q7", "TS011F", "router", 1, 74, R1, None, 21),
+        _dev(0x2201, "a4:c1:38:11:22:33:44:04", "Cảm biến cửa chính", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 160, 0, -60, 300),
+        _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Chuyển động hành lang", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95),
+        _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Nhiệt ẩm phòng ngủ", "_TZE200_bjawzodf", "TS0601", "end_device", 3, 41, R3, None, 1260),
+        _dev(0x2204, "a4:c1:38:11:22:33:44:07", "", "_TZE200_cwbvmsar", "TS0601", "end_device", 3, 103, R2, None, 610),
+        _dev(0x2205, "a4:c1:38:11:22:33:44:08", "Rèm phòng khách", "_TZE200_zah67ekd", "TS0601", "router", 1, 150, 0, -59, 15),
+        _dev(0x2206, "a4:c1:38:11:22:33:44:09", "Đèn trần bếp", "_TZ3210_mja6r5ix", "TS0505B", "router", 1, 133, R2, None, 40),
+        _dev(0x2207, "a4:c1:38:11:22:33:44:0a", "Van tưới ban công", "_TZE200_sh1btabb", "TS0601", "end_device", 3, 55, R3, None, 3500),
+        _dev(0x2208, "a4:c1:38:11:22:33:44:0b", "", "", "", "end_device", -1, 88, R2, None, 70, False, 3),
+        _dev(0x2209, "a4:c1:38:11:22:33:44:0c", "Nút bấm đầu giường", "_TZ3000_ja5osu5g", "TS0041", "end_device", 3, 118, R3, None, 7200),
+    ]
+
+
+def mesh_links(devs):
+    links = []
+    routers = {d["short_addr"] for d in devs if d["type"] == "router"}
+    for d in devs:
+        if d["parent"] is None or d["lqi"] is None:
+            continue
+        rel_child = 1
+        links.append({"from": d["parent"], "to": d["short_addr"], "lqi": d["lqi"], "relation": rel_child})
+        if d["short_addr"] in routers:
+            links.append({"from": d["short_addr"], "to": d["parent"], "lqi": min(255, d["lqi"] + 8), "relation": 0})
+    # router nghe thấy nhau
+    rs = sorted(routers)
+    for i in range(len(rs)):
+        for j in range(i + 1, len(rs)):
+            if (rs[i] + rs[j]) % 3 == 0:
+                links.append({"from": rs[i], "to": rs[j], "lqi": 60 + (rs[i] * 7 + rs[j]) % 120, "relation": 2})
+    return links
 
 
 def push_event(ev):
@@ -74,8 +130,9 @@ def status():
     s = STATE
     left = max(0, int(round(s["permit_until"] - time.time())))
     return {
-        "firmware": {"version": "ecd719f", "build": "Dec 15 2026 19:40:12", "idf": "v5.5.1",
-                     "zigbee": "v2.1.1-880a203a-a8d152dd"},
+        "firmware": {"version": s["fw"]["version"], "project": "zigbee_gateway", "build": s["fw"]["build"],
+                     "idf": "v5.5.1", "zigbee": "v2.1.1-880a203a-a8d152dd", "build_id": "3f9a1c0e7b2d4a61",
+                     "partition": s["fw"]["partition"], "pending_verify": False},
         "system": {"chip": "ESP32-C6 rev v0.2", "mac": "ac:eb:e6:da:5b:74", "uptime_s": int(time.time() - BOOT) + 93784,
                    "heap_free": 302112, "heap_min": 287440, "reset_reason": "Cắm điện"},
         "wifi": s["wifi"],
@@ -131,6 +188,15 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(401, {"error": "Chưa đăng nhập"})
         if url.path == "/api/status":
             return self._json(200, status())
+        if url.path == "/api/devices":
+            return self._json(200, {"devices": STATE["devices"]})
+        if url.path == "/api/zigbee/map":
+            scanning = STATE["map_scanned"] > time.time()
+            ago = -1 if not STATE["map_scanned"] else max(0, int(time.time() - STATE["map_scanned"]))
+            return self._json(200, {"scanning": scanning, "scanned_ago_s": -1 if scanning else ago,
+                                    "routers_total": sum(d["type"] == "router" for d in STATE["devices"]),
+                                    "routers_failed": 1 if STATE["scenario"] == "mesh" else 0,
+                                    "links": [] if scanning else mesh_links(STATE["devices"])})
         if url.path == "/api/wifi/scan":
             time.sleep(1.2)
             return self._json(200, {"networks": NETWORKS})
@@ -139,8 +205,37 @@ class Handler(SimpleHTTPRequestHandler):
         self.path = url.path
         return super().do_GET()
 
+    def _ota(self):
+        """Nhận file .bin như firmware thật: kiểm tra header, đọc chậm để thấy thanh tiến độ."""
+        if not self._session():
+            return self._json(401, {"error": "Chưa đăng nhập"})
+        if not self.headers.get("X-Requested-With"):
+            return self._json(403, {"error": "Thiếu header X-Requested-With"})
+        left = int(self.headers.get("Content-Length") or 0)
+        head = b""
+        while left:
+            chunk = self.rfile.read(min(left, 32768))
+            if not chunk:
+                return
+            if len(head) < 256:
+                head += chunk[:256 - len(head)]
+            left -= len(chunk)
+            time.sleep(0.05)
+        if len(head) < 256 or head[0] != 0xE9:
+            return self._json(400, {"error": "File không phải firmware ESP32"})
+        if head[80:112].split(b"\0")[0] != b"zigbee_gateway":
+            return self._json(400, {"error": "File không phải firmware Zigbee Gateway"})
+        time.sleep(1)
+        fw = STATE["fw"]
+        fw["version"] = head[48:80].split(b"\0")[0].decode(errors="replace")
+        fw["build"] = (head[128:144].split(b"\0")[0] + b" " + head[112:128].split(b"\0")[0]).decode(errors="replace")
+        fw["partition"] = "ota_1" if fw["partition"] == "ota_0" else "ota_0"
+        return self._json(200)
+
     def do_POST(self):
         url = urlparse(self.path)
+        if url.path == "/api/ota":
+            return self._ota()
         body = self._body()
         time.sleep(0.3)
         if url.path == "/api/setup":
@@ -193,6 +288,20 @@ class Handler(SimpleHTTPRequestHandler):
                         push_event({"type": "device_joined", "short_addr": j["short_addr"], "ieee": j["ieee"]})
                 threading.Thread(target=join_later, daemon=True).start()
             return self._json(200, {"permit_join_s": sec, "permit_total_s": sec or 180})
+        if url.path == "/api/devices/name":
+            name = body.get("name", "").strip()
+            if len(name.encode()) > 31:
+                return self._json(400, {"error": "Tên quá dài, tối đa khoảng 15 chữ có dấu"})
+            for d in STATE["devices"]:
+                if d["ieee"] == body.get("ieee"):
+                    d["name"] = name
+                    push_event({"type": "devices"})
+                    return self._json(200)
+            return self._json(404, {"error": "Không tìm thấy thiết bị này"})
+        if url.path == "/api/zigbee/map/scan":
+            STATE["map_scanned"] = time.time() + 4  # đang quét 4 giây
+            push_event({"type": "map"})
+            return self._json(202)
         if url.path == "/api/reboot":
             return self._json(202)
         return self._json(404, {"error": "Không có API này"})
@@ -224,7 +333,7 @@ class Handler(SimpleHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--scenario", default="fresh", choices=["setup", "login", "fresh", "joined", "wififail"])
+    ap.add_argument("--scenario", default="fresh", choices=["setup", "login", "fresh", "joined", "mesh", "wififail"])
     args = ap.parse_args()
     set_scenario(args.scenario)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)

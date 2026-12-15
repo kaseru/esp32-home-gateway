@@ -36,6 +36,16 @@ Chạy lệnh không cần mở monitor (reset mạch, đợi N giây đọc log
 ~/.espressif/python_env/idf5.5_py3.14_env/bin/python tools/serial_session.py /dev/ttyACM0 10 version sys
 ```
 
+Sau lần nạp qua cáp đầu tiên có bản firmware này, các lần sau nạp qua WiFi được, không cần cắm cáp:
+
+```bash
+idf.py build && python3 ../tools/ota_upload.py            # mặc định gửi lên zgw.local, thêm --host <IP> nếu cần
+```
+
+Hoặc trên web: **Cài đặt → Hệ thống → Cập nhật firmware**, chọn `firmware/build/zigbee_gateway.bin`. Mật khẩu web lấy
+từ biến `ZGW_PASSWORD` hoặc hỏi khi chạy, script không lưu lại. Bản mới phải tự xác nhận chạy ổn sau 60 giây; nếu nó
+khởi động lại trước đó (treo, lỗi), bootloader quay về bản cũ.
+
 Mở cổng serial sẽ reset mạch. Khi cắm USB vào máy tính mà không mở cổng, mạch có thể bị giữ reset (không phát WiFi):
 khi dùng thật thì cắm sạc điện thoại; khi gỡ lỗi thì giữ cổng mở (monitor). Nên chạy thêm `stty -F /dev/ttyACM0 -hupcl`
 sau mỗi lần cắm lại.
@@ -59,7 +69,8 @@ diện với API giả:
 python3 tools/web_mock_server.py --port 8080 --scenario fresh   # mở http://127.0.0.1:8080
 ```
 
-Kịch bản: `setup` (chưa cài), `login`, `fresh` (đã cài, chưa có thiết bị), `joined` (có thiết bị vừa vào), `wififail`
+Kịch bản: `setup` (chưa cài), `login`, `fresh` (đã cài, chưa có thiết bị), `joined` (3 thiết bị), `mesh` (12 thiết bị,
+có bản đồ sóng), `wififail`
 (sai mật khẩu WiFi). Đổi bằng `?scenario=...` trên URL. Mật khẩu giả: `12345678`.
 
 ## Lệnh console
@@ -76,6 +87,8 @@ Kịch bản: `setup` (chưa cài), `login`, `fresh` (đã cài, chưa có thi�
 | `web_reset` | Xóa mật khẩu web (đặt lại trên web) |
 | `zb` | Trạng thái mạng Zigbee, thiết bị vừa vào |
 | `zb_permit [giây]` | Mở ghép (mặc định 180), `0` để đóng |
+| `zb_dev` | Danh sách thiết bị: hãng, model, sóng (LQI/RSSI), nối qua router nào |
+| `zb_map` / `zb_map scan` | Xem / quét lại bản đồ sóng (ai nghe thấy ai, LQI bao nhiêu) |
 
 ## Cấu trúc
 
@@ -83,9 +96,11 @@ Kịch bản: `setup` (chưa cài), `login`, `fresh` (đã cài, chưa có thi�
   - `main/zb_gateway.c`: Zigbee Coordinator (lập mạng, giữ mạng qua khởi động lại).
   - `main/wifi_mgr.c`: WiFi nhà, WiFi cài đặt, mDNS `zgw.local`; `main/captive_dns.c`: DNS cho trang cài đặt tự bật.
   - `main/web_server.c`: HTTP API, WebSocket, phục vụ trang web; `main/auth.c`: mật khẩu web và phiên đăng nhập.
+  - `main/zb_devices.c`: danh sách thiết bị (đọc hãng/model kiểu gateway Tuya, lưu flash) và bản đồ sóng (Mgmt_Lqi).
+  - `main/ota_mgr.c`: cập nhật firmware qua web (kiểm tra file, ghi vùng app còn lại, tự quay về bản cũ khi lỗi).
   - `main/app_console.c`: console gỡ lỗi qua UART.
   - `partitions.csv`: NVS 128K (chứa cả dữ liệu mạng Zigbee), 2 vùng app 4 MB để cập nhật OTA, coredump, `www` 2 MB cho trang web.
   - `components/example_common`: tiện ích hẹn giờ lấy từ ví dụ của ESP Zigbee SDK.
 - `web/`: giao diện web (font Be Vietnam Pro, giấy phép OFL trong `web/fonts/OFL.txt`).
-- `tools/`: script hỗ trợ trên máy tính (`pack_web.py`, `web_mock_server.py`, `serial_session.py`).
+- `tools/`: script hỗ trợ trên máy tính (`pack_web.py`, `web_mock_server.py`, `serial_session.py`, `ota_upload.py`).
 - `plans/`: kế hoạch.

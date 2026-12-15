@@ -18,6 +18,7 @@
 #include "ezbee/zha.h"
 
 #include "sys_util.h"
+#include "zb_devices.h"
 #include "zb_gateway.h"
 
 static const char *TAG = "ZB_GW";
@@ -31,7 +32,7 @@ static zb_gateway_event_cb_t s_event_cb;
 static void info_lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
 static void info_unlock(void) { xSemaphoreGive(s_lock); }
 
-static void emit(const char *json)
+void zb_gateway_emit(const char *json)
 {
     zb_gateway_event_cb_t cb = s_event_cb;
     if (cb) {
@@ -60,6 +61,7 @@ static void update_network_info(const char *prefix)
     memcpy(s_info.ext_pan_id, ext_panid.u8, 8);
     info_unlock();
 
+    zb_devices_on_network_ready();
     ESP_LOGI(TAG, "%s: PAN ID 0x%04hx, Ext PAN ID 0x%016llx, kênh %d, địa chỉ 0x%04hx", prefix, s_info.pan_id,
              ext_panid.u64, s_info.channel, s_info.short_addr);
 }
@@ -90,7 +92,7 @@ static void record_join(uint16_t short_addr, const uint8_t ieee[8])
     sys_format_eui64(ieee, ieee_str, sizeof(ieee_str));
     char json[128];
     snprintf(json, sizeof(json), "{\"type\":\"device_joined\",\"short_addr\":%u,\"ieee\":\"%s\"}", short_addr, ieee_str);
-    emit(json);
+    zb_gateway_emit(json);
 }
 
 static void record_permit(uint8_t duration)
@@ -107,7 +109,7 @@ static void record_permit(uint8_t duration)
 
     char json[80];
     snprintf(json, sizeof(json), "{\"type\":\"permit_join\",\"seconds\":%u,\"total\":%u}", duration, total);
-    emit(json);
+    zb_gateway_emit(json);
 }
 
 static bool app_signal_handler(const ezb_app_signal_t *app_signal)
@@ -152,6 +154,7 @@ static bool app_signal_handler(const ezb_app_signal_t *app_signal)
         ESP_LOGI(TAG, "Thiết bị vào mạng / vào lại (địa chỉ 0x%04hx, IEEE 0x%016llx)", p->short_addr,
                  p->device_addr.u64);
         record_join(p->short_addr, p->device_addr.u8);
+        zb_devices_on_announce(p->short_addr, p->device_addr.u8);
     } break;
 
     case EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS: {

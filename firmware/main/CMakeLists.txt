@@ -1,7 +1,7 @@
-idf_component_register(SRCS "main.c" "zb_gateway.c" "app_console.c" "sys_util.c" "wifi_mgr.c" "captive_dns.c"
+idf_component_register(SRCS "main.c" "zb_gateway.c" "zb_devices.c" "ota_mgr.c" "app_console.c" "sys_util.c" "wifi_mgr.c" "captive_dns.c"
                             "auth.c" "web_server.c"
                        PRIV_INCLUDE_DIRS "."
-                       PRIV_REQUIRES nvs_flash console esp_app_format esp_system esp_timer esp_wifi esp_netif
+                       PRIV_REQUIRES app_update nvs_flash console esp_app_format esp_system esp_timer esp_wifi esp_netif
                                      esp_event esp_http_server esp_coex json mbedtls lwip example_common)
 
 # Đóng gói thư mục web/ thành www_files.c mỗi khi file giao diện thay đổi

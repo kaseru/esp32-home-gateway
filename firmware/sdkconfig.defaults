@@ -30,3 +30,7 @@ CONFIG_LWIP_MAX_SOCKETS=16
 
 # WiFi và Zigbee dùng chung radio
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=4096
+
+# Cập nhật firmware qua web: tự quay về bản cũ nếu bản mới không chạy ổn
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
