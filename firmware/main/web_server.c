@@ -491,6 +491,39 @@ static esp_err_t h_devices(httpd_req_t *req)
         } else {
             cJSON_AddNullToObject(j, "sensor");
         }
+        /* Endpoint, cluster và trạng thái bật/tắt (công tắc, ổ cắm) */
+        if (d->eps_done) {
+            cJSON *eps = cJSON_AddArrayToObject(j, "endpoints");
+            for (int k = 0; k < d->ep_count; k++) {
+                const zb_ep_t *e  = &d->eps[k];
+                cJSON         *ej = cJSON_CreateObject();
+                cJSON_AddNumberToObject(ej, "ep", e->ep);
+                cJSON *in = cJSON_AddArrayToObject(ej, "in"), *out = cJSON_AddArrayToObject(ej, "out");
+                for (int c = 0; c < e->n_in + e->n_out; c++) {
+                    cJSON_AddItemToArray(c < e->n_in ? in : out, cJSON_CreateNumber(e->cl[c]));
+                }
+                if (zb_ep_has_in(e, 0x0006)) {
+                    if (d->onoff_known & (1u << k)) cJSON_AddBoolToObject(ej, "on", d->onoff_on & (1u << k));
+                    else cJSON_AddNullToObject(ej, "on");
+                }
+                cJSON_AddItemToArray(eps, ej);
+            }
+        } else {
+            cJSON_AddNullToObject(j, "endpoints");
+        }
+        cJSON_AddBoolToObject(j, "offline", d->offline);
+        if (d->meas_us) {
+            zb_meas_t m;
+            zb_dev_meas(d, &m);
+            cJSON *pv = cJSON_AddObjectToObject(j, "power");
+            if (m.has_power) cJSON_AddNumberToObject(pv, "power", (int)(m.power_w * 10 + (m.power_w < 0 ? -0.5 : 0.5)) / 10.0);
+            if (m.has_voltage) cJSON_AddNumberToObject(pv, "voltage", (int)(m.voltage_v * 10 + 0.5) / 10.0);
+            if (m.has_current) cJSON_AddNumberToObject(pv, "current", (int)(m.current_a * 1000 + 0.5) / 1000.0);
+            if (m.has_energy) cJSON_AddNumberToObject(pv, "energy", (int64_t)(m.energy_kwh * 100 + 0.5) / 100.0);
+            cJSON_AddNumberToObject(pv, "updated_s", (double)((now - d->meas_us) / 1000000));
+        } else {
+            cJSON_AddNullToObject(j, "power");
+        }
         cJSON_AddItemToArray(arr, j);
     }
     free(devs);
@@ -552,6 +585,33 @@ static esp_err_t h_device_name(httpd_req_t *req)
     if (err == ESP_ERR_NOT_FOUND) return send_error(req, 404, "Không tìm thấy thiết bị này");
     if (err != ESP_OK) return send_error(req, 400, "Tên không hợp lệ");
     return send_json(req, 200, cJSON_CreateObject());
+}
+
+/* Bật / tắt / đảo một endpoint. Trả về ngay; kết quả (hoặc lỗi "Thiết bị không trả lời" sau 3 giây) đẩy qua
+ * WebSocket sự kiện onoff_result, vì web server chỉ có một task, chờ ở đây sẽ treo mọi trang đang mở. */
+static esp_err_t h_device_onoff(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    cJSON *in = read_json(req);
+    if (!in) return ESP_OK;
+    uint8_t     ieee[8];
+    cJSON      *epv   = cJSON_GetObjectItemCaseSensitive(in, "ep");
+    const char *state = json_str(in, "state");
+    int         cmd   = !state ? -1 : !strcmp(state, "on") ? ZB_ONOFF_ON : !strcmp(state, "off") ? ZB_ONOFF_OFF
+                                    : !strcmp(state, "toggle") ? ZB_ONOFF_TOGGLE : -1;
+    bool ok = parse_eui64(json_str(in, "ieee"), ieee) && cJSON_IsNumber(epv) && epv->valueint >= 1 &&
+              epv->valueint <= 240 && cmd >= 0;
+    int ep = ok ? epv->valueint : 0;
+    cJSON_Delete(in);
+    if (!ok) return send_error(req, 400, "Thiếu thiết bị, endpoint hoặc lệnh (on, off, toggle)");
+    if (!zigbee_running()) return send_error(req, 503, "Zigbee chưa sẵn sàng");
+    esp_err_t err = zb_devices_onoff(ieee, (uint8_t)ep, (zb_onoff_cmd_t)cmd);
+    if (err == ESP_ERR_NOT_FOUND) return send_error(req, 404, "Không tìm thấy thiết bị này");
+    if (err == ESP_ERR_NOT_SUPPORTED) return send_error(req, 400, "Nút này không bật/tắt được");
+    if (err == ESP_ERR_NO_MEM) return send_error(req, 503, "Đang chờ thiết bị trả lời các lệnh trước, thử lại sau vài giây");
+    if (err == ESP_ERR_TIMEOUT) return send_error(req, 503, "Zigbee đang bận, thử lại sau vài giây");
+    if (err != ESP_OK) return send_error(req, 500, "Zigbee không gửi được lệnh");
+    return send_json(req, 202, cJSON_CreateObject());
 }
 
 static esp_err_t h_map(httpd_req_t *req)
@@ -775,6 +835,7 @@ esp_err_t web_server_start(void)
         {.uri = "/api/ota", .method = HTTP_POST, .handler = h_ota},
         {.uri = "/api/devices", .method = HTTP_GET, .handler = h_devices},
         {.uri = "/api/devices/name", .method = HTTP_POST, .handler = h_device_name},
+        {.uri = "/api/devices/onoff", .method = HTTP_POST, .handler = h_device_onoff},
         {.uri = "/api/zigbee/map", .method = HTTP_GET, .handler = h_map},
         {.uri = "/api/zigbee/frames", .method = HTTP_GET, .handler = h_frames},
         {.uri = "/api/zigbee/map/scan", .method = HTTP_POST, .handler = h_map_scan},

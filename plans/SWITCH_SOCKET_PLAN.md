@@ -50,6 +50,9 @@ Plan này là phần chi tiết của giai đoạn 4 và phần thiết bị c�
 
 ## Các giai đoạn
 
+Ghi chú triển khai (2026-12-15): `POST /api/devices/onoff` trả 202 ngay, kết quả và lỗi "Thiết bị không trả lời"
+(sau 3 giây) đi qua WebSocket `onoff_result`, vì web server chỉ có một task, không chờ phản hồi Zigbee được.
+
 ### Giai đoạn 0 — 👤 Người làm: liệt kê công tắc và ổ cắm đang có
 
 - **Việc làm**:
@@ -59,7 +62,7 @@ Plan này là phần chi tiết của giai đoạn 4 và phần thiết bị c�
 - **Cách kiểm tra**: `docs/devices.md` có đủ các thiết bị trên. Model nào là TS0601 thì đánh dấu để chuyển sang plan
   chính.
 
-### Giai đoạn 1 — Hỏi endpoint và cluster của thiết bị
+### Giai đoạn 1 — Hỏi endpoint và cluster của thiết bị ✅ (2026-12-15, chưa build/thử trên mạch)
 
 - **Việc làm**:
   - Sau khi nhận diện xong một thiết bị cắm điện, gateway hỏi danh sách endpoint của nó, rồi hỏi từng endpoint có những
@@ -75,7 +78,7 @@ Plan này là phần chi tiết của giai đoạn 4 và phần thiết bị c�
   - Ổ cắm có đo điện hiện thêm 0x0B04 hoặc 0x0702.
   - Khởi động lại gateway: thông tin vẫn còn, log không hỏi lại.
 
-### Giai đoạn 2 — Bật/tắt từ web
+### Giai đoạn 2 — Bật/tắt từ web ✅ (2026-12-15, chưa build/thử trên mạch)
 
 - **Việc làm**:
   - Thêm API gửi lệnh bật, tắt, đảo trạng thái tới một endpoint của một thiết bị. Lệnh gửi qua task Zigbee.
@@ -92,7 +95,7 @@ Plan này là phần chi tiết của giai đoạn 4 và phần thiết bị c�
   - Mở web trên hai máy: bấm ở máy này thì máy kia đổi theo.
   - Rút điện ổ cắm rồi bấm trên web: sau 3 giây có báo lỗi, nút gạt trả về trạng thái cũ.
 
-### Giai đoạn 3 — Trạng thái về web khi bấm tay
+### Giai đoạn 3 — Trạng thái về web khi bấm tay ✅ (2026-12-15, chưa build/thử trên mạch)
 
 - **Việc làm**:
   - Với mỗi endpoint có On/Off: bind cluster On/Off về gateway và cài báo cáo khi đổi trạng thái. Một số model
@@ -107,7 +110,7 @@ Plan này là phần chi tiết của giai đoạn 4 và phần thiết bị c�
   - Rút điện ổ cắm: trong khoảng 3 phút thẻ hiện "Mất kết nối".
   - Cắm điện lại: thẻ trở lại bình thường, trạng thái đúng.
 
-### Giai đoạn 4 — Số đo điện của ổ cắm
+### Giai đoạn 4 — Số đo điện của ổ cắm ✅ (2026-12-15, chưa build/thử trên mạch)
 
 - **Việc làm**:
   - Với ổ cắm có 0x0B04 hoặc 0x0702: bind về gateway, cài báo cáo, rồi đọc ngay một lần:

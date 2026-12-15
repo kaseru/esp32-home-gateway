@@ -40,6 +40,9 @@ const ICONS = {
   'battery-low': '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/><line x1="6" x2="6" y1="11" y2="13"/>',
   'memory-stick': '<path d="M6 19v-3"/><path d="M10 19v-3"/><path d="M14 19v-3"/><path d="M18 19v-3"/><path d="M8 11V9"/><path d="M16 11V9"/><path d="M12 11V9"/><path d="M2 15h20"/><path d="M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v1.1a2 2 0 0 0 0 3.837V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5.1a2 2 0 0 0 0-3.837Z"/>',
   'hard-drive': '<line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/>',
+  zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+  activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+  gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
   pen: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
 };
 const ic = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -64,6 +67,7 @@ const S = {
   mapError: '',
   busy: false,
   ota: null,              // {file, info, error, sending, sent, total} khi dialog cập nhật firmware đang mở
+  pending: new Map(),     // lệnh bật/tắt đang chờ thiết bị trả lời: "ieee/ep" -> {prev, want}
 };
 
 /* ---------- API ---------- */
@@ -139,6 +143,7 @@ function devName(d) {
 const devByShort = (sa) => (sa === 0 ? null : (S.devices || []).find((d) => d.short_addr === sa));
 const nodeName = (sa) => (sa === 0 ? 'Gateway' : devName(devByShort(sa)) || hex4(sa));
 function devIcon(d) {
+  if (onoffEps(d).length > 1) return 'power';
   if (d.type === 'router') return 'plug';
   if (isBattery(d)) return 'battery';
   return 'cable';
@@ -152,6 +157,41 @@ function readingRow(d) {
   const v = d.sensor;
   if (!v || (v.temperature == null && v.humidity == null)) return '';
   return `<span class="reading" aria-label="Số đo">${v.temperature != null ? `<span class="reading-main num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>`;
+}
+/* Công tắc, ổ cắm: endpoint có On/Off (0x0006), đo điện (0x0B04 / 0x0702) */
+const CLUSTERS = {
+  0x0000: 'Basic', 0x0001: 'Pin', 0x0003: 'Identify', 0x0004: 'Groups', 0x0005: 'Scenes', 0x0006: 'On/Off',
+  0x0007: 'On/Off config', 0x0008: 'Độ sáng', 0x000a: 'Time', 0x0019: 'OTA', 0x0102: 'Rèm', 0x0300: 'Màu',
+  0x0402: 'Nhiệt độ', 0x0405: 'Độ ẩm', 0x0500: 'IAS Zone', 0x0702: 'Đo điện năng', 0x0b04: 'Đo điện',
+  0x1000: 'Touchlink', 0xe000: 'Tuya', 0xe001: 'Tuya', 0xef00: 'Tuya',
+};
+const onoffEps = (d) => (d.endpoints || []).filter((e) => e.in.includes(0x0006));
+const hasMeter = (d) => (d.endpoints || []).some((e) => e.in.includes(0x0b04) || e.in.includes(0x0702));
+function devKind(d) {
+  const n = onoffEps(d).length;
+  if (!n) return '';
+  if (hasMeter(d)) return 'Ổ cắm có đo điện';
+  return n > 1 ? `Công tắc ${n} nút` : 'Ổ cắm hoặc công tắc 1 nút';
+}
+const nf2 = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
+const nf3 = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
+const fmtW = (w) => `${(w && Math.abs(w) < 10 ? nf1 : nf0).format(w)} W`;
+const epLabel = (d, e) => (onoffEps(d).length > 1 ? `Nút ${onoffEps(d).indexOf(e) + 1}` : 'Bật/tắt');
+// Nút gạt cho một endpoint; trong danh sách thiết bị nhiều nút thì hiện kèm nhãn "Nút 1"…
+function switchBtn(d, e, withLabel) {
+  const key = `${d.ieee}/${e.ep}`;
+  const busy = S.pending.has(key);
+  const label = epLabel(d, e);
+  return `<button type="button" class="switch-item${withLabel ? '' : ' bare'}" role="switch" aria-checked="${e.on === true}"
+    ${e.on == null ? 'data-unknown' : ''} ${busy ? 'aria-busy="true" disabled' : ''}
+    data-action="toggle-onoff" data-ieee="${esc(d.ieee)}" data-ep="${e.ep}"
+    aria-label="${esc(label)} – ${esc(devName(d))}${e.on == null ? ', chưa biết trạng thái' : ''}">
+    ${withLabel ? `<span class="switch-text">${esc(label)}</span>` : ''}<span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span>
+  </button>`;
+}
+function powerReading(d) {
+  if (d.power?.power == null) return '';
+  return `<span class="reading" aria-label="Công suất"><span class="reading-main num">${fmtW(d.power.power)}</span></span>`;
 }
 function lastSeen(d) {
   if (d.last_seen_s == null || d.last_seen_s < 0) return 'chưa thấy từ lần khởi động này';
@@ -475,17 +515,26 @@ function deviceSub(d) {
   return d.interview_tries >= 5 ? 'Chưa đọc được tên hãng, thiết bị không trả lời' : 'Đang hỏi tên hãng và model…';
 }
 function deviceRow(d) {
-  return `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">
-    <span class="item-icon">${ic(devIcon(d))}</span>
+  const eps = onoffEps(d);
+  const status = !d.interviewed ? ' <span class="badge badge-warning">Chưa nhận diện</span>'
+    : d.offline ? ' <span class="badge badge-error">Mất kết nối</span>' : '';
+  const main = `<span class="item-icon${eps.some((e) => e.on) ? ' is-on' : ''}">${ic(devIcon(d))}</span>
     <span class="grow">
-      <span class="title">${esc(devName(d))}${d.interviewed ? '' : ' <span class="badge badge-warning">Chưa nhận diện</span>'}</span>
+      <span class="title">${esc(devName(d))}${status}</span>
       <span class="sub">${deviceSub(d)}</span>
       <span class="sub">${lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">pin ${nf0.format(d.sensor.battery)}%</span>` : ''}</span>
     </span>
-    ${readingRow(d)}
-    ${signalBadge(d.lqi)}
-    ${ic('chevron-right', 'muted chev')}
-  </button>`;
+    ${readingRow(d)}${powerReading(d)}
+    ${signalBadge(d.lqi)}`;
+  if (!eps.length) {
+    return `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}${ic('chevron-right', 'muted chev')}</button>`;
+  }
+  // Có nút bật/tắt: nút gạt nằm ngoài vùng bấm mở chi tiết (không lồng nút trong nút)
+  const multi = eps.length > 1;
+  return `<div class="list-item dev-row${multi ? ' multi' : ''}">
+    <button class="list-btn dev-open" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}</button>
+    <div class="dev-switches" role="group" aria-label="Bật/tắt ${esc(devName(d))}">${eps.map((e) => switchBtn(d, e, multi)).join('')}</div>
+  </div>`;
 }
 function pageDevices() {
   const z = S.status?.zigbee;
@@ -827,6 +876,46 @@ function openDialog(name, arg = null) {
 }
 const dlgHead = (title, desc) => `<div class="dlg-head"><div class="grow"><h2 id="dlg-title">${title}</h2>${desc ? `<p>${desc}</p>` : ''}</div>
   <button class="btn btn-ghost btn-icon" data-action="close-dialog" aria-label="Đóng">${ic('x')}</button></div>`;
+// Phần thay đổi theo thời gian thực trong hộp thoại thiết bị: nút gạt, số đo điện (vẽ lại tại chỗ, không đụng ô tên)
+function deviceLiveHtml(d) {
+  const eps = onoffEps(d);
+  const p = d.power;
+  const tile = (icon, label, value) => `<div class="metric"><span class="metric-label">${ic(icon)}${label}</span><span class="metric-value num">${value}</span></div>`;
+  let html = '';
+  if (d.offline) html += alertBox('error', 'Thiết bị không trả lời 3 lần đọc liên tiếp. Kiểm tra thiết bị còn điện, hoặc nó ở quá xa router gần nhất.');
+  if (eps.length) {
+    html += `<div class="field"><span class="section-label">${eps.length > 1 ? 'Các nút' : 'Bật/tắt'}</span>
+      <div class="card list">${eps.map((e) => {
+        const st = e.on == null ? 'Chưa biết trạng thái' : e.on ? 'Đang bật' : 'Đang tắt';
+        const multi = eps.length > 1;
+        return `<div class="list-item"><span class="grow"><span class="title">${multi ? esc(epLabel(d, e)) : st}</span>
+        <span class="sub">${multi ? `${st} · ` : ''}endpoint ${e.ep}</span></span>${switchBtn(d, e, false)}</div>`;
+      }).join('')}</div></div>`;
+  } else if (d.endpoints == null && d.type === 'router') {
+    html += '<p class="muted">Đang hỏi thiết bị có những nút nào…</p>';
+  }
+  if (p) {
+    html += `<div class="field"><span class="section-label">Điện năng</span><div class="metrics">
+        ${p.power != null ? tile('zap', 'Công suất', fmtW(p.power)) : ''}
+        ${p.voltage != null ? tile('plug', 'Điện áp', `${nf1.format(p.voltage)} V`) : ''}
+        ${p.current != null ? tile('activity', 'Dòng điện', `${nf3.format(p.current)} A`) : ''}
+        ${p.energy != null ? tile('gauge', 'Đã dùng', `${nf2.format(p.energy)} kWh`) : ''}
+      </div><p class="hint">Đo ${timeAgo(p.updated_s)}. Ổ tự báo khi số đo thay đổi; im lặng quá 1 phút thì gateway hỏi lại.</p></div>`;
+  } else if (hasMeter(d)) {
+    html += '<p class="muted">Chưa có số đo điện. Gateway đã đăng ký nhận, ổ cắm sẽ gửi trong ít phút.</p>';
+  }
+  return html;
+}
+function refreshDeviceLive() {
+  const box = $('#dev-live');
+  const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+  if (box && d) box.innerHTML = deviceLiveHtml(d);
+}
+function endpointRows(d) {
+  if (!d.endpoints?.length) return '';
+  const chips = (list) => list.map((c) => `<span class="chip-mono" title="${hex4(c)}">${CLUSTERS[c] ? esc(CLUSTERS[c]) : hex4(c)}</span>`).join('');
+  return d.endpoints.map((e) => `<div class="row"><dt>Endpoint ${e.ep}</dt><dd class="cl-list">${chips(e.in) || '<span class="muted">Không có cluster vào</span>'}${e.out.length ? `<span class="muted">ra:</span>${chips(e.out)}` : ''}</dd></div>`).join('');
+}
 function dialogHtml(name) {
   if (name === 'pair') {
     const joins = S.status?.zigbee?.recent_joins || [];
@@ -886,6 +975,7 @@ function dialogHtml(name) {
         </div>` : '';
     return `${dlgHead(esc(devName(d)), d.interviewed ? esc([d.manufacturer, d.model].filter(Boolean).join(' · ')) : 'Chưa đọc được tên hãng và model')}
       <form class="dlg-body" id="device-form" novalidate>
+        <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
         ${readings}
         <div class="field">
           <label class="label" for="dev-name">Tên hiển thị</label>
@@ -898,6 +988,7 @@ function dialogHtml(name) {
           <dl class="rows card" style="margin:0">
             <div class="row"><dt>Sóng</dt><dd>${signalBadge(d.lqi)}${d.lqi != null ? `<span class="muted num">LQI ${d.lqi}/255${d.rssi != null ? `, ${d.rssi} dBm` : ''}${S.map?.scanned_ago_s >= 0 ? `, đo ${timeAgo(S.map.scanned_ago_s)}` : ''}</span>` : ''}</dd></div>
             <div class="row"><dt>Nối vào mạng</dt><dd>${via}</dd></div>
+            ${devKind(d) ? `<div class="row"><dt>Chức năng</dt><dd>${devKind(d)}</dd></div>` : ''}
             <div class="row"><dt>Loại</dt><dd>${d.type === 'router' ? 'Router (cắm điện, chuyển tiếp sóng)' : d.type === 'end_device' ? 'Thiết bị cuối' : '<span class="muted">Chưa biết</span>'}</dd></div>
             <div class="row"><dt>Nguồn điện</dt><dd>${POWER[d.power_source & 0x7f] || '<span class="muted">Chưa biết</span>'}</dd></div>
             <div class="row"><dt>Hãng</dt><dd>${d.manufacturer ? `<span class="chip-mono">${esc(d.manufacturer)}</span>` : '<span class="muted">Chưa biết</span>'}</dd></div>
@@ -905,6 +996,7 @@ function dialogHtml(name) {
             <div class="row"><dt>Lần cuối</dt><dd>${lastSeen(d)}</dd></div>
             <div class="row"><dt>IEEE</dt><dd><span class="chip-mono">${esc(d.ieee)}</span></dd></div>
             <div class="row"><dt>Địa chỉ mạng</dt><dd><span class="chip-mono">${hex4(d.short_addr)}</span></dd></div>
+            ${endpointRows(d)}
           </dl>
         </div>
       </form>
@@ -1100,6 +1192,7 @@ const actions = {
   'setup-finish'() { S.setupFlow = false; location.hash = '#/devices'; startApp(); },
   'open-pair'() { openDialog('pair'); },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
+  'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },
   async 'scan-map'(btn) {
     setBusy(btn, true, 'Đang quét…');
@@ -1213,6 +1306,44 @@ async function onDeviceRename() {
   }
 }
 
+/* ---------- Bật/tắt ---------- */
+function findEp(ieee, ep) {
+  const d = (S.devices || []).find((x) => x.ieee === ieee);
+  return { d, e: d?.endpoints?.find((x) => x.ep === ep) };
+}
+function redrawSwitches() {
+  if (S.dialog === 'device') refreshDeviceLive(); else if (!S.dialog) renderApp();
+}
+// Đổi nút gạt ngay khi bấm; thiết bị báo lỗi (hoặc không trả lời 3 giây, báo qua WebSocket) thì trả về như cũ
+async function toggleOnOff(ieee, ep) {
+  const { d, e } = findEp(ieee, ep);
+  const key = `${ieee}/${ep}`;
+  if (!e || S.pending.has(key)) return;
+  const prev = e.on, want = prev !== true;
+  S.pending.set(key, { prev, want });
+  e.on = want;
+  redrawSwitches();
+  try {
+    await api('POST', '/api/devices/onoff', { ieee, ep, state: want ? 'on' : 'off' });
+    // Mất WebSocket thì không nhận được kết quả: thôi chờ, lấy lại trạng thái thật từ gateway
+    setTimeout(() => { if (S.pending.get(key)?.want === want) { S.pending.delete(key); loadDevices(); } }, 8000);
+  } catch (err) {
+    onoffDone(key, false, err.message, d);
+  }
+}
+function onoffDone(key, ok, error, dev) {
+  const p = S.pending.get(key);
+  if (!p) return;
+  S.pending.delete(key);
+  const [ieee, ep] = key.split('/');
+  const { d, e } = findEp(ieee, Number(ep));
+  if (!ok && e) {
+    e.on = p.prev;
+    toast(`${devName(d || dev)}: ${error || 'chưa bật/tắt được'}`, 'err');
+  }
+  redrawSwitches();
+}
+
 /* ---------- Sự kiện chung ---------- */
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-action]');
@@ -1275,6 +1406,8 @@ function connectWs() {
       renderApp(); refreshPairDialog();
     } else if (ev.type === 'devices') {
       loadDevices();
+    } else if (ev.type === 'onoff_result') {
+      onoffDone(`${ev.ieee}/${ev.ep}`, ev.ok, ev.error);
     } else if (ev.type === 'map') {
       loadMap();
       if (!S.map?.scanning) loadDevices(); // quét xong: sóng từng thiết bị đã cập nhật
@@ -1293,9 +1426,15 @@ async function loadDevices() {
   try {
     const r = await api('GET', '/api/devices');
     S.devices = r.devices || []; S.devicesError = '';
+    // Lệnh còn đang chờ: giữ trạng thái vừa bấm, gateway chỉ đổi khi thiết bị trả lời
+    for (const [key, p] of S.pending) {
+      const [ieee, ep] = key.split('/');
+      const { e } = findEp(ieee, Number(ep));
+      if (e) e.on = p.want;
+    }
   } catch (e) { S.devicesError = e.message; }
   devLoading = false;
-  if (S.dialog === 'device') return; // không vẽ lại khi đang sửa tên
+  if (S.dialog === 'device') { refreshDeviceLive(); return; } // không vẽ lại cả hộp thoại khi đang sửa tên
   if (!S.setupFlow && S.session?.authenticated) renderApp();
 }
 async function loadMap() {

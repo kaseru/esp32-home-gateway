@@ -69,10 +69,22 @@ def set_scenario(name):
         )
 
 
-def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None):
+def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None,
+         endpoints=None, offline=False, meter=None):
     return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
-            "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor}
+            "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
+            "endpoints": endpoints, "offline": offline, "power": meter}
+
+
+# Endpoint và cluster như firmware báo (Active_EP + Simple_Desc). TS011F: On/Off + đo điện; TS0003: 3 nút On/Off.
+def _plug_eps(on):
+    return [{"ep": 1, "in": [0x0000, 0x0003, 0x0004, 0x0005, 0x0006, 0x0702, 0x0B04, 0xE000, 0xE001], "out": [0x0019, 0x000A], "on": on}]
+
+
+def _gang_eps(states):
+    return [{"ep": i + 1, "in": [0x0000, 0x0003, 0x0004, 0x0005, 0x0006] if i == 0 else [0x0004, 0x0005, 0x0006], "out": [0x0019] if i == 0 else [],
+             "on": st} for i, st in enumerate(states)]
 
 
 def mesh_devices(name):
@@ -87,9 +99,14 @@ def mesh_devices(name):
         return []
     R1, R2, R3 = 0x1A2B, 0x4C11, 0x7D02
     return [
-        _dev(R1, "a4:c1:38:11:22:33:44:01", "Ổ cắm phòng khách", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 182, 0, -54, 4),
-        _dev(R2, "a4:c1:38:11:22:33:44:02", "Công tắc bếp 3 nút", "_TZ3000_wkr3jqmr", "TS0003", "router", 1, 141, 0, -63, 9),
-        _dev(R3, "a4:c1:38:11:22:33:44:03", "Ổ cắm phòng ngủ tầng 2 cạnh cửa sổ", "_TZ3000_cphmq0q7", "TS011F", "router", 1, 74, R1, None, 21),
+        _dev(R1, "a4:c1:38:11:22:33:44:01", "Ổ cắm phòng khách", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 182, 0, -54, 4,
+             endpoints=_plug_eps(True), meter={"power": 61.0, "voltage": 228.4, "current": 0.268, "energy": 12.47, "updated_s": 8}),
+        _dev(R2, "a4:c1:38:11:22:33:44:02", "Công tắc bếp 3 nút", "_TZ3000_wkr3jqmr", "TS0003", "router", 1, 141, 0, -63, 9,
+             endpoints=_gang_eps([True, False, None])),
+        _dev(R3, "a4:c1:38:11:22:33:44:03", "Ổ cắm phòng ngủ tầng 2 cạnh cửa sổ", "_TZ3000_cphmq0q7", "TS011F", "router", 1, 74, R1, None, 210,
+             endpoints=_plug_eps(False), offline=True, meter={"power": 0, "voltage": 226.1, "current": 0, "energy": 3.08, "updated_s": 240}),
+        _dev(0x220C, "a4:c1:38:11:22:33:44:0f", "Công tắc cầu thang", "_TZ3000_ji4araar", "TS0001", "router", 1, 126, R2, None, 30,
+             endpoints=_gang_eps([False])),
         _dev(0x2201, "a4:c1:38:11:22:33:44:04", "Cảm biến cửa chính", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 160, 0, -60, 300),
         _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Chuyển động hành lang", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95),
         _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Nhiệt ẩm phòng ngủ", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 41, R3, None, 1260,
@@ -306,6 +323,30 @@ class Handler(SimpleHTTPRequestHandler):
                     push_event({"type": "devices"})
                     return self._json(200)
             return self._json(404, {"error": "Không tìm thấy thiết bị này"})
+        if url.path == "/api/devices/onoff":
+            dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("ieee")), None)
+            ep = next((e for e in (dev or {}).get("endpoints") or [] if e["ep"] == body.get("ep")), None)
+            if not dev:
+                return self._json(404, {"error": "Không tìm thấy thiết bị này"})
+            if not ep or 0x0006 not in ep["in"] or body.get("state") not in ("on", "off", "toggle"):
+                return self._json(400, {"error": "Nút này không bật/tắt được"})
+
+            def answer():
+                # Thiết bị mất kết nối: không trả lời, sau 3 giây báo lỗi như firmware
+                time.sleep(3 if dev["offline"] else 0.4)
+                ok = not dev["offline"]
+                if ok:
+                    st = body["state"]
+                    ep["on"] = (not ep["on"]) if st == "toggle" else st == "on"
+                    if dev.get("power"):
+                        dev["power"]["power"] = 61.0 if ep["on"] else 0
+                push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": ep["ep"], "ok": ok,
+                            "error": "" if ok else "Thiết bị không trả lời"})
+                if ok:
+                    push_event({"type": "devices"})
+
+            threading.Thread(target=answer, daemon=True).start()
+            return self._json(202)
         if url.path == "/api/zigbee/map/scan":
             STATE["map_scanned"] = time.time() + 4  # đang quét 4 giây
             push_event({"type": "map"})
