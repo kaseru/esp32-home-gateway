@@ -36,7 +36,32 @@ typedef struct {
     uint16_t parent; /* địa chỉ router cha, 0xFFFF = không biết */
     uint8_t  interview_tries;
     int64_t  interview_sent_us;
+    /* Số đo cảm biến (chỉ trong RAM, cập nhật khi thiết bị báo về) */
+    bool     has_temp, has_hum, has_batt_pct, has_batt_mv;
+    int16_t  temp_c100;    /* nhiệt độ x100 (°C) */
+    uint16_t hum_c100;     /* độ ẩm x100 (%) */
+    uint8_t  batt_pct2;    /* pin còn lại, đơn vị 0,5 % (thuộc tính 0x0021) */
+    uint8_t  batt_mv100;   /* điện áp pin, đơn vị 100 mV (thuộc tính 0x0020) */
+    int64_t  sensor_us;    /* lúc nhận số đo gần nhất, 0 = chưa có */
+    uint8_t  setup_step;   /* các bước bind/đọc cho cảm biến chạy pin, làm dần mỗi lần nó thức */
+    int64_t  setup_sent_us;
 } zb_device_t;
+
+/* Gói ZCL nhận gần đây (để gỡ lỗi thiết bị lạ qua web) */
+#define ZB_FRAME_LOG   32
+#define ZB_FRAME_BYTES 24
+typedef struct {
+    int64_t  us;
+    uint16_t src;
+    uint8_t  src_ep;
+    uint16_t cluster;
+    uint8_t  cmd;
+    uint8_t  fc;
+    int8_t   rssi;
+    uint8_t  lqi;
+    uint16_t len; /* độ dài payload thật, chỉ chép tối đa ZB_FRAME_BYTES */
+    uint8_t  data[ZB_FRAME_BYTES];
+} zb_frame_t;
 
 typedef struct {
     uint16_t from;     /* thiết bị đo (router/coordinator) */
@@ -73,3 +98,6 @@ esp_err_t zb_devices_scan_map(void);
 size_t zb_devices_get_map(zb_link_t *out, size_t max, zb_map_info_t *info);
 
 const char *zb_dev_type_str(uint8_t type);
+
+/* Chép các gói ZCL nhận gần đây, mới nhất trước. Trả về số gói. */
+size_t zb_devices_get_frames(zb_frame_t *out, size_t max);

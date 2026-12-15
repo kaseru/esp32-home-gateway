@@ -73,6 +73,11 @@ Kịch bản: `setup` (chưa cài), `login`, `fresh` (đã cài, chưa có thi�
 có bản đồ sóng), `wififail`
 (sai mật khẩu WiFi). Đổi bằng `?scenario=...` trên URL. Mật khẩu giả: `12345678`.
 
+## Gỡ lỗi thiết bị lạ qua WiFi
+
+`GET /api/zigbee/frames` (đã đăng nhập) trả về 32 gói ZCL gateway nhận gần nhất: thiết bị gửi, cluster, lệnh, sóng,
+dữ liệu dạng hex. Dùng để xem thiết bị mới gửi gì trước khi viết phần giải mã cho nó.
+
 ## Lệnh console
 
 | Lệnh | Việc |

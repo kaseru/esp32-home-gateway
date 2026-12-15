@@ -265,7 +265,8 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         wifi_ap_record_t         ap;
         lock();
         snprintf(s_st.ip, sizeof(s_st.ip), IPSTR, IP2STR(&e->ip_info.ip));
-        s_st.state    = WIFI_MGR_CONNECTED;
+        s_st.state        = WIFI_MGR_CONNECTED;
+        s_st.connected_us = esp_timer_get_time();
         s_st.error[0] = 0;
         bool have_ap = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
         if (have_ap) {
@@ -363,7 +364,9 @@ void wifi_mgr_get_status(wifi_mgr_status_t *out)
     wifi_ap_record_t ap;
     if (s_st.state == WIFI_MGR_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         lock();
-        s_st.rssi = ap.rssi;
+        s_st.rssi    = ap.rssi;
+        s_st.channel = ap.primary;
+        memcpy(s_st.bssid, ap.bssid, 6);
         unlock();
     }
     lock();
@@ -458,6 +461,9 @@ static void roam_task(void *arg)
                          cur.rssi, MAC2STR(list[i].bssid), list[i].primary, list[i].rssi);
                 memcpy(s_roam_bssid, list[i].bssid, 6);
                 s_roam_tries = ROAM_LOCK_TRIES;
+                lock();
+                s_st.roams++;
+                unlock();
                 esp_wifi_disconnect(); /* sự kiện mất kết nối sẽ nối lại, lần này khoá vào điểm phát mới */
             }
             break;

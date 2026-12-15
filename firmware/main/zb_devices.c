@@ -63,6 +63,15 @@ static uint16_t s_queue[ZB_DEV_MAX + 1];
 static size_t   s_queue_len, s_queue_pos;
 static uint32_t s_req_seq; /* chống callback/timeout của yêu cầu cũ */
 
+/* Gói ZCL nhận gần đây (vòng tròn) */
+static zb_frame_t s_frames[ZB_FRAME_LOG];
+static size_t     s_frame_pos, s_frame_count;
+
+#define CL_POWER    0x0001
+#define CL_TEMP     0x0402
+#define CL_HUMIDITY 0x0405
+#define SETUP_GAP_US (3LL * 1000000)
+
 static void lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_lock); }
 
@@ -279,6 +288,206 @@ static void copy_zcl_string(char *dst, size_t size, const void *value)
     }
 }
 
+/* ---------- Cảm biến: thiết lập và giải mã số đo ---------- */
+/* Cảm biến nhiệt độ/độ ẩm: model đã biết, hoặc đã từng báo nhiệt độ/độ ẩm */
+static bool is_climate(const zb_device_t *d)
+{
+    return d->has_temp || d->has_hum || !strncmp(d->model, "TS0201", 6) || !strncmp(d->model, "SNZB-02", 7) ||
+           strstr(d->model, "weather") || strstr(d->model, "sensor_ht");
+}
+
+/* Các bước làm với cảm biến chạy pin, mỗi lần nó thức làm một bước (thiết bị ngủ không nhận được nhiều lệnh dồn):
+ * bind cluster về gateway để nó gửi báo cáo về đây, rồi đọc giá trị ban đầu. */
+typedef struct {
+    bool     bind;
+    uint16_t cluster;
+    uint16_t attrs[2];
+    uint8_t  n;
+} setup_step_t;
+static const setup_step_t SETUP_STEPS[] = {
+    {true, CL_TEMP, {0}, 0},          {true, CL_HUMIDITY, {0}, 0},  {true, CL_POWER, {0}, 0},
+    {false, CL_TEMP, {0x0000}, 1},    {false, CL_HUMIDITY, {0x0000}, 1},
+    {false, CL_POWER, {0x0021, 0x0020}, 2},
+};
+#define SETUP_DONE (sizeof(SETUP_STEPS) / sizeof(SETUP_STEPS[0]))
+
+static void setup_next_zb(zb_device_t *d);
+
+static void bind_rsp_cb(const ezb_zdp_bind_req_result_t *result, void *user_ctx)
+{
+    uint32_t ctx   = (uint32_t)(uintptr_t)user_ctx;
+    uint16_t addr  = ctx & 0xFFFF;
+    uint8_t  step  = ctx >> 16;
+    bool     ok    = result && result->error == EZB_ERR_NONE && result->rsp;
+    lock();
+    zb_device_t *d = find_by_short(addr);
+    if (d && d->setup_step == step) {
+        if (ok) {
+            ESP_LOGI(TAG, "Bind cluster 0x%04x của 0x%04hx: trạng thái 0x%02x", SETUP_STEPS[step].cluster, addr,
+                     result->rsp->status);
+            d->setup_step++;    /* kể cả thiết bị báo không hỗ trợ: bỏ qua bước này */
+            d->setup_sent_us = 0; /* nó đang thức: làm bước sau luôn */
+            setup_next_zb(d);
+        } else {
+            ESP_LOGW(TAG, "Bind cluster 0x%04x của 0x%04hx không có trả lời, thử lại lần thức sau",
+                     SETUP_STEPS[step].cluster, addr);
+        }
+    }
+    unlock();
+}
+
+/* Gọi khi đang giữ khóa Zigbee và s_lock, ngay lúc vừa nghe thấy thiết bị (nó đang thức). */
+static void setup_next_zb(zb_device_t *d)
+{
+    if (!d->interviewed || d->type != ZB_DEV_TYPE_END_DEVICE || !is_climate(d) || d->setup_step >= SETUP_DONE ||
+        esp_timer_get_time() - d->setup_sent_us < SETUP_GAP_US) {
+        return;
+    }
+    const setup_step_t *st = &SETUP_STEPS[d->setup_step];
+    d->setup_sent_us       = esp_timer_get_time();
+    if (st->bind) {
+        ezb_zdo_bind_req_t req = {
+            .dst_nwk_addr        = d->short_addr,
+            .field.src_ep        = 1,
+            .field.cluster_id    = st->cluster,
+            .field.dst_addr_mode = 0x03,
+            .field.dst_ep        = ZB_GATEWAY_EP_ID,
+            .cb                  = bind_rsp_cb,
+            .user_ctx            = (void *)(uintptr_t)(d->short_addr | ((uint32_t)d->setup_step << 16)),
+        };
+        memcpy(req.field.src_addr.u8, d->ieee, 8);
+        ezb_get_extended_address(&req.field.dst_addr.extended_addr);
+        ezb_err_t err = ezb_zdo_bind_req(&req);
+        ESP_LOGI(TAG, "Bind cluster 0x%04x của 0x%04hx về gateway%s", st->cluster, d->short_addr,
+                 err == EZB_ERR_NONE ? "" : ": gửi lỗi");
+    } else {
+        uint16_t               attrs[2] = {st->attrs[0], st->attrs[1]};
+        ezb_zcl_read_attr_cmd_t cmd     = {
+                .cmd_ctrl =
+                {
+                        .dst_addr.addr_mode    = EZB_ADDR_MODE_SHORT,
+                        .dst_addr.u.short_addr = d->short_addr,
+                        .dst_ep                = 1,
+                        .src_ep                = ZB_GATEWAY_EP_ID,
+                        .cluster_id            = st->cluster,
+                },
+                .payload.attr_number = st->n,
+                .payload.attr_field  = attrs,
+        };
+        ezb_zcl_read_attr_cmd_req(&cmd);
+        ESP_LOGI(TAG, "Đọc số đo cluster 0x%04x của 0x%04hx", st->cluster, d->short_addr);
+        d->setup_step++; /* đọc không cần chờ: giá trị về lúc nào nhận lúc đó, thiết bị cũng tự báo định kỳ */
+    }
+}
+
+/* Độ dài giá trị theo kiểu dữ liệu ZCL, -1 nếu không biết (dừng giải mã) */
+static int zcl_value_len(uint8_t type, const uint8_t *p, size_t left)
+{
+    if ((type >= 0x08 && type <= 0x0f) || (type >= 0x18 && type <= 0x1f) || (type >= 0x20 && type <= 0x2f)) {
+        return (type & 0x07) + 1;
+    }
+    switch (type) {
+    case 0x10: case 0x30: return 1;
+    case 0x31: case 0x38: case 0xe8: case 0xe9: return 2;
+    case 0x39: case 0xe0: case 0xe1: case 0xe2: case 0xea: return 4;
+    case 0x3a: case 0xf0: return 8;
+    case 0xf1: return 16;
+    case 0x41: case 0x42: return left >= 1 ? 1 + (p[0] == 0xff ? 0 : p[0]) : -1;
+    case 0x43: case 0x44: return left >= 2 ? 2 + ((p[0] | p[1] << 8) == 0xffff ? 0 : (p[0] | p[1] << 8)) : -1;
+    default: return -1;
+    }
+}
+
+/* Ghi một giá trị nhận được vào thiết bị. Trả về true nếu là số đo mình hiểu. */
+static bool apply_value(zb_device_t *d, uint16_t cluster, uint16_t attr, const uint8_t *v, int len)
+{
+    if (cluster == CL_TEMP && attr == 0x0000 && len == 2) {
+        int16_t t = (int16_t)(v[0] | v[1] << 8);
+        if (t == (int16_t)0x8000) return false;
+        d->temp_c100 = t;
+        d->has_temp  = true;
+    } else if (cluster == CL_HUMIDITY && attr == 0x0000 && len == 2) {
+        uint16_t h = v[0] | v[1] << 8;
+        if (h == 0xffff) return false;
+        d->hum_c100 = h;
+        d->has_hum  = true;
+    } else if (cluster == CL_POWER && attr == 0x0021 && len == 1) {
+        if (v[0] == 0xff) return false;
+        d->batt_pct2    = v[0];
+        d->has_batt_pct = true;
+    } else if (cluster == CL_POWER && attr == 0x0020 && len == 1) {
+        if (v[0] == 0 || v[0] == 0xff) return false;
+        d->batt_mv100  = v[0];
+        d->has_batt_mv = true;
+    } else {
+        return false;
+    }
+    d->sensor_us = esp_timer_get_time();
+    return true;
+}
+
+/* Giải mã Report Attributes (0x0A) và Read Attributes Response (0x01) */
+static bool parse_attrs(zb_device_t *d, const ezb_zcl_raw_frame_t *f)
+{
+    const ezb_zcl_cmd_hdr_t *h = f->header;
+    if ((h->fc & 0x03) != 0 || (h->fc & 0x04)) {
+        return false; /* lệnh riêng của cluster hoặc của hãng */
+    }
+    bool is_report = h->cmd_id == 0x0A, is_read_rsp = h->cmd_id == 0x01;
+    if (!is_report && !is_read_rsp) {
+        return false;
+    }
+    const uint8_t *p = f->payload;
+    size_t         left = f->payload_length;
+    bool           any  = false;
+    while (left >= 3) {
+        uint16_t attr = p[0] | p[1] << 8;
+        p += 2, left -= 2;
+        if (is_read_rsp) {
+            uint8_t status = *p++;
+            left--;
+            if (status != 0) continue;
+            if (left < 1) break;
+        }
+        uint8_t type = *p++;
+        left--;
+        int len = zcl_value_len(type, p, left);
+        if (len < 0 || (size_t)len > left) break;
+        any |= apply_value(d, h->cluster_id, attr, p, len);
+        p += len, left -= len;
+    }
+    return any;
+}
+
+static void log_frame(const ezb_zcl_raw_frame_t *f)
+{
+    zb_frame_t *o = &s_frames[s_frame_pos];
+    s_frame_pos   = (s_frame_pos + 1) % ZB_FRAME_LOG;
+    if (s_frame_count < ZB_FRAME_LOG) s_frame_count++;
+    o->us      = esp_timer_get_time();
+    o->src     = f->header->src_addr.u.short_addr;
+    o->src_ep  = f->header->src_ep;
+    o->cluster = f->header->cluster_id;
+    o->cmd     = f->header->cmd_id;
+    o->fc      = f->header->fc;
+    o->rssi    = f->header->rssi;
+    o->lqi     = f->header->lqi;
+    o->len     = f->payload_length;
+    memset(o->data, 0, sizeof(o->data));
+    memcpy(o->data, f->payload, f->payload_length < ZB_FRAME_BYTES ? f->payload_length : ZB_FRAME_BYTES);
+}
+
+size_t zb_devices_get_frames(zb_frame_t *out, size_t max)
+{
+    lock();
+    size_t n = s_frame_count < max ? s_frame_count : max;
+    for (size_t i = 0; i < n; i++) {
+        out[i] = s_frames[(s_frame_pos + ZB_FRAME_LOG - 1 - i) % ZB_FRAME_LOG];
+    }
+    unlock();
+    return n;
+}
+
 static void on_read_attr_rsp_zb(ezb_zcl_cmd_read_attr_rsp_message_t *m)
 {
     m->out.result = EZB_ZCL_STATUS_SUCCESS;
@@ -319,6 +528,7 @@ static void on_read_attr_rsp_zb(ezb_zcl_cmd_read_attr_rsp_message_t *m)
             d->interviewed = true;
             changed        = true;
         }
+        setup_next_zb(d); /* vừa trả lời nên đang thức */
     }
     unlock();
     ESP_LOGI(TAG, "Thiết bị 0x%04hx: hãng \"%s\", model \"%s\", nguồn 0x%02x", src, manuf, model, power);
@@ -377,8 +587,10 @@ static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
             added = d != NULL;
         }
     }
-    bool due = false;
+    log_frame(f);
+    bool due = false, values = false;
     if (d) {
+        values          = parse_attrs(d, f);
         d->last_seen_us = esp_timer_get_time();
         if (direct) {
             d->lqi        = gw_lqi(nb.rssi, nb.lqi);
@@ -390,13 +602,15 @@ static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
         due = interview_due(d);
         if (due) {
             send_interview_zb(d);
+        } else {
+            setup_next_zb(d);
         }
     }
     unlock();
     if (changed) {
         schedule_save();
     }
-    if (added) {
+    if (added || values) {
         emit_simple("devices");
     }
     return false; /* để stack xử lý tiếp như bình thường */
@@ -703,6 +917,8 @@ static void announce_interview_cb(alarm_timer_arg_t short_addr)
     zb_device_t *d = find_by_short((uint16_t)short_addr);
     if (d && interview_due(d)) {
         send_interview_zb(d);
+    } else if (d) {
+        setup_next_zb(d);
     }
     unlock();
     esp_zigbee_lock_release();
@@ -717,6 +933,8 @@ void zb_devices_on_announce(uint16_t short_addr, const uint8_t ieee[8])
         d->last_seen_us      = esp_timer_get_time();
         d->interview_tries   = 0;
         d->interview_sent_us = 0;
+        d->setup_step        = 0; /* vào lại mạng (thường sau reset): bảng bind trên thiết bị đã mất, làm lại */
+        d->setup_sent_us     = 0;
     }
     unlock();
     if (!d) {

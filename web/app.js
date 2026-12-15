@@ -35,6 +35,9 @@ const ICONS = {
   network: '<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
+  thermometer: '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/>',
+  droplet: '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
+  'battery-low': '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/><line x1="6" x2="6" y1="11" y2="13"/>',
   pen: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
 };
 const ic = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -137,6 +140,16 @@ function devIcon(d) {
   if (d.type === 'router') return 'plug';
   if (isBattery(d)) return 'battery';
   return 'cable';
+}
+/* Số đo cảm biến */
+const nf1 = new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const nf0 = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 0 });
+const isClimate = (d) => !!(d.sensor && (d.sensor.temperature != null || d.sensor.humidity != null)) || /^TS0201|^SNZB-02|weather|sensor_ht/.test(d.model || '');
+const lowBattery = (d) => d.sensor?.battery != null && d.sensor.battery <= 20;
+function readingRow(d) {
+  const v = d.sensor;
+  if (!v || (v.temperature == null && v.humidity == null)) return '';
+  return `<span class="reading" aria-label="Số đo">${v.temperature != null ? `<span class="reading-main num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>`;
 }
 function lastSeen(d) {
   if (d.last_seen_s == null || d.last_seen_s < 0) return 'chưa thấy từ lần khởi động này';
@@ -465,8 +478,9 @@ function deviceRow(d) {
     <span class="grow">
       <span class="title">${esc(devName(d))}${d.interviewed ? '' : ' <span class="badge badge-warning">Chưa nhận diện</span>'}</span>
       <span class="sub">${deviceSub(d)}</span>
-      <span class="sub">${lastSeen(d)}</span>
+      <span class="sub">${lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">pin ${nf0.format(d.sensor.battery)}%</span>` : ''}</span>
     </span>
+    ${readingRow(d)}
     ${signalBadge(d.lqi)}
     ${ic('chevron-right', 'muted chev')}
   </button>`;
@@ -711,6 +725,9 @@ function pageSettings() {
     <dl class="rows" style="margin:0">
       <div class="row"><dt>Tên mạng</dt><dd>${w.ssid ? esc(w.ssid) : '<span class="muted">Chưa chọn</span>'}</dd></div>
       ${sig ? `<div class="row"><dt>Tín hiệu</dt><dd>${ic(sig.icon)}${sig.text} <span class="muted num">(${w.rssi} dBm)</span></dd></div>` : ''}
+      ${sig && w.bssid ? `<div class="row"><dt>Điểm phát</dt><dd><span class="chip-mono">${esc(w.bssid)}</span><span class="muted num">kênh ${w.channel}</span></dd></div>` : ''}
+      ${sig && w.connected_s >= 0 ? `<div class="row"><dt>Nối vào điểm phát này</dt><dd class="num">${fmtUptime(w.connected_s)} trước</dd></div>` : ''}
+      ${sig && w.roams ? `<div class="row"><dt>Tự chuyển điểm phát</dt><dd><span class="num">${w.roams} lần</span><span class="muted">sang điểm mạnh hơn, từ lúc khởi động</span></dd></div>` : ''}
       ${w.ip ? `<div class="row"><dt>Địa chỉ IP</dt><dd><span class="chip-mono">${esc(w.ip)}</span></dd></div>` : ''}
       ${w.hostname && w.state === 'connected' ? `<div class="row"><dt>Địa chỉ truy cập</dt><dd><a href="http://${esc(w.hostname)}.local">http://${esc(w.hostname)}.local</a></dd></div>` : ''}
       ${w.state === 'failed' && w.error ? `<div class="row"><dt>Lỗi</dt><dd class="error-text">${esc(w.error)}</dd></div>` : ''}
@@ -825,8 +842,21 @@ function dialogHtml(name) {
     if (!d) return `${dlgHead('Không tìm thấy thiết bị', 'Thiết bị có thể đã rời mạng.')}<div class="dlg-foot"><button class="btn btn-primary" data-action="close-dialog">Đóng</button></div>`;
     const l = lqiLevel(d.lqi);
     const via = d.parent == null ? '<span class="muted">Chưa biết, chờ lần quét bản đồ sau</span>' : d.parent === 0 ? 'Nối thẳng vào gateway' : `Qua ${esc(nodeName(d.parent))}`;
+    const v = d.sensor;
+    const tile = (icon, label, value, extra = '') => `<div class="metric"><span class="metric-label">${ic(icon)}${label}</span><span class="metric-value num">${value}</span>${extra}</div>`;
+    const readings = isClimate(d) || v ? `<div class="field">
+          <span class="section-label">Số đo</span>
+          ${v ? `<div class="metrics">
+            ${v.temperature != null ? tile('thermometer', 'Nhiệt độ', `${nf1.format(v.temperature)} °C`) : ''}
+            ${v.humidity != null ? tile('droplet', 'Độ ẩm', `${nf0.format(v.humidity)} %`) : ''}
+            ${v.battery != null || v.voltage != null ? tile(lowBattery(d) ? 'battery-low' : 'battery', 'Pin', v.battery != null ? `${nf0.format(v.battery)} %` : `${nf1.format(v.voltage)} V`, lowBattery(d) ? '<span class="badge badge-warning">Sắp hết pin</span>' : v.voltage != null && v.battery != null ? `<span class="muted num">${nf1.format(v.voltage)} V</span>` : '') : ''}
+          </div>
+          <p class="hint">Cập nhật ${timeAgo(v.updated_s)}. Cảm biến tự gửi khi số đo thay đổi, thường vài phút một lần.</p>`
+          : '<p class="muted">Chưa có số đo. Gateway đã đăng ký nhận, cảm biến sẽ gửi trong vài phút tới.</p>'}
+        </div>` : '';
     return `${dlgHead(esc(devName(d)), d.interviewed ? esc([d.manufacturer, d.model].filter(Boolean).join(' · ')) : 'Chưa đọc được tên hãng và model')}
       <form class="dlg-body" id="device-form" novalidate>
+        ${readings}
         <div class="field">
           <label class="label" for="dev-name">Tên hiển thị</label>
           <input class="input" id="dev-name" name="name" maxlength="31" autocomplete="off" value="${esc(d.name)}" placeholder="${esc(d.model || 'Ví dụ: Ổ cắm phòng khách')}" aria-describedby="dev-name-hint">

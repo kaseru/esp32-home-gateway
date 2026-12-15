@@ -20,6 +20,10 @@ typedef struct {
     char             ssid[33];
     char             ip[16];
     int8_t           rssi;
+    uint8_t          bssid[6];   /* điểm phát đang nối (WiFi mesh có nhiều điểm cùng tên) */
+    uint8_t          channel;
+    uint16_t         roams;      /* số lần tự chuyển sang điểm phát mạnh hơn từ lúc khởi động */
+    int64_t          connected_us; /* lúc vào mạng (esp_timer), 0 = chưa */
     char             error[128];
     bool             ap_active;  /* đang phát WiFi cài đặt */
     char             ap_ssid[16];

@@ -52,7 +52,7 @@ def set_scenario(name):
                 "state": "not_configured" if name == "setup" else ("failed" if name == "wififail" else "connected"),
                 "ssid": "" if name == "setup" else "Nha-Minh-2.4G",
                 "ip": "" if name in ("setup", "wififail") else "192.168.1.57",
-                "rssi": -52,
+                "rssi": -52, "bssid": "a8:02:db:24:45:03", "channel": 3, "roams": 1, "connected_s": 5420,
                 "hostname": "zgw",
                 "error": "Sai mật khẩu WiFi" if name == "wififail" else "",
                 "ap": {"active": name in ("setup", "wififail"), "ssid": "ZGW-5B74", "ip": "192.168.4.1"},
@@ -69,10 +69,10 @@ def set_scenario(name):
         )
 
 
-def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1):
+def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None):
     return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
-            "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent}
+            "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor}
 
 
 def mesh_devices(name):
@@ -92,7 +92,11 @@ def mesh_devices(name):
         _dev(R3, "a4:c1:38:11:22:33:44:03", "Ổ cắm phòng ngủ tầng 2 cạnh cửa sổ", "_TZ3000_cphmq0q7", "TS011F", "router", 1, 74, R1, None, 21),
         _dev(0x2201, "a4:c1:38:11:22:33:44:04", "Cảm biến cửa chính", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 160, 0, -60, 300),
         _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Chuyển động hành lang", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95),
-        _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Nhiệt ẩm phòng ngủ", "_TZE200_bjawzodf", "TS0601", "end_device", 3, 41, R3, None, 1260),
+        _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Nhiệt ẩm phòng ngủ", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 41, R3, None, 1260,
+             sensor={"temperature": 27.84, "humidity": 71.3, "battery": 12, "voltage": 2.4, "updated_s": 1260}),
+        _dev(0x220A, "a4:c1:38:11:22:33:44:0d", "Nhiệt ẩm phòng khách", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 132, R1, None, 95,
+             sensor={"temperature": 24.5, "humidity": 58.06, "battery": 87, "voltage": 3.0, "updated_s": 95}),
+        _dev(0x220B, "a4:c1:38:11:22:33:44:0e", "", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 110, R2, None, 40),
         _dev(0x2204, "a4:c1:38:11:22:33:44:07", "", "_TZE200_cwbvmsar", "TS0601", "end_device", 3, 103, R2, None, 610),
         _dev(0x2205, "a4:c1:38:11:22:33:44:08", "Rèm phòng khách", "_TZE200_zah67ekd", "TS0601", "router", 1, 150, 0, -59, 15),
         _dev(0x2206, "a4:c1:38:11:22:33:44:09", "Đèn trần bếp", "_TZ3210_mja6r5ix", "TS0505B", "router", 1, 133, R2, None, 40),

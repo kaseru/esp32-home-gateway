@@ -434,3 +434,18 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .progress { height: 8px; border-radius: 999px; background: var(--muted); overflow: hidden; }
 .progress-bar { height: 100%; border-radius: inherit; background: var(--primary); transition: width .15s linear; }
 .progress-meta { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+
+/* ---------- Số đo cảm biến ---------- */
+.text-warning { color: var(--warning); font-weight: 500; }
+.reading { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; line-height: 1.15; }
+.reading-main { font-size: 18px; font-weight: 600; color: var(--foreground); }
+.reading-sub { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted-foreground); }
+.reading-sub .icon { width: 13px; height: 13px; color: var(--info); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+.metric { display: grid; gap: 4px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--card); }
+.metric-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
+.metric-label .icon { width: 16px; height: 16px; color: var(--primary); }
+.metric-value { font-size: 22px; font-weight: 600; line-height: 1.2; }
+.metric .badge { justify-self: start; }
+/* Màn hẹp: dòng có số đo thì bỏ huy hiệu sóng cho đỡ chật (sóng vẫn xem trong hộp thoại) */
+@media (max-width: 559px) { .list-btn .reading + .badge.plain { display: none; } }

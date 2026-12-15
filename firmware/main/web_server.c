@@ -146,6 +146,13 @@ static cJSON *wifi_json(void)
     cJSON_AddStringToObject(o, "ssid", w.ssid);
     cJSON_AddStringToObject(o, "ip", w.ip);
     cJSON_AddNumberToObject(o, "rssi", w.rssi);
+    char bssid[18] = "";
+    if (w.state == WIFI_MGR_CONNECTED) snprintf(bssid, sizeof(bssid), MACSTR, MAC2STR(w.bssid));
+    cJSON_AddStringToObject(o, "bssid", bssid);
+    cJSON_AddNumberToObject(o, "channel", w.state == WIFI_MGR_CONNECTED ? w.channel : 0);
+    cJSON_AddNumberToObject(o, "roams", w.roams);
+    cJSON_AddNumberToObject(o, "connected_s",
+                            w.state == WIFI_MGR_CONNECTED && w.connected_us ? (double)((esp_timer_get_time() - w.connected_us) / 1000000) : -1);
     cJSON_AddStringToObject(o, "hostname", WIFI_MGR_HOSTNAME);
     cJSON_AddStringToObject(o, "error", w.error);
     cJSON *ap = cJSON_AddObjectToObject(o, "ap");
@@ -434,9 +441,52 @@ static esp_err_t h_devices(httpd_req_t *req)
         else cJSON_AddNullToObject(j, "rssi");
         if (d->parent != 0xFFFF) cJSON_AddNumberToObject(j, "parent", d->parent);
         else cJSON_AddNullToObject(j, "parent");
+        if (d->sensor_us) {
+            cJSON *sv = cJSON_AddObjectToObject(j, "sensor");
+            if (d->has_temp) cJSON_AddNumberToObject(sv, "temperature", d->temp_c100 / 100.0);
+            if (d->has_hum) cJSON_AddNumberToObject(sv, "humidity", d->hum_c100 / 100.0);
+            if (d->has_batt_pct) cJSON_AddNumberToObject(sv, "battery", d->batt_pct2 > 200 ? 100 : d->batt_pct2 / 2);
+            if (d->has_batt_mv) cJSON_AddNumberToObject(sv, "voltage", d->batt_mv100 / 10.0);
+            cJSON_AddNumberToObject(sv, "updated_s", (double)((now - d->sensor_us) / 1000000));
+        } else {
+            cJSON_AddNullToObject(j, "sensor");
+        }
         cJSON_AddItemToArray(arr, j);
     }
     free(devs);
+    return send_json(req, 200, o);
+}
+
+/* Gói ZCL nhận gần đây, để gỡ lỗi thiết bị lạ qua WiFi */
+static esp_err_t h_frames(httpd_req_t *req)
+{
+    REQUIRE_AUTH(req);
+    zb_frame_t *fr = malloc(ZB_FRAME_LOG * sizeof(zb_frame_t));
+    if (!fr) return send_error(req, 500, "Thiếu bộ nhớ");
+    size_t  n   = zb_devices_get_frames(fr, ZB_FRAME_LOG);
+    int64_t now = esp_timer_get_time();
+    cJSON  *o   = cJSON_CreateObject();
+    cJSON  *arr = cJSON_AddArrayToObject(o, "frames");
+    char    hex[ZB_FRAME_BYTES * 2 + 1];
+    for (size_t i = 0; i < n; i++) {
+        const zb_frame_t *f = &fr[i];
+        cJSON            *j = cJSON_CreateObject();
+        cJSON_AddNumberToObject(j, "ago_s", (double)((now - f->us) / 1000000));
+        cJSON_AddNumberToObject(j, "src", f->src);
+        cJSON_AddNumberToObject(j, "ep", f->src_ep);
+        cJSON_AddNumberToObject(j, "cluster", f->cluster);
+        cJSON_AddNumberToObject(j, "cmd", f->cmd);
+        cJSON_AddNumberToObject(j, "fc", f->fc);
+        cJSON_AddNumberToObject(j, "rssi", f->rssi);
+        cJSON_AddNumberToObject(j, "lqi", f->lqi);
+        cJSON_AddNumberToObject(j, "len", f->len);
+        size_t m = f->len < ZB_FRAME_BYTES ? f->len : ZB_FRAME_BYTES;
+        for (size_t k = 0; k < m; k++) snprintf(hex + 2 * k, 3, "%02x", f->data[k]);
+        hex[2 * m] = 0;
+        cJSON_AddStringToObject(j, "data", hex);
+        cJSON_AddItemToArray(arr, j);
+    }
+    free(fr);
     return send_json(req, 200, o);
 }
 
@@ -686,6 +736,7 @@ esp_err_t web_server_start(void)
         {.uri = "/api/devices", .method = HTTP_GET, .handler = h_devices},
         {.uri = "/api/devices/name", .method = HTTP_POST, .handler = h_device_name},
         {.uri = "/api/zigbee/map", .method = HTTP_GET, .handler = h_map},
+        {.uri = "/api/zigbee/frames", .method = HTTP_GET, .handler = h_frames},
         {.uri = "/api/zigbee/map/scan", .method = HTTP_POST, .handler = h_map_scan},
         {.uri = "/ws", .method = HTTP_GET, .handler = h_ws, .is_websocket = true},
         {.uri = "/*", .method = HTTP_GET, .handler = h_static},
