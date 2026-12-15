@@ -558,7 +558,7 @@ function mapMeta() {
   const m = S.map;
   if (!m) return 'Đang tải…';
   if (m.scanning) return `Đang hỏi từng router${m.routers_total ? ` (${m.routers_total})` : ''}…`;
-  if (m.scanned_ago_s < 0) return 'Chưa quét lần nào. Gateway tự quét 20 giây sau khi khởi động, rồi 30 phút một lần.';
+  if (m.scanned_ago_s < 0) return 'Chưa quét lần nào. Gateway tự quét 20 giây sau khi khởi động, rồi 5 phút một lần.';
   const fail = m.routers_failed ? `, ${m.routers_failed} router không trả lời` : '';
   return `Quét ${timeAgo(m.scanned_ago_s)} · ${m.routers_total} router${fail}`;
 }
@@ -836,7 +836,7 @@ function dialogHtml(name) {
         <div class="field">
           <span class="section-label">Thông tin kỹ thuật</span>
           <dl class="rows card" style="margin:0">
-            <div class="row"><dt>Sóng</dt><dd>${signalBadge(d.lqi)}${d.lqi != null ? `<span class="muted num">LQI ${d.lqi}/255${d.rssi != null ? `, ${d.rssi} dBm` : ''}</span>` : ''}</dd></div>
+            <div class="row"><dt>Sóng</dt><dd>${signalBadge(d.lqi)}${d.lqi != null ? `<span class="muted num">LQI ${d.lqi}/255${d.rssi != null ? `, ${d.rssi} dBm` : ''}${S.map?.scanned_ago_s >= 0 ? `, đo ${timeAgo(S.map.scanned_ago_s)}` : ''}</span>` : ''}</dd></div>
             <div class="row"><dt>Nối vào mạng</dt><dd>${via}</dd></div>
             <div class="row"><dt>Loại</dt><dd>${d.type === 'router' ? 'Router (cắm điện, chuyển tiếp sóng)' : d.type === 'end_device' ? 'Thiết bị cuối' : '<span class="muted">Chưa biết</span>'}</dd></div>
             <div class="row"><dt>Nguồn điện</dt><dd>${POWER[d.power_source & 0x7f] || '<span class="muted">Chưa biết</span>'}</dd></div>
@@ -1217,6 +1217,7 @@ function connectWs() {
       loadDevices();
     } else if (ev.type === 'map') {
       loadMap();
+      if (!S.map?.scanning) loadDevices(); // quét xong: sóng từng thiết bị đã cập nhật
     } else if (ev.type === 'wifi' && S.status) {
       S.status.wifi = ev.wifi; if (S.route === 'settings') renderApp();
     }

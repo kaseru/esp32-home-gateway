@@ -26,6 +26,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "freertos/event_groups.h"
 #include "mdns.h"
 #include "nvs.h"
@@ -54,6 +55,7 @@ static wifi_mgr_change_cb_t s_change_cb;
 static bool                 s_setup_mode;
 static EventGroupHandle_t   s_events;
 #define EV_SETUP_DONE BIT0
+#define EV_GOT_IP     BIT1
 
 /* Giữ qua lần khởi động lại mềm (esp_restart), mất khi rút điện */
 #define SETUP_MAGIC 0x5e7a9b01u
@@ -82,9 +84,9 @@ static const char *reason_str(uint8_t reason)
 {
     switch (reason) {
     case WIFI_REASON_AUTH_FAIL:
-    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
-    case WIFI_REASON_HANDSHAKE_TIMEOUT:
     case WIFI_REASON_MIC_FAILURE: return "Sai mật khẩu WiFi";
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "Router không xác nhận mật khẩu (sai mật khẩu hoặc router bận)";
     case WIFI_REASON_NO_AP_FOUND:
     case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
     case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
@@ -196,6 +198,17 @@ static void fallback_timer_cb(void *arg)
 }
 
 /* ---------- Kết nối WiFi nhà (STA) ---------- */
+/* Chuyển điểm phát: WiFi mesh có nhiều điểm phát cùng tên. Mạch bị reset đột ngột thì router còn giữ kết nối cũ,
+ * lần bắt tay đầu hay hỏng (lỗi 204) và driver nhảy sang điểm phát kế tiếp, có khi ở rất xa, rồi bám luôn ở đó.
+ * Định kỳ: sóng yếu mà có điểm phát cùng tên mạnh hơn hẳn thì chuyển sang (khoá BSSID vài lần thử). */
+#define ROAM_CHECK_MS     (3 * 60 * 1000)
+#define ROAM_WEAK_DBM     (-67)
+#define ROAM_GAIN_DB      10
+#define ROAM_LOCK_TRIES   3
+static uint8_t s_roam_bssid[6];
+static int     s_roam_tries; /* > 0: đang khoá vào s_roam_bssid, còn bấy nhiêu lần thử */
+static void    roam_task(void *arg);
+
 static void sta_connect(void)
 {
     if (!s_st.ssid[0] || s_scanning) {
@@ -208,6 +221,11 @@ static void sta_connect(void)
     sta.sta.pmf_cfg.capable    = true;
     sta.sta.scan_method        = WIFI_ALL_CHANNEL_SCAN;
     sta.sta.sort_method        = WIFI_CONNECT_AP_BY_SIGNAL;
+    if (s_roam_tries > 0) {
+        s_roam_tries--;
+        sta.sta.bssid_set = true;
+        memcpy(sta.sta.bssid, s_roam_bssid, 6);
+    }
     esp_wifi_set_config(WIFI_IF_STA, &sta);
     esp_wifi_connect();
 }
@@ -256,10 +274,12 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         unlock();
         s_fail_count = 0;
         esp_timer_stop(s_fallback_timer);
+        xEventGroupSetBits(s_events, EV_GOT_IP);
         ESP_LOGI(TAG, "Đã vào WiFi \"%s\", IP %s, mở http://%s.local", s_st.ssid, s_st.ip, WIFI_MGR_HOSTNAME);
         if (have_ap) {
             ESP_LOGI(TAG, "Điểm phát " MACSTR ", kênh %d, sóng %d dBm", MAC2STR(ap.bssid), ap.primary, ap.rssi);
         }
+        s_roam_tries = 0; /* đã vào: lần mất mạng sau lại cho chọn điểm phát tự do */
         if (s_st.ap_active) {
             esp_timer_stop(s_ap_off_timer);
             esp_timer_start_once(s_ap_off_timer, AP_OFF_AFTER_US);
@@ -309,6 +329,7 @@ esp_err_t wifi_mgr_start(void)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    xTaskCreate(roam_task, "wifi_roam", 3072, NULL, 3, NULL);
 #if CONFIG_ESP_COEX_SW_COEXIST_ENABLE
     esp_coex_wifi_i154_enable();
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_MIN_MODEM));
@@ -402,11 +423,47 @@ bool wifi_mgr_in_setup_mode(void)
 void wifi_mgr_wait_setup_done(void)
 {
     xEventGroupWaitBits(s_events, EV_SETUP_DONE, pdFALSE, pdTRUE, portMAX_DELAY);
+    /* Chờ vào WiFi nhà xong rồi mới bật Zigbee: coordinator nghe Zigbee liên tục, chiếm sóng chung làm lỡ gói
+     * bắt tay WPA2 (lỗi 204), mạch bỏ điểm phát gần để vào điểm xa. Không vào được sau 30 giây thì vẫn bật Zigbee. */
+    if (!(xEventGroupWaitBits(s_events, EV_GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(30000)) & EV_GOT_IP)) {
+        ESP_LOGW(TAG, "Chưa vào được WiFi nhà sau 30 giây, vẫn bật Zigbee");
+    }
 }
 
 static int cmp_rssi(const void *a, const void *b)
 {
     return ((const wifi_ap_record_t *)b)->rssi - ((const wifi_ap_record_t *)a)->rssi;
+}
+
+static void roam_task(void *arg)
+{
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(ROAM_CHECK_MS));
+        wifi_ap_record_t cur;
+        if (s_st.state != WIFI_MGR_CONNECTED || s_st.ap_active || esp_wifi_sta_get_ap_info(&cur) != ESP_OK ||
+            cur.rssi >= ROAM_WEAK_DBM) {
+            continue;
+        }
+        wifi_ap_record_t *list = calloc(20, sizeof(wifi_ap_record_t));
+        if (!list) {
+            continue;
+        }
+        int n = wifi_mgr_scan(list, 20); /* đã xếp theo sóng, mỗi tên mạng lấy điểm phát mạnh nhất */
+        for (int i = 0; i < n; i++) {
+            if (strcmp((char *)list[i].ssid, s_st.ssid) != 0) {
+                continue;
+            }
+            if (memcmp(list[i].bssid, cur.bssid, 6) != 0 && list[i].rssi >= cur.rssi + ROAM_GAIN_DB) {
+                ESP_LOGW(TAG, "Chuyển điểm phát " MACSTR " (%d dBm) -> " MACSTR " (kênh %d, %d dBm)", MAC2STR(cur.bssid),
+                         cur.rssi, MAC2STR(list[i].bssid), list[i].primary, list[i].rssi);
+                memcpy(s_roam_bssid, list[i].bssid, 6);
+                s_roam_tries = ROAM_LOCK_TRIES;
+                esp_wifi_disconnect(); /* sự kiện mất kết nối sẽ nối lại, lần này khoá vào điểm phát mới */
+            }
+            break;
+        }
+        free(list);
+    }
 }
 
 int wifi_mgr_scan(wifi_ap_record_t *out, int max)

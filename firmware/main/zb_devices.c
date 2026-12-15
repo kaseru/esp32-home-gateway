@@ -34,7 +34,7 @@ static const char *TAG = "ZB_DEV";
 #define INTERVIEW_TRIES   5
 #define INTERVIEW_GAP_US  (20LL * 1000000)
 #define MAP_FIRST_MS      (20 * 1000)
-#define MAP_PERIOD_MS     (30 * 60 * 1000)
+#define MAP_PERIOD_MS     (5 * 60 * 1000) /* mỗi router chỉ 1–2 gói nhỏ, quét dày để số sóng không bị cũ */
 #define MAP_REQ_TIMEOUT_MS (6000)
 #define TICK_MS           (30 * 1000)
 #define NO_ADDR           0xFFFF
