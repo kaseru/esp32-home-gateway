@@ -249,13 +249,17 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         snprintf(s_st.ip, sizeof(s_st.ip), IPSTR, IP2STR(&e->ip_info.ip));
         s_st.state    = WIFI_MGR_CONNECTED;
         s_st.error[0] = 0;
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        bool have_ap = esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+        if (have_ap) {
             s_st.rssi = ap.rssi;
         }
         unlock();
         s_fail_count = 0;
         esp_timer_stop(s_fallback_timer);
         ESP_LOGI(TAG, "Đã vào WiFi \"%s\", IP %s, mở http://%s.local", s_st.ssid, s_st.ip, WIFI_MGR_HOSTNAME);
+        if (have_ap) {
+            ESP_LOGI(TAG, "Điểm phát " MACSTR ", kênh %d, sóng %d dBm", MAC2STR(ap.bssid), ap.primary, ap.rssi);
+        }
         if (s_st.ap_active) {
             esp_timer_stop(s_ap_off_timer);
             esp_timer_start_once(s_ap_off_timer, AP_OFF_AFTER_US);
