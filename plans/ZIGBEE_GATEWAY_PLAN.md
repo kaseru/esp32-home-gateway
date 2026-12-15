@@ -38,6 +38,12 @@ treo.
   viết gọn bằng HTML/CSS/JS thuần, nén lại và nhúng vào firmware, không dùng framework nặng. Truy cập bằng địa chỉ
   `zgw.local` (mDNS) hoặc IP.
 
+## Đã làm
+
+- 2026-12-15 — Giai đoạn 1 xong: build được với ESP-IDF v5.5.1 + esp-zigbee-lib 2.1.1, nạp vào mạch, console có
+  `help`/`version`/`sys`/`reboot`. Đã có sẵn một phần giai đoạn 2: lần đầu tự lập mạng (kênh 15), khởi động lại dùng
+  lại mạng cũ (đã thử trên mạch); chưa có lệnh mở/đóng ghép, xem mạng, xóa mạng.
+
 ## Ràng buộc chung
 
 - Dùng bản ổn định mới nhất của ESP-IDF và ESP Zigbee SDK tại thời điểm bắt đầu; ghi phiên bản vào README, không nâng

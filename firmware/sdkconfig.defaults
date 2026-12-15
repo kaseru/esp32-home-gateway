@@ -1,0 +1,23 @@
+# Chip và flash
+CONFIG_IDF_TARGET="esp32c6"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# Bảng phân vùng
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Zigbee: Coordinator/Router
+CONFIG_ZB_ENABLED=y
+CONFIG_ZB_ZCZR=y
+
+# Console qua UART0 (cổng UART trên mạch)
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# Ghi lỗi crash vào flash để đọc lại sau
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+
+# Kênh Zigbee mặc định
+CONFIG_ZB_EXAMPLE_PRIMARY_CHANNEL=15
+
+# Chip flash trên mạch là Boya
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
