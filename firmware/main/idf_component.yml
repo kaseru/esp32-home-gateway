@@ -3,3 +3,5 @@ dependencies:
     version: ">=5.5"
   espressif/esp-zigbee-lib:
     version: "~2.1.1"
+  espressif/mdns:
+    version: "^1.8.0"

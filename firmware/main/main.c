@@ -3,6 +3,9 @@
 #include "nvs_flash.h"
 
 #include "app_console.h"
+#include "auth.h"
+#include "web_server.h"
+#include "wifi_mgr.h"
 #include "zb_gateway.h"
 
 static const char *TAG = "MAIN";
@@ -24,6 +27,12 @@ void app_main(void)
     ESP_LOGI(TAG, "Zigbee Gateway phiên bản %s (build %s %s)", app->version, app->date, app->time);
 
     init_nvs();
-    ESP_ERROR_CHECK(zb_gateway_start());
+    ESP_ERROR_CHECK(auth_init());
+    ESP_ERROR_CHECK(wifi_mgr_start());
+    ESP_ERROR_CHECK(web_server_start());
     ESP_ERROR_CHECK(app_console_start());
+
+    /* Zigbee chạy thì điện thoại không vào được WiFi cài đặt, nên chờ cài WiFi xong mới bật */
+    wifi_mgr_wait_setup_done();
+    ESP_ERROR_CHECK(zb_gateway_start());
 }

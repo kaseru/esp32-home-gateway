@@ -17,6 +17,8 @@ treo.
 - Khoảng 15 thiết bị một mạng: ESP32-C6 một chip đủ sức, không cần làm hai chip S3 + H2.
 - Thiết bị chủ yếu là Tuya, hiện đang ghép với gateway Tuya. Vì vậy phần hỗ trợ Tuya là việc chính, không phải tùy chọn.
 - Làm cho vui, không bán: không cần chứng nhận, không làm mạch riêng.
+- 2026-12-15: làm giao diện web trước, mọi cài đặt làm trên web. Thứ tự làm đổi thành: 1 → 2 → 7 → 8 (khung) → 3 → 4
+  → 5 → 6 → 8 (phần thiết bị) → 9 → 10. Mỗi giai đoạn thiết bị (3–5) làm luôn phần web tương ứng thay vì chỉ console.
 
 ## Phân tích kỹ thuật
 
@@ -34,6 +36,11 @@ treo.
   hỏi giờ và cần gateway trả lời đồng bộ thời gian.
 - **Nguồn tra bảng DP**: dự án Zigbee2MQTT (zigbee-herdsman-converters) có bảng DP cho hàng nghìn model Tuya. Đọc
   để tra ý nghĩa DP, tự viết bảng gọn cho các model của anh, không chép mã nguồn (giấy phép GPL).
+- **WiFi và Zigbee dùng chung một radio** (bảng coexistence trong tài liệu ESP-IDF): khi Zigbee chạy vai trò
+  Coordinator/Router thì WiFi phát riêng (SoftAP) chỉ phát được tên mạng, điện thoại **không vào được** (đã thử trên
+  mạch: thấy `ZGW-xxxx` nhưng nối không được). Nối WiFi nhà (STA) cùng lúc với Zigbee thì được nhưng Espressif ghi là
+  "chưa ổn định"; sản phẩm thật họ khuyên dùng hai chip (S3 + H2). Với 15 thiết bị làm cho vui thì chấp nhận, kiểm lại
+  ở giai đoạn 10. Hệ quả: lúc phát WiFi cài đặt thì Zigbee phải tạm tắt.
 - **Web trên mạch**: dùng HTTP server có sẵn của ESP-IDF, cập nhật trạng thái thời gian thực qua WebSocket. Trang web
   viết gọn bằng HTML/CSS/JS thuần, nén lại và nhúng vào firmware, không dùng framework nặng. Truy cập bằng địa chỉ
   `zgw.local` (mDNS) hoặc IP.
@@ -43,6 +50,17 @@ treo.
 - 2026-12-15 — Giai đoạn 1 xong: build được với ESP-IDF v5.5.1 + esp-zigbee-lib 2.1.1, nạp vào mạch, console có
   `help`/`version`/`sys`/`reboot`. Đã có sẵn một phần giai đoạn 2: lần đầu tự lập mạng (kênh 15), khởi động lại dùng
   lại mạng cũ (đã thử trên mạch); chưa có lệnh mở/đóng ghép, xem mạng, xóa mạng.
+- 2026-12-15 — Giai đoạn 7 và khung giai đoạn 8 (chưa commit lúc ghi, commit cùng đợt này), đã thử trên mạch qua WiFi
+  cài đặt:
+  - Chế độ cài đặt: chưa có WiFi nhà, hoặc mất WiFi nhà quá 5 phút, thì khởi động lại, phát `ZGW-xxxx` (mạng mở,
+    192.168.4.1, trang cài đặt tự bật trên điện thoại), Zigbee tạm tắt. Vào được WiFi nhà 2 phút sau thì tắt
+    `ZGW-xxxx` và bật Zigbee. Đã thử: nối máy tính vào `ZGW-xxxx`, mở trang, đặt mật khẩu, quét WiFi; đã thử đường
+    "mất WiFi 5 phút → về chế độ cài đặt".
+  - Web: trang cài đặt 3 bước (mật khẩu → chọn WiFi → xong), đăng nhập (sai 5 lần khóa 30 giây), trang Thiết bị
+    (mới có danh sách vừa vào mạng), Mạng Zigbee (mở ghép có đếm ngược), Cài đặt (WiFi, đổi mật khẩu, khởi động lại),
+    cập nhật qua WebSocket. Trang web nén ~120 KB.
+  - Console thêm: `wifi`, `wifi_set`, `wifi_forget`, `web_reset`, `zb`, `zb_permit`.
+  - Chưa thử: nối vào WiFi nhà thật (cần anh nhập mật khẩu trên web), `zgw.local`, mở ghép qua web với thiết bị thật.
 
 ## Ràng buộc chung
 
@@ -128,12 +146,12 @@ treo.
 
 ### Giai đoạn 7 — WiFi và web server
 
-- **Việc làm**: lần đầu (hoặc khi chưa có WiFi) gateway phát WiFi riêng `ZGW-xxxx`; vào đó hiện trang chọn mạng WiFi nhà
-  và nhập mật khẩu. Sau khi vào WiFi nhà, gateway có tên `zgw.local`. HTTP server cung cấp API: danh sách thiết bị và
+- **Việc làm**: lần đầu (hoặc khi chưa có WiFi) gateway phát WiFi riêng `ZGW-xxxx` và tạm tắt Zigbee (xem phần
+  dùng chung radio); vào đó hiện trang chọn mạng WiFi nhà và nhập mật khẩu. Sau khi vào WiFi nhà, gateway có tên `zgw.local`. HTTP server cung cấp API: danh sách thiết bị và
   trạng thái, gửi lệnh, mở/đóng ghép, đặt tên, xóa thiết bị, thông tin hệ thống; WebSocket đẩy trạng thái thay đổi và
-  sự kiện vào/rời mạng. Đăng nhập bằng một mật khẩu đặt lần đầu. WiFi rớt thì Zigbee vẫn chạy và tự nối lại.
+  sự kiện vào/rời mạng. Đăng nhập bằng một mật khẩu đặt lần đầu. WiFi rớt dưới 5 phút thì Zigbee vẫn chạy và tự nối lại; quá 5 phút thì về chế độ cài đặt.
 - **Cách kiểm tra**: dùng điện thoại cài WiFi qua `ZGW-xxxx`; trên máy tính gọi API bằng `curl` để bật/tắt ổ cắm;
-  mở một công cụ WebSocket thấy sự kiện khi bấm công tắc tay; tắt WiFi nhà 5 phút rồi bật lại, gateway tự nối lại.
+  mở một công cụ WebSocket thấy sự kiện khi bấm công tắc tay; tắt WiFi nhà 3 phút rồi bật lại, gateway tự nối lại, Zigbee không bị tắt.
 
 ### Giai đoạn 8 — Giao diện web
 
@@ -169,4 +187,6 @@ treo.
 - Thiết bị chạy pin của Tuya đôi khi tự rời mạng nếu lúc ghép không được đọc đúng kiểu Tuya; giai đoạn 3 phải thử kỹ
   với cảm biến pin.
 - ESP Zigbee SDK còn đổi API giữa các bản lớn; chốt phiên bản từ giai đoạn 1.
+- 👤 Khi cắm cáp USB vào máy tính mà không mở cổng serial, bo bị giữ ở trạng thái reset (không phát WiFi). Dùng bo thật
+  thì cắm sạc điện thoại; khi gỡ lỗi thì giữ cổng serial mở.
 - Web server và WiFi chiếm RAM; nếu thiếu thì giảm số kết nối web cùng lúc (tối đa 3 trình duyệt).
