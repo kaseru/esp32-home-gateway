@@ -335,6 +335,16 @@ static void zcl_action_handler(ezb_zcl_core_action_callback_id_t id, void *messa
     }
 }
 
+/* LQI do chính gateway đo: chip ESP32-C6 cho thang rất thấp (≈ RSSI + 97, sát nhau cũng chỉ ~30) nên không so được
+ * với LQI router Tuya báo về (sát nhau ~110–150). Quy về cùng thang 0–255 theo RSSI: -100 dBm (ngưỡng nghe được)
+ * là 0, -50 dBm trở lên là 255. Mốc giao diện: >= 120 (≈ -76 dBm) mạnh, >= 60 (≈ -88 dBm) trung bình. */
+static uint8_t gw_lqi(int8_t rssi, uint8_t raw_lqi)
+{
+    int r = (rssi < 0 && rssi > -128) ? rssi : (int)raw_lqi - 97;
+    int v = (r + 100) * 255 / 50;
+    return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v;
+}
+
 /* Tìm thiết bị trong bảng hàng xóm của chính gateway (nối thẳng, có RSSI). */
 static bool local_neighbor_zb(uint16_t short_addr, ezb_nwk_neighbor_info_t *out)
 {
@@ -371,7 +381,7 @@ static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
     if (d) {
         d->last_seen_us = esp_timer_get_time();
         if (direct) {
-            d->lqi        = nb.lqi;
+            d->lqi        = gw_lqi(nb.rssi, nb.lqi);
             d->rssi       = nb.rssi;
             d->has_signal = true;
             d->has_rssi   = true;
@@ -604,19 +614,18 @@ static void start_scan_zb(void)
     ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
     ezb_nwk_neighbor_info_t nb;
     while (ezb_nwk_get_next_neighbor(&it, &nb) == EZB_ERR_NONE) {
-        add_link(0x0000, nb.short_addr, nb.lqi, nb.relationship);
+        add_link(0x0000, nb.short_addr, gw_lqi(nb.rssi, nb.lqi), nb.relationship);
         zb_device_t *d = NULL;
         if (memcmp(nb.ieee_addr.u8, ZERO_IEEE, 8)) {
             d = upsert(nb.ieee_addr.u8, nb.short_addr, map_nwk_type(nb.device_type), &changed);
         }
         if (d) {
-            d->lqi        = nb.lqi;
+            d->lqi        = gw_lqi(nb.rssi, nb.lqi);
             d->rssi       = nb.rssi;
             d->has_signal = true;
             d->has_rssi   = true;
-            if (nb.relationship == EZB_NWK_RELATIONSHIP_CHILD) {
-                d->parent = 0x0000;
-            }
+            /* Nằm trong bảng hàng xóm của gateway = nối thẳng vào gateway (con hoặc router cạnh) */
+            d->parent = 0x0000;
         }
         if (nb.device_type == EZB_NWK_DEVICE_TYPE_ROUTER) {
             enqueue_router(nb.short_addr);

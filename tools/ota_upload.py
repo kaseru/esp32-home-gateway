@@ -90,7 +90,11 @@ def main():
         old = status.get("firmware", {})
         print(f"Đang chạy: {old.get('version')} ({old.get('partition', '?')})  →  bản mới: {new_ver}")
 
-        st, data = upload(a.host, a.file, cookie)
+        try:
+            st, data = upload(a.host, a.file, cookie)
+        except OSError as e:
+            sys.exit(f"\nMất kết nối khi đang gửi ({e}). Gateway vẫn chạy bản cũ, thử lại; "
+                     "nếu hay bị thì đặt mạch gần router WiFi hơn.")
         if st != 200:
             sys.exit(f"Chưa nạp được: {data.get('error', f'HTTP {st}')}")
         print("  Đã nạp, gateway đang khởi động lại…")

@@ -522,10 +522,13 @@ static esp_err_t h_ota(httpd_req_t *req)
         ota_mgr_abort();
         return send_error(req, 500, "Thiếu bộ nhớ");
     }
-    int64_t t0 = esp_timer_get_time();
+    int64_t t0       = esp_timer_get_time();
+    int     timeouts = 0;
     while (left) {
         int r = httpd_req_recv(req, buf, left < 4096 ? left : 4096);
-        if (r == HTTPD_SOCK_ERR_TIMEOUT) continue;
+        /* Mạng chậm thì chờ thêm, nhưng máy gửi bỏ đi giữa chừng thì phải thôi, không là kẹt cả web server */
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
+        if (r > 0) timeouts = 0;
         if (r <= 0) {
             free(buf);
             ota_mgr_abort();
