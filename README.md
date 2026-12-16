@@ -102,6 +102,13 @@ red alert at the top of the Devices page. Each change is pushed on the WebSocket
 `{"type": "zone", ieee, kind, alarm, tamper, battery_low}`; the zone type is saved in flash under `zbdev/ias`. In the
 mock server, `GET /api/mock/zone?ieee=…&alarm=1` flips a sensor.
 
+## API for other controllers
+
+Another device on the home network (a wall panel, another smart home hub) can list the Zigbee devices, receive their
+changes live over a WebSocket and switch plugs, switches and shutters. Create a key for it in **Settings → API keys**;
+the key cannot change WiFi, the password or the firmware. Full reference for client authors:
+[docs/API.md](docs/API.md).
+
 ## Working on the web UI without the board
 
 The web pages live in `web/` (plain HTML/CSS/JS). At build time, `tools/pack_web.py` compresses them and embeds them in
@@ -130,7 +137,7 @@ signal, data as hex. Use it to see what a new device sends before writing a deco
 | `wifi` | Home WiFi and setup WiFi status |
 | `wifi_set <ssid> [password]` | Save home WiFi and connect |
 | `wifi_forget` | Forget home WiFi, back to setup mode |
-| `web_reset` | Clear the web password (set it again on the web) |
+| `web_reset` | Clear the web password and API keys (set the password again on the web) |
 | `zb` | Zigbee network status, recently joined devices |
 | `zb_permit [seconds]` | Open pairing (default 180), `0` to close |
 | `zb_dev` | Device list: manufacturer, model, signal (LQI/RSSI), which router it connects through |
@@ -141,7 +148,8 @@ signal, data as hex. Use it to see what a new device sends before writing a deco
 - `firmware-rs/`: firmware (Rust on ESP-IDF).
   - `src/zigbee.rs`: Zigbee Coordinator (forms the network, keeps it across restarts); `src/chan.rs`: channel moves.
   - `src/wifi.rs`: home WiFi, setup WiFi, mDNS `zgw.local`; `src/captive_dns.rs`: DNS so the setup page opens automatically.
-  - `src/web.rs`, `src/httpd.rs`: HTTP API, WebSocket, serves the web pages; `src/auth.rs`: web password and login sessions.
+  - `src/web.rs`, `src/httpd.rs`: HTTP API, WebSocket, serves the web pages; `src/auth.rs`: web password, login sessions, API keys.
+  - `src/api.rs`: API for other controllers (`/api/v1`, see `docs/API.md`).
   - `src/devices.rs`: device list (stored in flash) and signal map (Mgmt_Lqi).
   - `src/ota.rs`: firmware update over the web (checks the file, writes the other app partition, rolls back on failure).
   - `src/console.rs`: debug console over UART; `src/led.rs`: status light.
@@ -149,4 +157,5 @@ signal, data as hex. Use it to see what a new device sends before writing a deco
 - `crates/zgw-core/`: pure logic shared by the firmware, tested on the host.
 - `web/`: web UI (Be Vietnam Pro font, OFL license in `web/fonts/OFL.txt`).
 - `tools/`: host helper scripts (`pack_web.py`, `web_mock_server.py`, `serial_session.py`, `ota_upload.py`).
+- `docs/`: references (`API.md`).
 - `plans/`: plans.

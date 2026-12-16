@@ -40,6 +40,7 @@ fn status_line(status: u16) -> &'static str {
         401 => "401 Unauthorized",
         403 => "403 Forbidden",
         404 => "404 Not Found",
+        405 => "405 Method Not Allowed",
         409 => "409 Conflict",
         429 => "429 Too Many Requests",
         503 => "503 Service Unavailable",
@@ -47,7 +48,7 @@ fn status_line(status: u16) -> &'static str {
     }
 }
 
-fn send_json(r: &mut Req, status: u16, v: &Value) -> R {
+pub(crate) fn send_json(r: &mut Req, status: u16, v: &Value) -> R {
     r.set_status(status_line(status));
     r.set_type("application/json");
     r.set_header("Cache-Control", "no-store");
@@ -55,11 +56,11 @@ fn send_json(r: &mut Req, status: u16, v: &Value) -> R {
     r.send(body.as_bytes())
 }
 
-fn ok(r: &mut Req, status: u16) -> R {
+pub(crate) fn ok(r: &mut Req, status: u16) -> R {
     send_json(r, status, &json!({}))
 }
 
-fn err(r: &mut Req, status: u16, msg: &str) -> R {
+pub(crate) fn err(r: &mut Req, status: u16, msg: &str) -> R {
     send_json(r, status, &json!({ "error": msg }))
 }
 
@@ -67,13 +68,19 @@ fn token(r: &mut Req) -> Option<String> {
     r.cookie(COOKIE)
 }
 
-fn authed(r: &mut Req) -> bool {
+pub(crate) fn authed(r: &mut Req) -> bool {
     token(r).is_some_and(|t| auth::session_valid(&t))
 }
 
 /// Read a JSON body (≤ MAX_BODY bytes). Err: the error response has already been sent.
 fn read_json(r: &mut Req) -> Result<Value, R> {
-    if !r.has_header("X-Requested-With") {
+    read_body(r, true)
+}
+
+/// `csrf`: require the X-Requested-With header (browser calls). API key calls skip it: a foreign web page cannot
+/// add the Authorization header on its own.
+pub(crate) fn read_body(r: &mut Req, csrf: bool) -> Result<Value, R> {
+    if csrf && !r.has_header("X-Requested-With") {
         return Err(err(r, 403, "Missing X-Requested-With header"));
     }
     let len = r.content_len();
@@ -95,7 +102,7 @@ fn read_json(r: &mut Req) -> Result<Value, R> {
     serde_json::from_slice(&buf).map_err(|_| err(r, 400, "Request body is not JSON"))
 }
 
-fn jstr<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn jstr<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
@@ -885,13 +892,27 @@ fn h_reboot(r: &mut Req) -> R {
 fn h_ws(r: &mut Req) -> R {
     if r.method() == GET {
         // Handshake: only accept logged-in browsers
-        return if authed(r) { sys::ESP_OK } else { sys::ESP_FAIL };
+        if !authed(r) {
+            return sys::ESP_FAIL;
+        }
+        crate::api::forget(r.sockfd()); // the socket number may have been an API stream before
+        return sys::ESP_OK;
     }
     r.ws_drain() // frames sent by the browser: unused
 }
 
+/// Push an event to every open browser page (API event streams get their own messages, see api.rs).
+fn to_browsers(msg: &str) {
+    httpd::broadcast_to(msg, |fd| !crate::api::is_client(fd));
+}
+
+fn on_event(msg: &str) {
+    to_browsers(msg);
+    crate::api::on_event(msg);
+}
+
 fn on_wifi_change() {
-    httpd::broadcast(&json!({ "type": "wifi", "wifi": wifi_json() }).to_string());
+    to_browsers(&json!({ "type": "wifi", "wifi": wifi_json() }).to_string());
 }
 
 // ---------- UI files ----------
@@ -949,12 +970,14 @@ pub fn start() {
         (c"/api/zigbee/frames", GET, h_frames, false),
         (c"/api/zigbee/map/scan", POST, h_map_scan, false),
         (c"/ws", GET, h_ws, true),
-        (c"/*", GET, h_static, false),
     ];
     for &(uri, m, h, ws) in routes {
         httpd::register(uri, m, h, ws);
     }
-    zigbee::set_event_cb(httpd::broadcast);
+    crate::api::start();
+    // Last: catches every other path
+    httpd::register(c"/*", GET, h_static, false);
+    zigbee::set_event_cb(on_event);
     wifi::set_change_cb(on_wifi_change);
     info!(target: TAG, "Web server running on port 80 ({} UI files)", WEB_FILES.len());
 }

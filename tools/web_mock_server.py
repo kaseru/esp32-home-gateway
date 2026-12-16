@@ -12,6 +12,9 @@ Scenarios (--scenario):
   mesh     logged in, 12-device network: routers, battery devices, weak signal, signal map
   wififail logged in, WiFi cannot connect
 Add ?scenario=<name> to any URL to switch scenario while running.
+
+External API (docs/API.md) for other controllers: every scenario has one key, printed at start:
+  curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/api/v1/things
 """
 
 import argparse
@@ -31,6 +34,7 @@ LOCK = threading.Lock()
 EVENTS = []  # (seq, json)
 STATE = {}
 BOOT = time.time()
+MOCK_KEY = "zgw_" + "0123456789abcdef" * 4
 
 NETWORKS = [
     {"ssid": "MyHome-2.4G", "rssi": -48, "secure": True},
@@ -71,7 +75,97 @@ def set_scenario(name):
             map_scanned=time.time() - 600 if name in ("mesh", "joined") else 0,
             fw={"version": "ecd719f", "build": "Dec 15 2026 19:40:12", "partition": "ota_0"},
             led={"mode": "status" if name == "mesh" else "boot", "level": "medium"},
+            keys=[{"id": hashlib.sha256(MOCK_KEY.encode()).hexdigest()[:8], "label": "Hall panel (mock)", "key": MOCK_KEY,
+                   "created": time.time() - 86400, "used": 0}],
         )
+
+
+# ---------- External API (same rules as firmware-rs/src/api.rs and crates/zgw-core/src/api.rs) ----------
+ALARM_KINDS = ("contact", "water", "smoke", "motion", "gas", "co", "vibration", "other")
+COMMANDS = {"switch": ["on", "off", "toggle"], "cover": ["open", "close", "stop", "position"]}
+
+
+def thing_id(ieee, ep):
+    return f"{ieee.replace(':', '')}-{ep}"
+
+
+def device_things(d):
+    eps = d.get("endpoints") or []
+    out = {}
+
+    def add(ep, kind):
+        out.setdefault(ep, kind)
+
+    for e in eps:
+        if 0x0102 in e["in"]:
+            add(e["ep"], "cover")
+        elif 0x0006 in e["in"]:
+            add(e["ep"], "switch")
+    fallback = eps[0]["ep"] if eps else 1
+    first = lambda cl: next((e["ep"] for e in eps if cl in e["in"]), None)
+    if d.get("alarm"):
+        add(first(0x0500) or fallback, d["alarm"]["kind"])
+    s = d.get("sensor") or {}
+    if s.get("temperature") is not None or s.get("humidity") is not None:
+        add(first(0x0402) or first(0x0405) or fallback, "climate")
+    if d.get("remote"):
+        add(fallback, "button")
+    first_switch = next((ep for ep, k in sorted(out.items()) if k == "switch"), None)
+    things = []
+    for ep, kind in sorted(out.items()):
+        st = {}
+        if kind == "switch":
+            st["on"] = next((e.get("on") for e in eps if e["ep"] == ep), None)
+            if ep == first_switch and d.get("power"):
+                st.update({k: d["power"].get(k) for k in ("power", "voltage", "current", "energy")})
+        elif kind == "cover":
+            st["position"] = d["cover"]["open_pct"] if d.get("cover") else None
+        elif kind in ALARM_KINDS:
+            a = d["alarm"]
+            st.update(active=a["active"] if a["known"] else None, tamper=a["tamper"], battery_low=a["battery_low"])
+        elif kind == "climate":
+            st.update(temperature=s.get("temperature"), humidity=s.get("humidity"))
+        elif kind == "button":
+            last = d["remote"].get("last")
+            st["last"] = {"button": last["button"], "press": last["press"]} if last else None
+        things.append({"id": thing_id(d["ieee"], ep), "ieee": d["ieee"], "ep": ep, "name": d["name"] or d["model"] or "Device",
+                       "model": d["model"], "kind": kind, "commands": COMMANDS.get(kind, []), "online": not d["offline"],
+                       "battery": s.get("battery"), "state": st})
+    return things
+
+
+def all_things():
+    return [t for d in STATE["devices"] for t in device_things(d)]
+
+
+def onoff_later(dev, ep, state):
+    """Device answers an on/off command (no answer when offline: error after 3 s, like the firmware)."""
+    def answer():
+        push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
+        time.sleep(3 if dev["offline"] else 0.4)
+        ok = not dev["offline"]
+        if ok:
+            push_event({"type": "traffic", "src": dev["short_addr"], "dst": 0})
+            ep["on"] = (not ep["on"]) if state == "toggle" else state == "on"
+            if dev.get("power"):
+                dev["power"]["power"] = 61.0 if ep["on"] else 0
+        push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": ep["ep"], "ok": ok,
+                    "error": "" if ok else "Device did not respond"})
+        if ok:
+            push_event({"type": "devices"})
+
+    threading.Thread(target=answer, daemon=True).start()
+
+
+def cover_later(c, act, pos):
+    def move():
+        time.sleep(1.5)
+        if act != "stop":
+            c["open_pct"] = {"open": 100, "close": 0}.get(act, pos)
+            c["updated_s"] = 0
+            push_event({"type": "devices"})
+
+    threading.Thread(target=move, daemon=True).start()
 
 
 def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None,
@@ -272,6 +366,24 @@ class Handler(SimpleHTTPRequestHandler):
                 return v
         return None
 
+    def _cookie_session(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "zgw_sid" and v in STATE["sessions"]:
+                return v
+        return None
+
+    def _api_caller(self):
+        """External API: key id, "web" for a browser with a session cookie, None = refused (401)."""
+        auth = self.headers.get("Authorization") or ""
+        key = auth[7:].strip() if auth.lower().startswith("bearer ") else parse_qs(urlparse(self.path).query).get("key", [None])[0]
+        if key is not None:
+            k = next((k for k in STATE["keys"] if k["key"] == key), None)
+            if k:
+                k["used"] = time.time()
+            return k["id"] if k else None
+        return "web" if self._cookie_session() else None
+
     def _json(self, code, data=None, cookie=None):
         body = json.dumps(data if data is not None else {}).encode()
         self.send_response(code)
@@ -298,6 +410,17 @@ class Handler(SimpleHTTPRequestHandler):
                              "devices": [{"ieee": i, "state": states[k % len(states)]} for k, i in enumerate(ieees)]}
         if url.path == "/ws":
             return self._ws()
+        if url.path.startswith("/api/v1/"):
+            if not self._api_caller():
+                return self._json(401, {"error": "Missing or invalid API key"})
+            if url.path == "/api/v1/events":
+                return self._ws(api=True)
+            if url.path == "/api/v1/things":
+                return self._json(200, {"things": all_things()})
+            if url.path.startswith("/api/v1/things/"):
+                t = next((t for t in all_things() if t["id"] == url.path.split("/")[4]), None)
+                return self._json(200, t) if t else self._json(404, {"error": "Thing not found"})
+            return self._json(404, {"error": "API not found"})
         if url.path == "/api/session":
             return self._json(200, {"setup_required": STATE["password"] is None, "authenticated": bool(self._session()),
                                     "ap_mode": STATE["wifi"]["ap"]["active"]})
@@ -307,6 +430,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, status())
         if url.path == "/api/devices":
             return self._json(200, {"devices": STATE["devices"]})
+        if url.path == "/api/keys":
+            now = time.time()
+            return self._json(200, {"max": 4, "keys": [{"id": k["id"], "label": k["label"], "created_ago_s": int(now - k["created"]),
+                                                        "used_ago_s": int(now - k["used"]) if k["used"] else -1,
+                                                        "connected": STATE.get("api_streams", {}).get(k["id"], 0)}
+                                                       for k in STATE["keys"]]})
         if url.path == "/api/zigbee/map":
             scanning = STATE["map_scanned"] > time.time()
             ago = -1 if not STATE["map_scanned"] else max(0, int(time.time() - STATE["map_scanned"]))
@@ -390,8 +519,25 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(401, {"error": "Wrong password"})
             STATE["sessions"].add("mock-session")
             return self._json(200, {}, "zgw_sid=mock-session; Path=/; HttpOnly; SameSite=Strict")
+        if url.path.startswith("/api/v1/"):
+            return self._api_command(url.path, body)
         if not self._session():
             return self._json(401, {"error": "Not logged in"})
+        if url.path == "/api/keys":
+            label = (body.get("label") or "").strip()
+            if not label or len(label.encode()) > 31:
+                return self._json(400, {"error": "Name must be 1–31 bytes"})
+            if len(STATE["keys"]) >= 4:
+                return self._json(409, {"error": "At most 4 API keys, delete one first"})
+            key = "zgw_" + os.urandom(32).hex()
+            kid = hashlib.sha256(key.encode()).hexdigest()[:8]
+            STATE["keys"].append({"id": kid, "label": label, "key": key, "created": time.time(), "used": 0})
+            print(f"New API key {label}: {key}", flush=True)
+            return self._json(200, {"id": kid, "key": key})
+        if url.path == "/api/keys/delete":
+            n = len(STATE["keys"])
+            STATE["keys"] = [k for k in STATE["keys"] if k["id"] != body.get("id")]
+            return self._json(200) if len(STATE["keys"]) < n else self._json(404, {"error": "Key not found"})
         if url.path == "/api/logout":
             STATE["sessions"].clear()
             STATE["auto_auth"] = False
@@ -492,23 +638,7 @@ class Handler(SimpleHTTPRequestHandler):
             if not ep or 0x0006 not in ep["in"] or body.get("state") not in ("on", "off", "toggle"):
                 return self._json(400, {"error": "This endpoint cannot be switched on/off"})
 
-            def answer():
-                # Device offline: no answer, report an error after 3 seconds like the firmware
-                push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
-                time.sleep(3 if dev["offline"] else 0.4)
-                ok = not dev["offline"]
-                if ok:
-                    push_event({"type": "traffic", "src": dev["short_addr"], "dst": 0})
-                    st = body["state"]
-                    ep["on"] = (not ep["on"]) if st == "toggle" else st == "on"
-                    if dev.get("power"):
-                        dev["power"]["power"] = 61.0 if ep["on"] else 0
-                push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": ep["ep"], "ok": ok,
-                            "error": "" if ok else "Device did not respond"})
-                if ok:
-                    push_event({"type": "devices"})
-
-            threading.Thread(target=answer, daemon=True).start()
+            onoff_later(dev, ep, body["state"])
             return self._json(202)
         if url.path == "/api/devices/cover":
             dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("ieee")), None)
@@ -520,15 +650,7 @@ class Handler(SimpleHTTPRequestHandler):
             c = dev.get("cover")
             if not c or c["ep"] != body.get("ep"):
                 return self._json(400, {"error": "This endpoint is not a roller shutter or curtain"})
-
-            def move():
-                time.sleep(1.5)
-                if act != "stop":
-                    c["open_pct"] = {"open": 100, "close": 0}.get(act, pos)
-                    c["updated_s"] = 0
-                    push_event({"type": "devices"})
-
-            threading.Thread(target=move, daemon=True).start()
+            cover_later(c, act, pos)
             return self._json(202)
         if url.path == "/api/remote/action":
             dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("remote")), None)
@@ -567,7 +689,45 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"led": led})
         return self._json(404, {"error": "API not found"})
 
-    def _ws(self):
+    def _api_command(self, path, body):
+        caller = self._api_caller()
+        if not caller:
+            return self._json(401, {"error": "Missing or invalid API key"})
+        if caller == "web" and not self.headers.get("X-Requested-With"):
+            return self._json(403, {"error": "Missing X-Requested-With header"})
+        parts = path.split("/")  # ['', 'api', 'v1', 'things', id, 'command']
+        if len(parts) != 6 or parts[3] != "things" or parts[5] != "command":
+            return self._json(404, {"error": "Unknown URL, use /api/v1/things/<id>/command"})
+        t = next((t for t in all_things() if t["id"] == parts[4]), None)
+        if not t:
+            return self._json(404, {"error": "Thing not found"})
+        cmd = body.get("cmd")
+        if cmd not in t["commands"]:
+            return self._json(400, {"error": "This thing only reports, it takes no commands" if not t["commands"] else
+                                    "Unknown command for this thing", "commands": t["commands"]})
+        dev = next(d for d in STATE["devices"] if d["ieee"] == t["ieee"])
+        if t["kind"] == "switch":
+            onoff_later(dev, next(e for e in dev["endpoints"] if e["ep"] == t["ep"]), cmd)
+        else:
+            pos = body.get("position")
+            if cmd == "position" and not (isinstance(pos, int) and 0 <= pos <= 100):
+                return self._json(400, {"error": "position must be 0 (closed) to 100 (open)"})
+            cover_later(dev["cover"], cmd, pos)
+        print(f"API command {cmd} to {t['id']} (key {caller})", flush=True)
+        return self._json(202, {"id": t["id"], "cmd": cmd})
+
+    def _ws_send(self, msg):
+        data = msg.encode()
+        if len(data) < 126:
+            hdr = bytes([0x81, len(data)])
+        elif len(data) < 65536:
+            hdr = bytes([0x81, 126]) + len(data).to_bytes(2, "big")
+        else:
+            hdr = bytes([0x81, 127]) + len(data).to_bytes(8, "big")
+        self.wfile.write(hdr + data)
+        self.wfile.flush()
+
+    def _ws(self, api=False):
         key = self.headers.get("Sec-WebSocket-Key", "")
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         self.send_response(101)
@@ -576,6 +736,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Sec-WebSocket-Accept", accept)
         self.end_headers()
         seen = len(EVENTS)
+        if api:
+            return self._api_stream(seen)
         try:
             while True:
                 time.sleep(0.3)
@@ -583,12 +745,51 @@ class Handler(SimpleHTTPRequestHandler):
                     new = EVENTS[seen:]
                     seen = len(EVENTS)
                 for _, msg in new:
-                    data = msg.encode()
-                    hdr = bytes([0x81, len(data)]) if len(data) < 126 else bytes([0x81, 126]) + len(data).to_bytes(2, "big")
-                    self.wfile.write(hdr + data)
-                    self.wfile.flush()
+                    self._ws_send(msg)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _api_stream(self, seen):
+        """External API event stream: snapshot, then only what changed (like firmware-rs/src/api.rs)."""
+        caller = self._api_caller()
+        streams = STATE.setdefault("api_streams", {})
+        streams[caller] = streams.get(caller, 0) + 1
+        last = {t["id"]: t for t in all_things()}
+        try:
+            self._ws_send(json.dumps({"type": "snapshot", "things": list(last.values())}))
+            while True:
+                time.sleep(0.3)
+                if caller != "web" and not any(k["id"] == caller for k in STATE["keys"]):
+                    return  # key deleted: close
+                with LOCK:
+                    new = EVENTS[seen:]
+                    seen = len(EVENTS)
+                for _, msg in new:
+                    ev = json.loads(msg)
+                    if ev["type"] == "onoff_result":
+                        self._ws_send(json.dumps({"type": "command_result", "id": thing_id(ev["ieee"], ev["ep"]),
+                                                  "ok": ev["ok"], "error": ev["error"]}))
+                    elif ev["type"] == "button":
+                        d = next((d for d in STATE["devices"] if d["ieee"] == ev["ieee"]), None)
+                        t = next((t for t in device_things(d) if t["kind"] == "button"), None) if d else None
+                        self._ws_send(json.dumps({"type": "button", "id": t["id"] if t else thing_id(ev["ieee"], 1),
+                                                  "button": ev["button"], "press": ev["press"]}))
+                if not new:
+                    continue
+                now = {t["id"]: t for t in all_things()}
+                for i, t in now.items():
+                    if i not in last:
+                        self._ws_send(json.dumps({"type": "added", "thing": t}))
+                    elif last[i] != t:
+                        self._ws_send(json.dumps({"type": "state", "thing": t}))
+                for i in last:
+                    if i not in now:
+                        self._ws_send(json.dumps({"type": "removed", "id": i}))
+                last = now
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            streams[caller] -= 1
 
 
 def main():
@@ -601,6 +802,7 @@ def main():
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     srv.daemon_threads = True
     print(f"Mock gateway: http://127.0.0.1:{args.port}/ (scenario {args.scenario})", flush=True)
+    print(f"API key for /api/v1: {MOCK_KEY}", flush=True)
     srv.serve_forever()
 
 

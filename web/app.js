@@ -51,6 +51,8 @@ const ICONS = {
   'chevron-up': '<path d="m18 15-6-6-6 6"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
   stop: '<rect width="12" height="12" x="6" y="6" rx="2"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
   pen: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
 };
 const ic = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -77,6 +79,7 @@ const S = {
   mapAll: false,           // map: also show secondary links (hear each other but not directly connected)
   busy: false,
   ota: null,              // {file, info, error, sending, sent, total} while the firmware update dialog is open
+  keys: null,            // API keys for other controllers (Settings), loaded when the page opens
   pending: new Map(),     // on/off commands waiting for the device to answer: "ieee/ep" -> {prev, want}
 };
 
@@ -1366,7 +1369,60 @@ function pageSettings() {
       <button class="btn btn-ghost" data-action="open-reboot">${ic('power')}${t('Restart')}</button>
     </div>
   </section>`;
-  return head + `<div class="grid-2"><div class="stack">${wifiGroup}</div><div class="stack">${secGroup}${ledGroup(st.led)}</div></div>${sysGroup}`;
+  return head + `<div class="grid-2"><div class="stack">${wifiGroup}${apiKeysGroup()}</div><div class="stack">${secGroup}${ledGroup(st.led)}</div></div>${sysGroup}`;
+}
+
+/* ---------- API keys (other controllers: wall panel, another gateway) ---------- */
+async function loadKeys() {
+  try {
+    S.keys = await api('GET', '/api/keys');
+  } catch (e) {
+    // Firmware without the external API: hide the section
+    S.keys = e.status === 404 ? { unsupported: true } : { error: e.message };
+  }
+  // The page behind an open dialog is redrawn too, so the list is current once it closes
+  if (S.route === 'settings') renderApp();
+}
+function apiKeysGroup() {
+  const k = S.keys;
+  if (k?.unsupported) return '';
+  const host = S.status?.wifi?.hostname ? `${S.status.wifi.hostname}.local` : location.host;
+  let body;
+  if (!k) body = `<div style="padding:16px 20px"><span class="skeleton" style="height:16px;width:60%;display:block"></span></div>`;
+  else if (k.error) body = `<div style="padding:0 20px">${alertBox('error', t('Could not load the API keys: {err}', { err: esc(k.error) }))}</div>`;
+  else if (!k.keys.length) body = `<p class="muted" style="padding:0 20px">${t('No keys yet. Create one for each controller that should reach the gateway.')}</p>`;
+  else body = `<div class="list">${k.keys.map((x) => `<div class="list-item">
+      <span class="item-icon${x.connected ? ' is-on' : ''}">${ic('key')}</span>
+      <span class="grow"><span class="title">${esc(x.label)}</span>
+        <span class="sub">${x.used_ago_s >= 0 ? t('last used {ago}', { ago: timeAgo(x.used_ago_s) }) : t('never used')} · <span class="mono">${esc(x.id)}</span></span></span>
+      ${x.connected ? `<span class="badge badge-success">${t('Connected')}</span>` : ''}
+      <button class="btn btn-ghost btn-icon" data-action="open-key-delete" data-id="${esc(x.id)}" aria-label="${t('Delete key {name}', { name: esc(x.label) })}">${ic('trash')}</button>
+    </div>`).join('')}</div>`;
+  const full = k?.keys && k.keys.length >= (k.max || 4);
+  return `<section class="card" aria-labelledby="g-api">
+    <div class="group-head"><div class="group-icon">${ic('key', 'icon-20')}</div>
+      <div class="grow"><h2 class="group-title" id="g-api">${t('API keys')}</h2><p class="group-desc">${t('Let another device (a wall panel, another smart home hub) read and control your Zigbee devices')}</p></div></div>
+    ${body}
+    <p class="hint" style="padding:0 20px">${t('Address for the other device: {url}', { url: `<span class="chip-mono">http://${esc(host)}/api/v1</span>` })}</p>
+    <div class="group-foot"><button class="btn btn-outline" data-action="open-key-new" ${full || !k?.keys ? 'disabled' : ''}>${ic('plus')}${t('Create key')}</button>
+      ${full ? `<span class="hint">${t('At most 4 keys, delete one first')}</span>` : ''}</div>
+  </section>`;
+}
+async function onKeyCreate() {
+  const input = $('#key-label');
+  const label = input.value.trim();
+  if (!label) { setFieldError('key-label', t('Enter a name, e.g. Hall panel.')); input.focus(); return; }
+  if (new TextEncoder().encode(label).length > 31) { setFieldError('key-label', t('Name too long (max 31 bytes)')); input.focus(); return; }
+  const btn = $('#dlg [form=key-form]');
+  setBusy(btn, true, t('Creating…'));
+  try {
+    const r = await api('POST', '/api/keys', { label });
+    openDialog('key-show', { label, key: r.key });
+    loadKeys();
+  } catch (e) {
+    setBusy(btn, false);
+    setFieldError('key-label', e.message);
+  }
 }
 
 /* ---------- Status LED ---------- */
@@ -1660,6 +1716,37 @@ function dialogHtml(name) {
       </div>
       <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
         <button class="btn btn-primary" data-action="move-channel">${t('Start moving')}</button></div>`;
+  }
+  if (name === 'key-new') {
+    return `${dlgHead(t('Create API key'), t('The key lets the other device read and control Zigbee devices. It cannot change WiFi, the password or the firmware.'))}
+      <form class="dlg-body" id="key-form" novalidate>
+        <div class="field">
+          <label class="label" for="key-label">${t('Name')}</label>
+          <input class="input" id="key-label" maxlength="31" autocomplete="off" placeholder="${t('e.g. Hall panel')}" aria-describedby="key-label-hint">
+          <p class="hint" id="key-label-hint">${t('Which device will use it, so you know what to delete later.')}</p>
+        </div>
+      </form>
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-primary" type="submit" form="key-form">${t('Create key')}</button></div>`;
+  }
+  if (name === 'key-show') {
+    const a = S.dialogArg;
+    return `${dlgHead(t('Key for {name}', { name: esc(a.label) }), t('Copy it into the other device now. The gateway does not show it again.'))}
+      <div class="dlg-body">
+        <div class="field">
+          <label class="label" for="key-value">${t('API key')}</label>
+          <textarea class="input mono" id="key-value" rows="2" readonly spellcheck="false" style="resize:none;height:auto;word-break:break-all;line-height:1.5">${esc(a.key)}</textarea>
+        </div>
+        ${alertBox('warning', t('Anyone on your home network with this key can switch your devices. If it leaks, delete it and create a new one.'))}
+      </div>
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="copy-key">${ic('copy')}${t('Copy')}</button>
+        <button class="btn btn-primary" data-action="close-dialog">${t('Done')}</button></div>`;
+  }
+  if (name === 'key-delete') {
+    const x = S.keys?.keys?.find((k) => k.id === S.dialogArg);
+    return `${dlgHead(t('Delete key {name}?', { name: esc(x?.label || S.dialogArg) }), t('The device using it loses access right away.'))}
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-destructive" data-action="key-delete">${ic('trash')}${t('Delete')}</button></div>`;
   }
   if (name === 'reboot') {
     return `${dlgHead(t('Restart the gateway?'), t('Takes about 10 seconds. The Zigbee network and paired devices are kept, no need to pair again.'))}
@@ -1958,6 +2045,26 @@ const actions = {
     setBusy(btn, false);
   },
   'open-ota'() { openDialog('ota'); },
+  'open-key-new'() { openDialog('key-new'); },
+  'open-key-delete'(btn) { openDialog('key-delete', btn.dataset.id); },
+  async 'copy-key'(btn) {
+    const input = $('#key-value');
+    try { await navigator.clipboard.writeText(input.value); } catch { input.select(); document.execCommand('copy'); }
+    toast(t('Key copied'));
+    btn.focus();
+  },
+  async 'key-delete'(btn) {
+    setBusy(btn, true, t('Deleting…'));
+    try {
+      await api('POST', '/api/keys/delete', { id: S.dialogArg });
+      $('#dlg').close();
+      toast(t('Key deleted'));
+      loadKeys();
+    } catch (e) {
+      setBusy(btn, false);
+      toast(t('Could not delete the key: {err}', { err: e.message }), 'err');
+    }
+  },
   'close-dialog'() { $('#dlg')?.close(); },
   async logout() {
     try { await api('POST', '/api/logout'); } catch { /* ignore */ }
@@ -2107,6 +2214,7 @@ document.addEventListener('submit', (e) => {
   else if (id === 'wifi-form') onWifiChange();
   else if (id === 'device-form') onDeviceRename();
   else if (id === 'ota-form') onOtaSubmit();
+  else if (id === 'key-form') onKeyCreate();
 });
 document.addEventListener('change', (e) => {
   if (e.target.id === 'ota-file') onOtaFile(e.target);
@@ -2121,7 +2229,7 @@ document.addEventListener('input', (e) => {
 window.addEventListener('hashchange', () => {
   const r = location.hash.replace('#/', '');
   S.route = ROUTES[r] ? r : 'devices';
-  if (S.session?.authenticated && !S.session.setup_required) { renderApp(); window.scrollTo(0, 0); if (S.route === 'network') loadMap(); }
+  if (S.session?.authenticated && !S.session.setup_required) { renderApp(); window.scrollTo(0, 0); if (S.route === 'network') loadMap(); if (S.route === 'settings') loadKeys(); }
 });
 
 /* ---------- Pairing countdown ---------- */
@@ -2243,6 +2351,7 @@ function startApp() {
   renderApp();
   poll();
   connectWs();
+  if (S.route === 'settings') loadKeys();
 }
 function render() {
   $('#app').removeAttribute('aria-busy');

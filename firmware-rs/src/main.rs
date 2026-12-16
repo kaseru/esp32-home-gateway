@@ -3,6 +3,7 @@
 //! Pure logic (ZCL decoding, NVS storage format, measurements…) lives in the `zgw-core` crate, tested on the host.
 //! This crate is the part that calls ESP-IDF and the Zigbee C library.
 
+mod api;
 mod app_desc;
 mod auth;
 mod captive_dns;

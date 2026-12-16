@@ -131,7 +131,7 @@ pub fn start() -> Result<(), sys::EspError> {
         server_port: 80,
         ctrl_port: 32768,
         max_open_sockets: 8,
-        max_uri_handlers: 28,
+        max_uri_handlers: 36,
         max_resp_headers: 8,
         backlog_conn: 5,
         lru_purge_enable: true,
@@ -159,35 +159,121 @@ pub fn register(uri: &'static CStr, method: u32, handler: Handler, websocket: bo
     sys::esp!(unsafe { sys::httpd_register_uri_handler(SERVER.load(Ordering::SeqCst), &u) }).expect("register URI");
 }
 
-unsafe extern "C" fn broadcast_work(arg: *mut c_void) {
-    let msg = Box::from_raw(arg as *mut String);
-    let server = SERVER.load(Ordering::SeqCst);
-    let mut fds = [0i32; sys::CONFIG_LWIP_MAX_SOCKETS as usize];
-    let mut n = fds.len();
-    if sys::httpd_get_client_list(server, &mut n, fds.as_mut_ptr()) != sys::ESP_OK {
-        return;
-    }
-    let mut f = sys::httpd_ws_frame_t {
-        type_: sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT,
-        payload: msg.as_ptr() as *mut u8,
-        len: msg.len(),
+/// Register a WebSocket URI whose handler also receives control frames (PING, PONG, CLOSE), to track live clients.
+pub fn register_ws_ctrl(uri: &'static CStr, handler: Handler) {
+    let u = sys::httpd_uri_t {
+        uri: uri.as_ptr(),
+        method: GET,
+        handler: Some(trampoline),
+        user_ctx: handler as *mut c_void,
+        is_websocket: true,
+        handle_ws_control_frames: true,
         ..Default::default()
     };
-    for &fd in &fds[..n] {
-        if sys::httpd_ws_get_fd_info(server, fd) == sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET {
-            sys::httpd_ws_send_frame_async(server, fd, &mut f);
+    sys::esp!(unsafe { sys::httpd_register_uri_handler(SERVER.load(Ordering::SeqCst), &u) }).expect("register URI");
+}
+
+pub const WS_TEXT: u32 = sys::httpd_ws_type_t_HTTPD_WS_TYPE_TEXT;
+pub const WS_CLOSE: u32 = sys::httpd_ws_type_t_HTTPD_WS_TYPE_CLOSE;
+pub const WS_PING: u32 = sys::httpd_ws_type_t_HTTPD_WS_TYPE_PING;
+pub const WS_PONG: u32 = sys::httpd_ws_type_t_HTTPD_WS_TYPE_PONG;
+
+impl Req {
+    /// Socket of this request (stays the same for a WebSocket connection).
+    pub fn sockfd(&self) -> i32 {
+        unsafe { sys::httpd_req_to_sockfd(self.r) }
+    }
+
+    /// Receive a WebSocket frame (payload up to 125 bytes kept, longer is read and dropped). Returns its type.
+    pub fn ws_recv(&mut self) -> Option<(u32, Vec<u8>)> {
+        let mut f = sys::httpd_ws_frame_t::default();
+        if unsafe { sys::httpd_ws_recv_frame(self.r, &mut f, 0) } != sys::ESP_OK {
+            return None;
         }
+        let mut buf = vec![0u8; f.len];
+        if f.len > 0 {
+            f.payload = buf.as_mut_ptr();
+            if unsafe { sys::httpd_ws_recv_frame(self.r, &mut f, f.len) } != sys::ESP_OK {
+                return None;
+            }
+        }
+        buf.truncate(125);
+        Some((f.type_, buf))
+    }
+
+    /// Send a WebSocket frame on this connection (from its handler).
+    pub fn ws_send(&mut self, type_: u32, payload: &[u8]) -> sys::esp_err_t {
+        let mut f = sys::httpd_ws_frame_t {
+            final_: true,
+            type_,
+            payload: payload.as_ptr() as *mut u8,
+            len: payload.len(),
+            ..Default::default()
+        };
+        unsafe { sys::httpd_ws_send_frame(self.r, &mut f) }
     }
 }
 
-/// Send a message to every browser with an open WebSocket (callable from any task).
-pub fn broadcast(msg: &str) {
+unsafe extern "C" fn run_work(arg: *mut c_void) {
+    let f = Box::from_raw(arg as *mut Box<dyn FnOnce() + Send>);
+    f();
+}
+
+/// Run `f` in the web server task (callable from any task). Sockets may only be written from there.
+pub fn queue(f: impl FnOnce() + Send + 'static) {
     let server = SERVER.load(Ordering::SeqCst);
     if server.is_null() {
         return;
     }
-    let arg = Box::into_raw(Box::new(msg.to_string())) as *mut c_void;
-    if unsafe { sys::httpd_queue_work(server, Some(broadcast_work), arg) } != sys::ESP_OK {
-        drop(unsafe { Box::from_raw(arg as *mut String) });
+    let b: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(f));
+    let arg = Box::into_raw(b) as *mut c_void;
+    if unsafe { sys::httpd_queue_work(server, Some(run_work), arg) } != sys::ESP_OK {
+        drop(unsafe { Box::from_raw(arg as *mut Box<dyn FnOnce() + Send>) });
     }
+}
+
+/// Open WebSocket connections (call in the web server task).
+pub fn ws_clients() -> Vec<i32> {
+    let server = SERVER.load(Ordering::SeqCst);
+    let mut fds = [0i32; sys::CONFIG_LWIP_MAX_SOCKETS as usize];
+    let mut n = fds.len();
+    if server.is_null() || unsafe { sys::httpd_get_client_list(server, &mut n, fds.as_mut_ptr()) } != sys::ESP_OK {
+        return Vec::new();
+    }
+    fds[..n]
+        .iter()
+        .copied()
+        .filter(|&fd| {
+            let info = unsafe { sys::httpd_ws_get_fd_info(server, fd) };
+            info == sys::httpd_ws_client_info_t_HTTPD_WS_CLIENT_WEBSOCKET
+        })
+        .collect()
+}
+
+/// Send a frame to one WebSocket connection (call in the web server task).
+pub fn ws_send_to(fd: i32, type_: u32, payload: &[u8]) {
+    let server = SERVER.load(Ordering::SeqCst);
+    let mut f = sys::httpd_ws_frame_t {
+        final_: true,
+        type_,
+        payload: payload.as_ptr() as *mut u8,
+        len: payload.len(),
+        ..Default::default()
+    };
+    unsafe { sys::httpd_ws_send_frame_async(server, fd, &mut f) };
+}
+
+/// Close a connection (call in the web server task).
+pub fn close(fd: i32) {
+    unsafe { sys::httpd_sess_trigger_close(SERVER.load(Ordering::SeqCst), fd) };
+}
+
+/// Send a text message to every open WebSocket for which `to(fd)` is true (callable from any task).
+pub fn broadcast_to(msg: &str, to: fn(i32) -> bool) {
+    let msg = msg.to_string();
+    queue(move || {
+        for fd in ws_clients().into_iter().filter(|&fd| to(fd)) {
+            ws_send_to(fd, WS_TEXT, msg.as_bytes());
+        }
+    });
 }

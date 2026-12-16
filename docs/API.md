@@ -1,0 +1,126 @@
+# Gateway API for other controllers
+
+This API lets another device on the home network, such as a wall panel or another smart home hub, list the Zigbee
+devices on the gateway, read their state, receive changes live and send commands. It cannot change WiFi, the password,
+pairing or the firmware.
+
+Base URL: `http://zgw.local/api/v1` (or the gateway IP). Plain HTTP and JSON (UTF-8).
+
+## Auth
+
+1. On the gateway web page, open **Settings → API keys → Create key** and give it a name (for example "Hall panel").
+2. Copy the key shown (`zgw_` + 64 hex digits). The gateway shows it only once and stores only its hash.
+3. Send it with every request: `Authorization: Bearer zgw_…`. If the client cannot set headers (some WebSocket
+   libraries), use `?key=zgw_…` in the URL instead.
+
+A missing, wrong or deleted key returns `401 {"error": "Missing or invalid API key"}`. Deleting a key in Settings closes
+every event stream opened with it at once. The gateway keeps up to 4 keys, one per controller.
+
+A logged-in browser can call the same URLs without a key, for trying them out. Like every browser POST, it must then
+send the `X-Requested-With` header. Key-based calls do not need that header.
+
+## Things
+
+A **thing** is one controllable or readable part of a device. For example, a 3-gang wall switch has 3 things, while a
+door sensor and a plug have 1 each. Each thing has a stable `id` of the form `<IEEE address, 16 hex digits>-<endpoint>`,
+such as `a4c1381122334402-2`. Renaming the device on the web does not change it.
+
+### `GET /api/v1/things`
+
+```json
+{"things": [
+  {"id": "a4c1381122334401-1", "ieee": "a4:c1:38:11:22:33:44:01", "ep": 1, "name": "Living room plug",
+   "model": "TS011F", "kind": "switch", "commands": ["on", "off", "toggle"], "online": true, "battery": null,
+   "state": {"on": true, "power": 61.0, "voltage": 228.4, "current": 0.268, "energy": 12.47}},
+  {"id": "a4c1381122334415-1", "ieee": "a4:c1:38:11:22:33:44:15", "ep": 1, "name": "Garage roller door",
+   "model": "TS130F", "kind": "cover", "commands": ["open", "close", "stop", "position"], "online": true,
+   "battery": null, "state": {"position": 40}}
+]}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Name set on the web (the model if none). The things of a multi-gang switch share the device name; tell them apart by `ep`. |
+| `kind` | See the table below |
+| `commands` | Commands this thing accepts (empty = reports only) |
+| `online` | `false` when a mains device stopped answering |
+| `battery` | Battery %, `null` for mains devices or before the first report |
+| `state` | Depends on `kind`; any value can be `null` while unknown (for example right after a restart) |
+
+| `kind` | `state` | Commands |
+|---|---|---|
+| `switch` | `on`; metering plugs also have `power` (W), `voltage` (V), `current` (A), `energy` (kWh) | `on`, `off`, `toggle` |
+| `cover` (roller shutter, curtain) | `position`: 0 = closed … 100 = open | `open`, `close`, `stop`, `position` |
+| `contact`, `water`, `smoke`, `gas`, `co`, `motion`, `vibration`, `other` (alarm sensors) | `active` (door open / water / smoke…), `tamper`, `battery_low` | none |
+| `climate` | `temperature` (°C), `humidity` (%) | none |
+| `button` (wireless scene switch) | `last`: `{button, press}` of the last press, `press` = `single`, `double`, `hold` (Tuya) or `on`, `off`, `toggle` (standard remotes) | none |
+
+New kinds may appear later; ignore kinds you do not know.
+
+### `GET /api/v1/things/<id>`
+
+Returns one thing in the same format, or `404 {"error": "Thing not found"}`.
+
+### `POST /api/v1/things/<id>/command`
+
+| Body | For |
+|---|---|
+| `{"cmd": "on"}` / `"off"` / `"toggle"` | `switch` |
+| `{"cmd": "open"}` / `"close"` / `"stop"` | `cover` |
+| `{"cmd": "position", "position": 75}` | `cover`, 0 (closed) to 100 (open) |
+
+The answer is `202 {"id": "…", "cmd": "…"}` as soon as the command has been sent over Zigbee. The result arrives on
+the event stream: a `command_result` for switches (with an error if the device does not answer within 3 seconds), then
+`state` once the device reports its new state. A shutter reports its position after it moves.
+
+Errors (`{"error": "…"}`):
+
+| Status | When |
+|---|---|
+| 400 | Command not valid for this thing (the answer lists `commands`), or `position` out of range |
+| 401 | Missing or invalid key |
+| 404 | Unknown thing |
+| 500 | Zigbee could not send the command |
+| 503 | Zigbee not ready, busy, or still waiting for this device to answer earlier commands: retry after 1–2 s |
+
+## Live events: `GET /api/v1/events` (WebSocket)
+
+Open a WebSocket to `ws://zgw.local/api/v1/events` with the same `Authorization` header, or with `?key=`. The gateway
+answers the handshake first and checks the key afterwards, so a bad key shows up as a connection that closes right
+away. Check the key with `GET /api/v1/things` first.
+
+Messages from the gateway (text frames, JSON):
+
+| `type` | Content | When |
+|---|---|---|
+| `snapshot` | `things`: full list, same as `GET /api/v1/things` | Right after connecting |
+| `state` | `thing`: the whole thing, with its new state | Anything about it changed (state, name, online, battery) |
+| `added` | `thing` | A device paired or finished identifying itself |
+| `removed` | `id` | A device left the network |
+| `command_result` | `id`, `ok`, `error` (empty when ok) | A switch answered a command, or did not answer within 3 s |
+| `button` | `id`, `button`, `press` | Every press of a wireless button, even when it repeats the previous one |
+
+The client does not need to send anything. The gateway sends a WebSocket **ping** every 30 seconds, and closes a stream
+that has not answered with a pong (or sent anything) for 90 seconds. Standard clients, including ESP-IDF's
+`esp_websocket_client`, answer pings automatically. After a disconnect, reconnect with a growing delay (1 s, 2 s, 5 s,
+up to 30 s). The new `snapshot` brings the client fully up to date.
+
+## Limits
+
+- The gateway's web server has 8 sockets in total, shared by browser tabs, API calls and event streams. Keep one event
+  stream per controller, and reuse one HTTP connection for commands if your client allows it.
+- Send one command per thing at a time. Repeating a command to the same switch before it answers replaces the earlier
+  one.
+- Plain HTTP: keys travel unencrypted on the home network. Do not expose the gateway to the internet or a guest WiFi.
+
+## Try it
+
+```bash
+KEY=zgw_...   # from Settings → API keys
+curl -H "Authorization: Bearer $KEY" http://zgw.local/api/v1/things
+curl -X POST -H "Authorization: Bearer $KEY" -d '{"cmd":"toggle"}' http://zgw.local/api/v1/things/a4c1381122334401-1/command
+websocat -H "Authorization: Bearer $KEY" ws://zgw.local/api/v1/events
+```
+
+Without the board: `python3 tools/web_mock_server.py --port 8080 --scenario mesh` serves the same API at
+`http://127.0.0.1:8080/api/v1` and prints a test key at start.

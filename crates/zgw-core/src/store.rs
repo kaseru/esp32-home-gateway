@@ -6,6 +6,8 @@
 //!   (ep u8, n_in u8, n_out u8, 1 padding byte, cl[12] u16 LE).
 //! - Namespace "auth", key "sess": 4 sessions, 40 bytes each: token[33] (hex string with terminator),
 //!   3 padding bytes, last_used_s u32 LE.
+//! - Namespace "auth", key "keys": API keys for other controllers (Rust build only): version byte 1, then up to 4
+//!   records of 72 bytes: label[32] (UTF-8, NUL padded), SHA-256 of the key[32], created_s u32 LE, used_s u32 LE.
 
 use crate::device::{DevType, Device, Ep, DEV_MAX, EP_CL_MAX, EP_MAX};
 
@@ -143,8 +145,73 @@ pub fn decode_sessions(b: &[u8]) -> Option<[Session; SESSIONS]> {
     Some(out)
 }
 
+pub const KEYS_VERSION: u8 = 1;
+pub const KEYS_MAX: usize = 4;
+pub const KEY_LABEL_MAX: usize = 31;
+const KEY_REC: usize = 72;
+
+/// API key for another controller. Only the SHA-256 of the key is kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiKey {
+    pub label: String,
+    pub hash: [u8; 32],
+    /// Cumulative uptime seconds (across boots) when created / last used (0 = never used)
+    pub created_s: u32,
+    pub used_s: u32,
+}
+
+impl ApiKey {
+    /// Short public id: the first 4 bytes of the hash as hex (does not reveal the key).
+    pub fn id(&self) -> String {
+        self.hash[..4].iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+pub fn encode_keys(keys: &[ApiKey]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + keys.len() * KEY_REC);
+    out.push(KEYS_VERSION);
+    for k in keys.iter().take(KEYS_MAX) {
+        put_str(&mut out, &k.label, KEY_LABEL_MAX + 1);
+        out.extend_from_slice(&k.hash);
+        out.extend_from_slice(&k.created_s.to_le_bytes());
+        out.extend_from_slice(&k.used_s.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_keys(b: &[u8]) -> Option<Vec<ApiKey>> {
+    let (&ver, rest) = b.split_first()?;
+    if ver != KEYS_VERSION || rest.len() % KEY_REC != 0 || rest.len() / KEY_REC > KEYS_MAX {
+        return None;
+    }
+    Some(
+        rest.chunks_exact(KEY_REC)
+            .map(|r| ApiKey {
+                label: get_str(&r[..32]),
+                hash: r[32..64].try_into().unwrap(),
+                created_s: u32::from_le_bytes(r[64..68].try_into().unwrap()),
+                used_s: u32::from_le_bytes(r[68..72].try_into().unwrap()),
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keys_roundtrip() {
+        let k = |n: u8| ApiKey { label: format!("Bảng {n}"), hash: [n; 32], created_s: 100 + n as u32, used_s: n as u32 };
+        let keys = vec![k(1), k(2)];
+        let b = encode_keys(&keys);
+        assert_eq!(b.len(), 1 + 2 * 72);
+        assert_eq!(decode_keys(&b).unwrap(), keys);
+        assert_eq!(keys[0].id(), "01010101");
+        assert_eq!(decode_keys(&encode_keys(&[])).unwrap(), vec![]);
+        assert!(decode_keys(&b[..b.len() - 1]).is_none());
+        assert!(decode_keys(&[2]).is_none());
+        assert!(decode_keys(&[]).is_none());
+    }
+
     use super::*;
     use crate::device::CL_ONOFF;
 

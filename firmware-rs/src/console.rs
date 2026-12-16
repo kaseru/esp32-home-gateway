@@ -215,7 +215,7 @@ pub fn start() {
         (c"wifi", c"WiFi status", cmd_wifi),
         (c"wifi_set", c"Set home WiFi: wifi_set <network name> [password]", cmd_wifi_set),
         (c"wifi_forget", c"Forget home WiFi, turn the setup WiFi back on", cmd_wifi_forget),
-        (c"web_reset", c"Clear the web page password (if forgotten)", cmd_web_reset),
+        (c"web_reset", c"Clear the web page password (if forgotten) and the API keys", cmd_web_reset),
         (c"zb", c"Zigbee network info", cmd_zb),
         (c"zb_dev", c"List Zigbee devices", cmd_zb_dev),
         (c"zb_map", c"Signal map: zb_map (view), zb_map scan (rescan)", cmd_zb_map),
