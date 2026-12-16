@@ -808,7 +808,11 @@ pub fn on_frame(f: &Frame) {
             setup_next_zb(d);
         }
     }
+    let heard = idx.map(|i| s.devs[i].ieee);
     drop(s);
+    if let Some(ieee) = heard {
+        crate::chan::on_heard(&ieee, src); // a battery device is awake right now
+    }
     if changed {
         schedule_save();
     }
@@ -1136,6 +1140,7 @@ pub fn on_announce(short_addr: u16, ieee: [u8; 8]) {
     if changed {
         schedule_save();
     }
+    crate::chan::on_heard(&ieee, short_addr);
     emit_simple("devices");
     // Wait for the device to finish joining (get the key, request an address) before querying
     sched::after(1500, move || {

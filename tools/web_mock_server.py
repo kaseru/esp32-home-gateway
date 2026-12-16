@@ -61,6 +61,7 @@ def set_scenario(name):
             },
             permit_until=time.time() + 151 if name == "joined" else 0,
             permit_via=None,
+            move=None,  # safe channel move: {"phase", "from", "to", "t", "devices": [{"ieee", "state"}], "note"}
             joins=[
                 {"short_addr": 0x6A1F, "ieee": "a4:c1:38:9e:12:4b:7f:01", "t": time.time() - 40},
                 {"short_addr": 0x3C02, "ieee": "a4:c1:38:0d:77:e2:10:9c", "t": time.time() - 380},
@@ -169,6 +170,29 @@ def traffic_loop():
             push_event({"type": "traffic", "src": sa, "dst": 0} if random.random() < 0.7 else {"type": "traffic", "src": 0, "dst": sa})
 
 
+def move_json(s):
+    m = s.get("move")
+    if not m:
+        return None
+    ago = int(time.time() - m["t"])
+    return {"phase": m["phase"], "from": m["from"], "to": m["to"], "started_s": ago, "phase_s": ago,
+            "devices": m["devices"], "note": m.get("note")}
+
+
+# ?move=<phase> previews each state of the channel move card
+MOVE_PREVIEW = {
+    "notify": ("notify", ["told", "waiting", "ignored"], None),
+    "verify": ("verify", ["back", "waiting", "waiting"], None),
+    "done": ("done", ["back", "back", "back"], None),
+    "missing": ("done", ["back", "missing", "back"], "Some battery devices did not come back; pair them again"),
+    "rolled": ("rolled_back", ["missing", "missing", "missing"], "No battery device came back, so the network went back to the old channel"),
+}
+
+
+def sleepers():
+    return [d["ieee"] for d in STATE["devices"] if d["type"] == "end_device"]
+
+
 def status():
     s = STATE
     left = max(0, int(round(s["permit_until"] - time.time())))
@@ -188,7 +212,11 @@ def status():
                    "short_addr": 0, "permit_join_s": left, "permit_total_s": 180,
                    "permit_via": s["permit_via"] if left else None,
                    "recent_joins": [{"short_addr": j["short_addr"], "ieee": j["ieee"], "ago_s": int(time.time() - j["t"])}
-                                    for j in s["joins"]]},
+                                    for j in s["joins"]],
+                   "channel_check": {"ago_s": 1260, "channel": 15, "wifi_networks": 9, "moved_to": None, "suggested": 25,
+                                     "wifi_dbm": [{"channel": 15, "dbm": -42.3}, {"channel": 20, "dbm": -78.6},
+                                                  {"channel": 25, "dbm": None}, {"channel": 11, "dbm": -88.1}]},
+                   "channel_move": move_json(s)},
     }
 
 
@@ -227,6 +255,11 @@ class Handler(SimpleHTTPRequestHandler):
         q = parse_qs(url.query)
         if "scenario" in q:
             set_scenario(q["scenario"][0])
+        if "move" in q and q["move"][0] in MOVE_PREVIEW:
+            phase, states, note = MOVE_PREVIEW[q["move"][0]]
+            ieees = sleepers()
+            STATE["move"] = {"phase": phase, "from": 15, "to": 25, "t": time.time() - 300, "note": note,
+                             "devices": [{"ieee": i, "state": states[k % len(states)]} for k, i in enumerate(ieees)]}
         if url.path == "/ws":
             return self._ws()
         if url.path == "/api/session":
@@ -341,6 +374,26 @@ class Handler(SimpleHTTPRequestHandler):
                         push_event({"type": "device_joined", "short_addr": j["short_addr"], "ieee": j["ieee"]})
                 threading.Thread(target=join_later, daemon=True).start()
             return self._json(200, {"permit_join_s": sec, "permit_total_s": sec or 180, "permit_via": via})
+        if url.path == "/api/zigbee/channel":
+            m = STATE.get("move")
+            active = m and m["phase"] in ("notify", "moving", "verify")
+            if body.get("cancel"):
+                if not active:
+                    return self._json(409, {"error": "No channel move in progress"})
+                if any(d["state"] != "waiting" for d in m["devices"]):
+                    return self._json(409, {"error": "Devices were already told to switch; the move can no longer be stopped"})
+                m.update(phase="cancelled", note="Cancelled before any device was told to switch")
+                return self._json(200, {"channel_move": move_json(STATE)})
+            ch = body.get("channel")
+            if not isinstance(ch, int) or not 11 <= ch <= 26:
+                return self._json(400, {"error": "Channel must be 11 to 26"})
+            if active:
+                return self._json(409, {"error": "A channel move is already in progress"})
+            if ch == 15:
+                return self._json(400, {"error": "The network is already on that channel"})
+            STATE["move"] = {"phase": "notify", "from": 15, "to": ch, "t": time.time(), "note": None,
+                             "devices": [{"ieee": i, "state": "waiting"} for i in sleepers()]}
+            return self._json(202, {"channel_move": move_json(STATE)})
         if url.path == "/api/devices/rejoin":
             for d in STATE["devices"]:
                 if d["ieee"] == body.get("ieee"):

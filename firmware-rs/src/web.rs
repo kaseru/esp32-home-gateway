@@ -172,6 +172,7 @@ fn zigbee_json() -> Value {
         "recent_joins": joins,
         "tx_power_dbm": zigbee::tx_power(),
         "channel_check": channel_check_json(),
+        "channel_move": channel_move_json(),
     })
 }
 
@@ -385,17 +386,56 @@ fn h_beacons(r: &mut Req) -> R {
 fn h_channel(r: &mut Req) -> R {
     require_auth!(r);
     let v = body!(r);
+    if v.get("cancel").and_then(Value::as_bool) == Some(true) {
+        return match crate::chan::cancel_move() {
+            Ok(()) => send_json(r, 200, &json!({ "channel_move": channel_move_json() })),
+            Err(crate::chan::CancelErr::NotActive) => err(r, 409, "No channel move in progress"),
+            Err(crate::chan::CancelErr::TooLate) => {
+                err(r, 409, "Devices were already told to switch; the move can no longer be stopped")
+            }
+        };
+    }
     let ch = v.get("channel").and_then(Value::as_u64).unwrap_or(0);
     if !(11..=26).contains(&ch) {
         return err(r, 400, "Channel must be 11 to 26");
     }
-    if !zigbee::running() {
-        return err(r, 503, "Zigbee is not ready");
+    use crate::chan::StartErr;
+    match crate::chan::start_move(ch as u8) {
+        Ok(()) => send_json(r, 202, &json!({ "channel_move": channel_move_json() })),
+        Err(StartErr::NotRunning) => err(r, 503, "Zigbee is not ready"),
+        Err(StartErr::Busy) => err(r, 409, "A channel move is already in progress"),
+        Err(StartErr::SameChannel) => err(r, 400, "The network is already on that channel"),
     }
-    if !crate::chan::move_to(ch as u8) {
-        return err(r, 500, "Zigbee did not accept the command");
-    }
-    send_json(r, 202, &json!({ "channel": ch }))
+}
+
+/// Safe channel move in progress or last finished (null = none since start).
+fn channel_move_json() -> Value {
+    use crate::chan::Phase;
+    let Some(m) = crate::chan::current_move() else { return Value::Null };
+    let devs = m
+        .devs
+        .iter()
+        .map(|d| {
+            let state = match m.phase {
+                Phase::Notify | Phase::Moving if d.ignored => "ignored",
+                Phase::Notify | Phase::Moving if d.told_us != 0 => "told",
+                Phase::Notify | Phase::Moving | Phase::Cancelled => "waiting",
+                _ if d.back => "back",
+                Phase::Verify => "waiting",
+                _ => "missing",
+            };
+            json!({ "ieee": eui64::format(&d.ieee), "state": state })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "phase": m.phase.as_str(),
+        "from": m.from,
+        "to": m.to,
+        "started_s": ago_s(m.started_us),
+        "phase_s": ago_s(m.phase_us),
+        "devices": devs,
+        "note": m.note,
+    })
 }
 
 // ---------- Devices and signal map ----------

@@ -598,6 +598,7 @@ function pageNetwork() {
       </div>
     </section>
     ${mapSection()}
+    ${channelSection(z)}
     <section class="card" aria-labelledby="net-detail">
       <div class="group-head"><div class="group-icon">${ic('info', 'icon-20')}</div>
         <div class="grow"><h2 class="group-title" id="net-detail">${t('Network details')}</h2><p class="group-desc">${t('Parameters chosen by the gateway when it first formed the network')}</p></div></div>
@@ -609,6 +610,67 @@ function pageNetwork() {
         <div class="row"><dt>${t('Gateway address')}</dt><dd><span class="chip-mono">${hex4(z.short_addr)}</span></dd></div>
         <div class="row"><dt>${t('Device count')}</dt><dd class="num">${S.devices ? S.devices.length : '—'}</dd></div>
       </dl>
+    </section>`;
+}
+
+/* ---------- Radio channel ---------- */
+// WiFi power the gateway hears on a Zigbee channel, as a label
+function wifiLoad(dbm) {
+  if (dbm == null || dbm < -85) return { cls: 'badge-success', text: t('Quiet') };
+  if (dbm < -70) return { cls: 'badge-warning', text: t('Some WiFi') };
+  return { cls: 'badge-error', text: t('Busy with WiFi') };
+}
+const MOVE_ACTIVE = ['notify', 'moving', 'verify'];
+const MOVE_DEV = {
+  waiting: ['', 'Waiting for it to wake up'], told: ['badge-success', 'Told to switch'],
+  ignored: ['badge-error', 'Does not switch on request'], back: ['badge-success', 'Back on the new channel'],
+  missing: ['badge-error', 'Did not come back'],
+};
+function moveDevRows(m) {
+  return m.devices.map((x) => {
+    const d = (S.devices || []).find((y) => y.ieee === x.ieee);
+    const [cls, label] = x.state === 'waiting' && m.phase === 'verify' ? ['', 'Not back yet'] : MOVE_DEV[x.state] || ['', x.state];
+    return `<div class="row"><dt>${esc(d ? devName(d) : x.ieee)}</dt><dd><span class="badge ${cls}">${t(label)}</span></dd></div>`;
+  }).join('');
+}
+function moveProgress(m) {
+  const head = {
+    notify: t('Telling each battery device to switch to channel {ch}', { ch: m.to }),
+    moving: t('Moving the network to channel {ch}…', { ch: m.to }),
+    verify: t('The network is on channel {ch}. Waiting for battery devices to check in.', { ch: m.to }),
+  }[m.phase];
+  const canCancel = m.phase === 'notify' && m.devices.every((x) => x.state === 'waiting');
+  return `<div class="move-box">
+      <p class="move-head">${ic('loader', 'spin')}<span>${head}</span></p>
+      ${m.devices.length ? `<dl class="rows" style="margin:0">${moveDevRows(m)}</dl>` : ''}
+      ${m.phase !== 'moving' ? `<p class="hint">${t('A battery device only listens right after it sends a reading. Press its button briefly (do not hold it) to wake it now; otherwise it can take up to 2 hours.')}</p>` : ''}
+      ${canCancel ? `<div><button class="btn btn-outline btn-sm" data-action="cancel-move">${t('Stop the move')}</button></div>` : ''}
+    </div>`;
+}
+function moveResult(m) {
+  if (m.phase === 'done' && !m.note) return alertBox('success', t('Moved to channel {ch}. Every battery device is back.', { ch: m.to }));
+  const kind = m.phase === 'cancelled' ? 'info' : 'warning';
+  const missing = m.phase === 'done' && m.devices.some((x) => x.state === 'missing');
+  return alertBox(kind, esc(tServer(m.note))) + (missing ? `<dl class="rows" style="margin:0">${moveDevRows(m)}</dl>` : '');
+}
+function channelSection(z) {
+  const c = z.channel_check, m = z.channel_move;
+  const active = m && MOVE_ACTIVE.includes(m.phase);
+  const rows = (c?.wifi_dbm || []).map(({ channel, dbm }) => {
+    const l = wifiLoad(dbm);
+    const cur = channel === z.channel ? `<span class="badge">${t('In use')}</span>` : '';
+    return `<div class="row"><dt>${t('Channel {ch}', { ch: channel })}${cur}</dt><dd><span class="badge ${l.cls}">${l.text}</span><span class="muted num">${dbm == null ? t('no WiFi heard') : `${Math.round(dbm)} dBm`}</span></dd></div>`;
+  }).join('');
+  const better = !active && c?.suggested && c.suggested !== z.channel ? c.suggested : null;
+  const body = (active ? moveProgress(m) : m && m.phase_s < 86400 ? moveResult(m) : '')
+    + (better ? `<div class="move-offer"><p>${t('Channel {ch} is quieter. Plugs and repeaters follow at once; battery devices are told one by one as they wake up.', { ch: better })}</p>
+          <button class="btn btn-primary" data-action="open-move-channel" data-ch="${better}">${t('Move to channel {ch}', { ch: better })}</button></div>` : '');
+  return `<section class="card" aria-labelledby="net-channel">
+      <div class="group-head"><div class="group-icon">${ic('wifi', 'icon-20')}</div>
+        <div class="grow"><h2 class="group-title" id="net-channel">${t('Radio channel')}</h2><p class="group-desc">${t('Zigbee shares the 2.4 GHz band with WiFi. A channel away from nearby WiFi gives a steadier signal.')}</p></div></div>
+      ${body ? `<div class="stack channel-body">${body}</div>` : ''}
+      ${rows ? `<dl class="rows channel-rows" style="margin:0">${rows}</dl>` : ''}
+      <p class="hint channel-foot">${c ? t('Checked {ago} · {n} WiFi networks nearby', { ago: timeAgo(c.ago_s), n: c.wifi_networks }) : t('The gateway checks nearby WiFi 3 minutes after start, then every 6 hours.')}</p>
     </section>`;
 }
 
@@ -1337,6 +1399,17 @@ function dialogHtml(name) {
       <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
         <button class="btn btn-primary" data-action="rejoin">${ic('refresh')}${t('Send command')}</button></div>`;
   }
+  if (name === 'move-channel') {
+    const from = S.status?.zigbee?.channel;
+    const sleepers = (S.devices || []).filter((d) => d.type === 'end_device').length;
+    return `${dlgHead(t('Move the network to channel {ch}?', { ch: S.dialogArg }), t('Plugs and repeaters follow right away. Battery devices are told one by one when they wake up, then the whole network moves.'))}
+      <div class="dlg-body">
+        ${sleepers ? alertBox('info', t('Wake each battery device by pressing its button briefly (do not hold it). One that does not wake up within 2 hours may need pairing again.')) : ''}
+        <p class="hint">${t('If no battery device shows up on the new channel, the gateway goes back to channel {ch} on its own.', { ch: from })}</p>
+      </div>
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-primary" data-action="move-channel">${t('Start moving')}</button></div>`;
+  }
   if (name === 'reboot') {
     return `${dlgHead(t('Restart the gateway?'), t('Takes about 10 seconds. The Zigbee network and paired devices are kept, no need to pair again.'))}
       <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
@@ -1526,6 +1599,29 @@ const actions = {
     $(`[data-action="pick-pair-via"][data-via="${btn.dataset.via}"]`)?.focus();
   },
   'open-rejoin'(btn) { openDialog('rejoin', btn.dataset.ieee); },
+  'open-move-channel'(btn) { openDialog('move-channel', Number(btn.dataset.ch)); },
+  async 'move-channel'(btn) {
+    setBusy(btn, true, t('Starting…'));
+    try {
+      await api('POST', '/api/zigbee/channel', { channel: S.dialogArg });
+      $('#dlg').close();
+      toast(t('Moving to channel {ch} started', { ch: S.dialogArg }));
+      poll();
+    } catch (e) {
+      setBusy(btn, false);
+      toast(t('Could not start the move: {err}', { err: e.message }), 'err');
+    }
+  },
+  async 'cancel-move'(btn) {
+    setBusy(btn, true, t('Stopping…'));
+    try {
+      await api('POST', '/api/zigbee/channel', { cancel: true });
+      toast(t('Channel move stopped'));
+    } catch (e) {
+      toast(t('Could not stop the move: {err}', { err: e.message }), 'err');
+    }
+    poll();
+  },
   async rejoin(btn) {
     const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
     setBusy(btn, true, t('Sending command…'));
@@ -1771,6 +1867,8 @@ function connectWs() {
       renderApp(); refreshPairDialog();
     } else if (ev.type === 'devices') {
       loadDevices();
+    } else if (ev.type === 'channel_move') {
+      poll();
     } else if (ev.type === 'onoff_result') {
       onoffDone(`${ev.ieee}/${ev.ep}`, ev.ok, tServer(ev.error));
     } else if (ev.type === 'traffic') {

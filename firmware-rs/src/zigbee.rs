@@ -189,7 +189,9 @@ pub fn current_channel() -> Option<u8> {
     Some(ch)
 }
 
-fn send_nwk_update(dst: u16, channel: u8) -> bool {
+/// Ask `dst` (0xFFFF = everyone, 0x0000 = the gateway itself) to switch to `channel`. Zigbee lock held. A battery device's
+/// parent keeps a unicast for it until its next poll (a few seconds), so send it right after hearing from the device.
+pub fn nwk_update_zb(dst: u16, channel: u8) -> bool {
     let mut req = z::ezb_zdo_nwk_mgmt_nwk_update_req_t::default();
     req.dst_nwk_addr = dst;
     req.field.scan_channels = 1 << channel;
@@ -216,7 +218,7 @@ pub fn change_channel(channel: u8) -> bool {
     }
     {
         let Some(_g) = lock(Some(2000)) else { return false };
-        if !send_nwk_update(0xFFFF, channel) {
+        if !nwk_update_zb(0xFFFF, channel) {
             return false;
         }
     }
@@ -224,7 +226,7 @@ pub fn change_channel(channel: u8) -> bool {
     crate::sched::after(10_000, move || {
         locked(|| {
             if unsafe { z::ezb_nwk_get_current_channel() } != channel {
-                send_nwk_update(0x0000, channel);
+                nwk_update_zb(0x0000, channel);
             }
         })
     });
@@ -233,7 +235,7 @@ pub fn change_channel(channel: u8) -> bool {
 
 /// Move only the gateway (used to go back if no device followed a channel change).
 pub fn move_self(channel: u8) -> bool {
-    running() && (11..=26).contains(&channel) && locked(|| send_nwk_update(0x0000, channel))
+    running() && (11..=26).contains(&channel) && locked(|| nwk_update_zb(0x0000, channel))
 }
 
 /// A beacon heard during an active scan: a router (or the gateway of another network) on some channel.
