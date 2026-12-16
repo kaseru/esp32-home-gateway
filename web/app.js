@@ -638,7 +638,6 @@ async function onLogin(form) {
 // Labels are translated at use: t(r.label)
 const ROUTES = {
   devices: { label: 'Devices', icon: 'cable' },
-  network: { label: 'Zigbee network', icon: 'tower' },
   settings: { label: 'Settings', icon: 'settings' },
 };
 function navLinks() {
@@ -654,7 +653,7 @@ function gatewayBadge() {
   return `<span class="badge badge-success">${t('Running')}</span>`;
 }
 function renderApp() {
-  const page = S.route === 'network' ? pageNetwork() : S.route === 'settings' ? pageSettings() : pageDevices();
+  const page = S.route === 'settings' ? pageSettings() : pageDevices();
   const banner = S.rebooting
     ? alertBox('warning', t('The gateway is restarting. This page reconnects automatically when it is back.'))
     : S.statusFailed ? alertBox('error', t('Lost connection to the gateway. Reconnecting…')) : '';
@@ -722,60 +721,41 @@ function pageDevices() {
   const headText = `<div><h1>${t('Devices')}</h1><p>${t('Zigbee devices paired with the gateway')}</p></div>`;
   const head = `<div class="page-head">${headText}${z && z.state === 'running' ? pairButton() : ''}</div>`;
   if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
+  const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
+    ? t('Zigbee failed to start. Try restarting the gateway from Settings.') : t('Zigbee is starting, wait a few seconds…')) : '';
   if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', t('Could not load the device list: {err}', { err: esc(S.devicesError) }))}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}${t('Reload')}</button></div></div>`;
-  if (!S.status || !S.devices) return head + `<div class="card" aria-busy="true">${[0, 1, 2].map(() => `<div class="list-item"><span class="skeleton" style="width:36px;height:36px;border-radius:50%"></span><div class="grow" style="display:grid;gap:6px"><span class="skeleton" style="width:40%;height:14px"></span><span class="skeleton" style="width:25%;height:12px"></span></div></div>`).join('')}</div>`;
+  if (!S.status || !S.devices) return head + zbNote + `<div class="card" aria-busy="true">${[0, 1, 2].map(() => `<div class="list-item"><span class="skeleton" style="width:36px;height:36px;border-radius:50%"></span><div class="grow" style="display:grid;gap:6px"><span class="skeleton" style="width:40%;height:14px"></span><span class="skeleton" style="width:25%;height:12px"></span></div></div>`).join('')}</div>`;
   const devs = S.devices;
   if (!devs.length) {
     // Empty: only one pair button (inside the empty state), unless pairing is open
-    return (permitLeft() ? head : `<div class="page-head">${headText}</div>`) + `<div class="empty">
+    return (permitLeft() ? head : `<div class="page-head">${headText}</div>`) + zbNote + `<div class="empty">
       <div class="empty-icon">${ic('radar', 'icon-24')}</div>
       <h2>${t('No devices yet')}</h2>
       <p>${t('Press “Pair device”, then reset the Zigbee device into pairing mode (usually hold the button for 5 seconds until the light blinks fast). Devices that join will appear here.')}</p>
       ${pairButton()}
-    </div>`;
+    </div>${networkSections(z)}`;
   }
   const weak = devs.filter((d) => d.lqi != null && d.lqi < 60).length;
   const sorted = [...devs].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
   const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: alarmText(d) }))).join('');
-  return head + alarms + `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
+  return head + alarms + zbNote + `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. The signal map below shows how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. The signal map below shows how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
     <section class="card" aria-labelledby="dev-title">
       <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title">${tn(devs.length, '{n} device', '{n} devices')}</h2>
       <p class="group-desc">${t('Click a device to name it and see technical details')}</p></div></div>
       <div class="list">${sorted.map(deviceRow).join('')}</div>
-    </section>`;
+    </section>${networkSections(z)}`;
 }
 
 const zbOffMsg = () => t('Zigbee is paused because the gateway is broadcasting its setup WiFi (both share the antenna). Zigbee starts about 2 minutes after the gateway joins your home WiFi.');
 
-/* ---------- Zigbee network page ---------- */
-function pageNetwork() {
-  const z = S.status?.zigbee;
-  const head = `<div class="page-head"><div><h1>${t('Zigbee network')}</h1><p>${t('Private network formed by the gateway; all paired devices join it')}</p></div></div>`;
-  if (!z) return head + `<div class="card" aria-busy="true" style="padding:20px;display:grid;gap:14px">${[0, 1, 2, 3].map(() => '<span class="skeleton" style="height:16px;width:60%"></span>').join('')}</div>`;
-  if (z.state !== 'running') {
-    return head + alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
-      ? t('Zigbee failed to start. Try restarting the gateway from Settings.')
-      : z.state === 'off' ? zbOffMsg() : t('Zigbee is starting, wait a few seconds…'));
-  }
-  const left = permitLeft();
-  return head + `
-    <section class="hero" aria-label="${t('Network status')}">
-      <div class="hero-icon">${ic('tower', 'icon-24')}</div>
-      <div class="grow">
-        <h2 class="hero-title">${t('Network is up')}</h2>
-        <p class="muted">${t('Channel {ch}', { ch: z.channel })}, PAN ID <span class="mono">${hex4(z.pan_id)}</span></p>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        ${left
-          ? `<span class="badge badge-success">${t('Pairing open, {time} left', { time: `<span class="num" data-countdown>${fmtClock(left)}</span>` })}</span><button class="btn btn-outline" data-action="stop-permit">${t('Stop pairing')}</button>`
-          : `<span class="badge">${t('Pairing closed')}</span>${pairButton()}`}
-      </div>
-    </section>
-    ${mapSection()}
+/* ---------- Zigbee network (below the device list) ---------- */
+function networkSections(z) {
+  if (z?.state !== 'running') return '';
+  return `${mapSection()}
     ${channelSection(z)}
     <section class="card" aria-labelledby="net-detail">
-      <div class="group-head"><div class="group-icon">${ic('info', 'icon-20')}</div>
-        <div class="grow"><h2 class="group-title" id="net-detail">${t('Network details')}</h2><p class="group-desc">${t('Parameters chosen by the gateway when it first formed the network')}</p></div></div>
+      <div class="group-head"><div class="group-icon">${ic('tower', 'icon-20')}</div>
+        <div class="grow"><h2 class="group-title" id="net-detail">${t('Zigbee network')}</h2><p class="group-desc">${t('Private network formed by the gateway; all paired devices join it')}</p></div></div>
       <dl class="rows" style="margin:0">
         <div class="row"><dt>${t('Role')}</dt><dd>${t('Coordinator (network center)')}</dd></div>
         <div class="row"><dt>${t('Channel')}</dt><dd class="num">${z.channel}</dd></div>
@@ -1222,7 +1202,7 @@ function mapRoute(src, dst) {
   return [...a.slice(0, i + 1), ...b.slice(0, b.indexOf(a[i])).reverse()];
 }
 function onTraffic(src, dst) {
-  if (S.route !== 'network' || document.hidden) return;
+  if (S.route !== 'devices' || document.hidden) return;
   if (!mapGeo?.svg.isConnected) { flashTreeRows(src, dst); return; }
   if (!mapGeo.pos.has(src) || !mapGeo.pos.has(dst) || pulses.length >= 24) return;
   pulses.push({ path: mapRoute(src, dst), t0: performance.now(), out: src === 0, el: null });
@@ -1258,7 +1238,7 @@ function pulseEl(p, layer) {
 function drawPulses(now) {
   pulseRaf = 0;
   const g = mapGeo;
-  if (!g?.svg.isConnected || S.route !== 'network') { pulses.forEach((p) => p.el?.remove()); pulses.length = 0; return; }
+  if (!g?.svg.isConnected || S.route !== 'devices') { pulses.forEach((p) => p.el?.remove()); pulses.length = 0; return; }
   const layer = g.svg.querySelector('.traffic');
   const still = !!reducedMotion.matches;
   const liveLinks = new Set(), liveNodes = new Set();
@@ -2229,7 +2209,7 @@ document.addEventListener('input', (e) => {
 window.addEventListener('hashchange', () => {
   const r = location.hash.replace('#/', '');
   S.route = ROUTES[r] ? r : 'devices';
-  if (S.session?.authenticated && !S.session.setup_required) { renderApp(); window.scrollTo(0, 0); if (S.route === 'network') loadMap(); if (S.route === 'settings') loadKeys(); }
+  if (S.session?.authenticated && !S.session.setup_required) { renderApp(); window.scrollTo(0, 0); if (S.route === 'devices') loadMap(); if (S.route === 'settings') loadKeys(); }
 });
 
 /* ---------- Pairing countdown ---------- */
@@ -2307,7 +2287,7 @@ async function loadMap() {
   mapLoading = true;
   try { S.map = await api('GET', '/api/zigbee/map'); S.mapError = ''; } catch (e) { S.mapError = e.message; }
   mapLoading = false;
-  if (S.route === 'network' && !S.dialog) renderApp();
+  if (S.route === 'devices' && !S.dialog) renderApp();
   if (S.map?.scanning) setTimeout(loadMap, 3000);
 }
 
@@ -2324,7 +2304,7 @@ async function poll() {
     S.permitUntil = st.zigbee?.permit_join_s ? Date.now() + st.zigbee.permit_join_s * 1000 : 0;
     if (!S.setupFlow && S.dialog !== 'device') { renderApp(); if (!firstLoad) refreshPairDialog(); }
     loadDevices();
-    if (S.route === 'network' && (!S.map || firstLoad)) loadMap();
+    if (S.route === 'devices' && (!S.map || firstLoad)) loadMap();
   } catch (e) {
     if (e.status !== 401 && !S.statusFailed) { S.statusFailed = true; renderApp(); }
   }
