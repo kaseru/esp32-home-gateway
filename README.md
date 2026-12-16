@@ -104,7 +104,7 @@ dữ liệu dạng hex. Dùng để xem thiết bị mới gửi gì trước kh
   - `main/zb_devices.c`: danh sách thiết bị (đọc hãng/model kiểu gateway Tuya, lưu flash) và bản đồ sóng (Mgmt_Lqi).
   - `main/ota_mgr.c`: cập nhật firmware qua web (kiểm tra file, ghi vùng app còn lại, tự quay về bản cũ khi lỗi).
   - `main/app_console.c`: console gỡ lỗi qua UART.
-  - `partitions.csv`: NVS 128K (chứa cả dữ liệu mạng Zigbee), 2 vùng app 4 MB để cập nhật OTA, coredump, `www` 2 MB cho trang web.
+  - `partitions.csv`: NVS 128K (chứa cả dữ liệu mạng Zigbee), 2 vùng app 4 MB để cập nhật OTA, coredump. Trang web gói sẵn trong firmware. Khoảng 7,7 MB flash cuối chưa chia, để dành.
   - `components/example_common`: tiện ích hẹn giờ lấy từ ví dụ của ESP Zigbee SDK.
 - `web/`: giao diện web (font Be Vietnam Pro, giấy phép OFL trong `web/fonts/OFL.txt`).
 - `tools/`: script hỗ trợ trên máy tính (`pack_web.py`, `web_mock_server.py`, `serial_session.py`, `ota_upload.py`).
