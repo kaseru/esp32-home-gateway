@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import os
+import random
 import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -155,6 +156,17 @@ def mesh_links(devs):
 def push_event(ev):
     with LOCK:
         EVENTS.append((len(EVENTS) + 1, json.dumps(ev)))
+
+
+def traffic_loop():
+    """Mesh scenario: devices report and the gateway polls now and then, like a live network (signal map animation)."""
+    while True:
+        time.sleep(random.uniform(0.4, 1.6))
+        with LOCK:
+            devs = [d for d in STATE.get("devices", []) if not d["offline"]] if STATE.get("scenario") == "mesh" else []
+        if devs:
+            sa = random.choice(devs)["short_addr"]
+            push_event({"type": "traffic", "src": sa, "dst": 0} if random.random() < 0.7 else {"type": "traffic", "src": 0, "dst": sa})
 
 
 def status():
@@ -356,9 +368,11 @@ class Handler(SimpleHTTPRequestHandler):
 
             def answer():
                 # Device offline: no answer, report an error after 3 seconds like the firmware
+                push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
                 time.sleep(3 if dev["offline"] else 0.4)
                 ok = not dev["offline"]
                 if ok:
+                    push_event({"type": "traffic", "src": dev["short_addr"], "dst": 0})
                     st = body["state"]
                     ep["on"] = (not ep["on"]) if st == "toggle" else st == "on"
                     if dev.get("power"):
@@ -408,6 +422,7 @@ def main():
     ap.add_argument("--scenario", default="fresh", choices=["setup", "login", "fresh", "joined", "mesh", "wififail"])
     args = ap.parse_args()
     set_scenario(args.scenario)
+    threading.Thread(target=traffic_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     srv.daemon_threads = True
     print(f"Mock gateway: http://127.0.0.1:{args.port}/ (scenario {args.scenario})", flush=True)

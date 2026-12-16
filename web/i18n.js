@@ -327,6 +327,8 @@ const VI = {
   'Guessed from signal': 'Đoán theo sóng',
   'Unknown route': 'Chưa rõ đường nối',
   'Hear each other, not directly connected': 'Nghe thấy nhau, không nối trực tiếp',
+  'Device → gateway': 'Thiết bị → gateway',
+  'Gateway → device': 'Gateway → thiết bị',
   'Hover a device to see its route to the gateway, click to open details': 'Di chuột vào thiết bị để xem đường về gateway, bấm để mở chi tiết',
   'Needs attention': 'Cần xem lại',
   'Fair signal': 'Sóng trung bình',

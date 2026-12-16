@@ -693,6 +693,7 @@ function mapSection() {
           ${kinds.has('guess') ? `<span><i class="guess"></i>${t('Guessed from signal')}</span>` : ''}
           ${kinds.has('unknown') ? `<span><i class="unknown"></i>${t('Unknown route')}</span>` : ''}
           ${S.mapAll ? `<span><i class="dash"></i>${t('Hear each other, not directly connected')}</span>` : ''}
+          <span><i class="pkt in"></i>${t('Device → gateway')}</span><span><i class="pkt out"></i>${t('Gateway → device')}</span>
           <span class="map-legend-tip">${t('Hover a device to see its route to the gateway, click to open details')}</span>
         </div>
       </div>
@@ -797,13 +798,13 @@ function mapTreeList() {
     const d = devByShort(k);
     const { lqi, kind } = devLink(d, pairs, tree);
     const note = d.offline ? t('Offline') : kind === 'unknown' ? t('Unknown route') : kind === 'guess' ? t('Guessed from signal') : failedRouter(d) ? t('Did not answer the neighbor table request') : '';
-    rows.push(`<li style="--depth:${depth}"><button class="tree-row list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">
+    rows.push(`<li style="--depth:${depth}" data-sa="${k}"><button class="tree-row list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">
       <span class="tree-dot ${d.type === 'router' ? 'r' : ''} ${d.offline ? 'off' : ''}"></span>
       <span class="grow"><span class="title">${esc(devName(d))}</span>${note ? `<span class="sub">${note}</span>` : ''}</span>${signalBadge(d.offline ? null : lqi)}</button></li>`);
     walk(k, depth + 1);
   });
   walk(0, 1);
-  return `<ul class="map-tree" aria-label="${t('Devices by route to the gateway')}"><li style="--depth:0"><div class="tree-row"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></div></li>${rows.join('')}</ul>`;
+  return `<ul class="map-tree" aria-label="${t('Devices by route to the gateway')}"><li style="--depth:0" data-sa="0"><div class="tree-row"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></div></li>${rows.join('')}</ul>`;
 }
 let measureCtx = null;
 function textWidth(t, weight = 400) {
@@ -860,7 +861,7 @@ function drawMap() {
   if (!box) return;
   const narrow = box.clientWidth < 560;
   box.parentElement.classList.toggle('as-tree', narrow);
-  if (narrow) { box.innerHTML = mapTreeList(); return; }
+  if (narrow) { mapGeo = null; box.innerHTML = mapTreeList(); return; }
   const devs = S.devices || [];
   const w = Math.max(box.clientWidth, 280);
   const h = Math.round(Math.min(Math.max(w * 0.7, 460), 640));
@@ -928,8 +929,9 @@ function drawMap() {
   }).join('');
   const weak = items.filter((it) => it.bad).length;
   box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="group" aria-label="${t('Signal map: {n} devices, {weak} need attention', { n: devs.length, weak })}">
-    <g class="rings" aria-hidden="true">${rings}</g><g class="links">${lines}</g><g class="nodes">${nodes}</g></svg>`;
+    <g class="rings" aria-hidden="true">${rings}</g><g class="links">${lines}</g><g class="traffic" aria-hidden="true"></g><g class="nodes">${nodes}</g></svg>`;
   const svg = box.firstElementChild;
+  mapGeo = { svg, pos, radius: new Map(items.map((it) => [it.sa, it.r])), up: (sa) => { const d = devByShort(sa); return d ? parentOf(d) : 0; } };
   // Hover / focus on a node: highlight its route to the gateway, dim everything else
   const focusNode = (g) => {
     svg.querySelectorAll('.hl').forEach((e) => e.classList.remove('hl'));
@@ -953,6 +955,107 @@ function drawMap() {
     const g = e.target.closest('.node[data-action]');
     if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); actions['open-device'](g); }
   });
+}
+
+/* ---------- Live traffic on the signal map ---------- */
+// The firmware sends {type:'traffic', src, dst} for every packet between the gateway and a device. Each one becomes a
+// glowing dot travelling along the route on the map (through the routers in between), with a ripple when it leaves
+// the sender and when it reaches the receiver. Pulses keep device addresses, not coordinates, so they carry on across
+// the map being redrawn.
+let mapGeo = null;           // set by drawMap: { svg, pos, radius, up }
+const pulses = [];           // { path: [sa…], t0, out, el }
+let pulseRaf = 0;
+const HOP_MS = 520, RIPPLE_MS = 560, TRAIL = 4;
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+// Route between two nodes along the tree: up from src to the common ancestor, then down to dst
+function mapRoute(src, dst) {
+  const g = mapGeo;
+  const chain = (sa) => { const c = [sa]; for (let x = sa, i = 0; x !== 0 && i < 50; i++) { x = g.up(x); c.push(x); } return c; };
+  const a = chain(src), b = chain(dst);
+  const i = a.findIndex((x) => b.includes(x));
+  if (i < 0) return [src, dst];
+  return [...a.slice(0, i + 1), ...b.slice(0, b.indexOf(a[i])).reverse()];
+}
+function onTraffic(src, dst) {
+  if (S.route !== 'network' || document.hidden) return;
+  if (!mapGeo?.svg.isConnected) { flashTreeRows(src, dst); return; }
+  if (!mapGeo.pos.has(src) || !mapGeo.pos.has(dst) || pulses.length >= 24) return;
+  pulses.push({ path: mapRoute(src, dst), t0: performance.now(), out: src === 0, el: null });
+  if (!pulseRaf) pulseRaf = requestAnimationFrame(drawPulses);
+}
+// Narrow screens show a list: blink the dots of the two devices talking
+function flashTreeRows(src, dst) {
+  for (const sa of [src, dst]) {
+    const dot = $(`.map-tree li[data-sa="${sa}"] .tree-dot`);
+    if (!dot) continue;
+    dot.classList.remove('talk'); void dot.offsetWidth; dot.classList.add('talk');
+  }
+}
+const easeInOut = (k) => (k < 0.5 ? 2 * k * k : 1 - (-2 * k + 2) ** 2 / 2);
+// Point at distance d along a polyline
+function alongPath(pts, d) {
+  for (let i = 1; i < pts.length; i++) {
+    const A = pts[i - 1], B = pts[i], len = Math.hypot(B.x - A.x, B.y - A.y);
+    if (d <= len || i === pts.length - 1) { const k = len ? Math.min(1, Math.max(0, d / len)) : 1; return { x: A.x + (B.x - A.x) * k, y: A.y + (B.y - A.y) * k, seg: i }; }
+    d -= len;
+  }
+  return { ...pts[0], seg: 1 };
+}
+const SVGNS = 'http://www.w3.org/2000/svg';
+function pulseEl(p, layer) {
+  const g = document.createElementNS(SVGNS, 'g');
+  g.setAttribute('class', `pulse ${p.out ? 'out' : 'in'}`);
+  g.innerHTML = '<circle class="ripple" r="0"/><circle class="ripple" r="0"/>' +
+    Array.from({ length: TRAIL }, () => '<circle class="trail" r="0"/>').join('') + '<circle class="head" r="0"/>';
+  layer.appendChild(g);
+  return g;
+}
+function drawPulses(now) {
+  pulseRaf = 0;
+  const g = mapGeo;
+  if (!g?.svg.isConnected || S.route !== 'network') { pulses.forEach((p) => p.el?.remove()); pulses.length = 0; return; }
+  const layer = g.svg.querySelector('.traffic');
+  const still = !!reducedMotion.matches;
+  const liveLinks = new Set(), liveNodes = new Set();
+  for (let i = pulses.length - 1; i >= 0; i--) {
+    const p = pulses[i];
+    const pts = p.path.map((sa) => g.pos.get(sa));
+    if (pts.some((x) => !x)) { p.el?.remove(); pulses.splice(i, 1); continue; } // device gone after a redraw
+    const travel = HOP_MS * (p.path.length - 1), age = now - p.t0;
+    if (age > travel + RIPPLE_MS) { p.el?.remove(); pulses.splice(i, 1); continue; }
+    const k = Math.min(1, age / travel);
+    const segLens = pts.slice(1).map((B, j) => Math.hypot(B.x - pts[j].x, B.y - pts[j].y));
+    const total = segLens.reduce((a, b) => a + b, 0);
+    const head = alongPath(pts, easeInOut(k) * total);
+    // Links the packet is on (or has just crossed) light up, as do the two ends
+    for (let j = 1; j <= (k >= 1 ? pts.length - 1 : head.seg); j++) liveLinks.add(`${Math.min(p.path[j - 1], p.path[j])}-${Math.max(p.path[j - 1], p.path[j])}`);
+    if (age < RIPPLE_MS) liveNodes.add(p.path[0]);
+    if (k >= 1) liveNodes.add(p.path[p.path.length - 1]);
+    if (still) continue;
+    if (!p.el || !p.el.isConnected) p.el = pulseEl(p, layer);
+    const [r1, r2, ...rest] = p.el.children;
+    const ripple = (c, sa, t) => {
+      const P = g.pos.get(sa), q = t / RIPPLE_MS;
+      if (q < 0 || q > 1) { c.setAttribute('r', 0); return; }
+      c.setAttribute('cx', P.x.toFixed(1)); c.setAttribute('cy', P.y.toFixed(1));
+      c.setAttribute('r', ((g.radius.get(sa) || 8) + 3 + 18 * Math.sqrt(q)).toFixed(1));
+      c.setAttribute('opacity', (0.75 * (1 - q)).toFixed(2));
+    };
+    ripple(r1, p.path[0], age);
+    ripple(r2, p.path[p.path.length - 1], age - travel);
+    // Head plus a fading tail behind it; the dot shrinks away once it has arrived
+    const fade = k >= 1 ? Math.max(0, 1 - (age - travel) / 200) : 1;
+    rest.forEach((c, j) => {
+      const n = rest.length - 1 - j; // 0 = head, larger = further back in the tail
+      const P = n ? alongPath(pts, Math.max(0, easeInOut(k) * total - n * 8)) : head;
+      c.setAttribute('cx', P.x.toFixed(1)); c.setAttribute('cy', P.y.toFixed(1));
+      c.setAttribute('r', ((n ? 4.6 - n * 0.7 : 6) * fade).toFixed(2));
+      c.setAttribute('opacity', (n ? fade * (0.6 - n * 0.12) : fade).toFixed(2));
+    });
+  }
+  g.svg.querySelectorAll('.link.main').forEach((l) => l.classList.toggle('live', liveLinks.has(`${l.dataset.a}-${l.dataset.b}`)));
+  g.svg.querySelectorAll('.node').forEach((n) => n.classList.toggle('talk', liveNodes.has(Number(n.dataset.sa))));
+  if (pulses.length) pulseRaf = requestAnimationFrame(drawPulses);
 }
 let mapResizeTimer = null;
 window.addEventListener('resize', () => { clearTimeout(mapResizeTimer); mapResizeTimer = setTimeout(drawMap, 150); });
@@ -1670,6 +1773,8 @@ function connectWs() {
       loadDevices();
     } else if (ev.type === 'onoff_result') {
       onoffDone(`${ev.ieee}/${ev.ep}`, ev.ok, tServer(ev.error));
+    } else if (ev.type === 'traffic') {
+      onTraffic(ev.src, ev.dst);
     } else if (ev.type === 'map') {
       loadMap();
       if (!S.map?.scanning) loadDevices(); // scan finished: per-device signal has been updated

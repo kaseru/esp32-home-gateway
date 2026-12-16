@@ -101,6 +101,35 @@ pub fn emit(json: &str) {
     }
 }
 
+/// Last time each (src, dst) pair was reported to the web, to keep chatty devices from flooding the WebSocket.
+static TRAFFIC_SEEN: Mutex<Vec<(u16, u16, i64)>> = Mutex::new(Vec::new());
+const TRAFFIC_GAP_US: i64 = 400_000;
+
+/// Tell the web that a packet went from `src` to `dst` (0x0000 = the gateway), for the signal map animation.
+/// The same pair is reported at most once per 400 ms.
+fn traffic(src: u16, dst: u16) {
+    if EVENT_CB.get().is_none() || src == dst || dst >= 0xFFF8 {
+        return; // no web yet, or a broadcast
+    }
+    let now = now_us();
+    {
+        let mut seen = TRAFFIC_SEEN.lock().unwrap();
+        if let Some(e) = seen.iter_mut().find(|e| e.0 == src && e.1 == dst) {
+            if now - e.2 < TRAFFIC_GAP_US {
+                return;
+            }
+            e.2 = now;
+        } else {
+            if seen.len() >= 32 {
+                seen.sort_by_key(|e| e.2);
+                seen.remove(0);
+            }
+            seen.push((src, dst, now));
+        }
+    }
+    emit(&format!("{{\"type\":\"traffic\",\"src\":{src},\"dst\":{dst}}}"));
+}
+
 pub fn info() -> Info {
     let g = INFO.lock().unwrap();
     let mut i = g.info.clone();
@@ -174,6 +203,7 @@ fn send_nwk_update(dst: u16, channel: u8) -> bool {
         error!(target: TAG, "Channel change request to 0x{dst:04x} failed (0x{err:04x})");
         return false;
     }
+    traffic(0, dst);
     true
 }
 
@@ -320,6 +350,15 @@ pub fn neighbors() -> Vec<Neighbor> {
 }
 
 // ---------- Sending ZCL commands ----------
+/// Result of sending a unicast request to `addr`; shows the packet on the map when it went out.
+fn sent(addr: u16, err: z::ezb_err_t) -> bool {
+    let ok = err == z::EZB_ERR_NONE as i32;
+    if ok {
+        traffic(0, addr);
+    }
+    ok
+}
+
 fn cmd_ctrl(addr: u16, ep: u8, cluster: u16) -> z::ezb_zcl_cmd_ctrl_t {
     let mut c = z::ezb_zcl_cmd_ctrl_t::default();
     c.dst_addr = short_dst(addr);
@@ -336,7 +375,7 @@ pub fn read_attrs(addr: u16, ep: u8, cluster: u16, attrs: &[u16]) -> bool {
     cmd.cmd_ctrl = cmd_ctrl(addr, ep, cluster);
     cmd.payload.attr_number = buf.len() as u8;
     cmd.payload.attr_field = buf.as_mut_ptr();
-    unsafe { z::ezb_zcl_read_attr_cmd_req(&cmd) == z::EZB_ERR_NONE as i32 }
+    sent(addr, unsafe { z::ezb_zcl_read_attr_cmd_req(&cmd) })
 }
 
 /// One reporting config entry: (attribute, type, min interval, max interval, reportable change).
@@ -360,7 +399,7 @@ pub fn config_report(addr: u16, ep: u8, cluster: u16, recs: &[ReportCfg]) -> boo
     cmd.cmd_ctrl = cmd_ctrl(addr, ep, cluster);
     cmd.payload.record_number = rec.len() as u16;
     cmd.payload.record_field = rec.as_mut_ptr();
-    unsafe { z::ezb_zcl_config_report_cmd_req(&cmd) == z::EZB_ERR_NONE as i32 }
+    sent(addr, unsafe { z::ezb_zcl_config_report_cmd_req(&cmd) })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -394,38 +433,52 @@ pub fn onoff(addr: u16, ep: u8, cmd: OnOff) -> bool {
             OnOff::Toggle => z::ezb_zcl_on_off_toggle_cmd_req(&c),
         }
     };
-    err == z::EZB_ERR_NONE as i32
+    sent(addr, err)
 }
 
 // ---------- Sending ZDO requests (with callback) ----------
 /// Rust function receiving the result and the context number attached to the request.
 type Cb<T> = fn(Option<T>, u32);
 
-fn pack<T>(cb: Cb<T>, ctx: u32) -> *mut c_void {
-    Box::into_raw(Box::new((cb, ctx))) as *mut c_void
+/// The device answered a ZDO request (`r` is the stack's result pointer).
+macro_rules! answered {
+    ($r:expr) => {
+        $r.as_ref().is_some_and(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
+    };
 }
 
-unsafe fn unpack<T>(p: *mut c_void) -> (Cb<T>, u32) {
-    *Box::from_raw(p as *mut (Cb<T>, u32))
+/// Callback context: (callback, caller's number, device the request went to).
+fn pack<T>(cb: Cb<T>, ctx: u32, addr: u16) -> *mut c_void {
+    Box::into_raw(Box::new((cb, ctx, addr))) as *mut c_void
+}
+
+/// Take back the context; when the device answered, show its reply on the map.
+unsafe fn unpack<T>(p: *mut c_void, answered: bool) -> (Cb<T>, u32) {
+    let (cb, ctx, addr) = *Box::from_raw(p as *mut (Cb<T>, u32, u16));
+    if answered {
+        traffic(addr, 0);
+    }
+    (cb, ctx)
 }
 
 /// Send the request; on send failure the context is freed (the callback will not be called).
-fn send(err: z::ezb_err_t, ctx: *mut c_void, free: unsafe fn(*mut c_void)) -> bool {
+fn send(addr: u16, err: z::ezb_err_t, ctx: *mut c_void, free: unsafe fn(*mut c_void)) -> bool {
     if err != z::EZB_ERR_NONE as i32 {
         unsafe { free(ctx) };
         return false;
     }
+    traffic(0, addr);
     true
 }
 
 unsafe fn free_ctx<T>(p: *mut c_void) {
-    let _ = unpack::<T>(p);
+    let _ = unpack::<T>(p, false);
 }
 
 /// Bind cluster `cluster` on the device's endpoint `src_ep` to the gateway's endpoint. Result: response status.
 pub fn bind_req(addr: u16, ieee: [u8; 8], src_ep: u8, cluster: u16, cb: Cb<u8>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdp_bind_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<u8>(user);
+        let (cb, ctx) = unpack::<u8>(user, answered!(r));
         let res = r.as_ref().filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null()).map(|r| (*r.rsp).status);
         cb(res, ctx);
     }
@@ -438,15 +491,15 @@ pub fn bind_req(addr: u16, ieee: [u8; 8], src_ep: u8, cluster: u16, cb: Cb<u8>, 
     req.field.dst_ep = EP_ID;
     unsafe { z::ezb_get_extended_address(&mut req.field.dst_addr.extended_addr) };
     req.cb = Some(tramp);
-    req.user_ctx = pack(cb, ctx);
+    req.user_ctx = pack(cb, ctx, addr);
     let user = req.user_ctx;
-    send(unsafe { z::ezb_zdo_bind_req(&req) }, user, free_ctx::<u8>)
+    send(addr, unsafe { z::ezb_zdo_bind_req(&req) }, user, free_ctx::<u8>)
 }
 
 /// Request the endpoint list. Result: the endpoints (None on error or non-zero status).
 pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_active_ep_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<Vec<u8>>(user);
+        let (cb, ctx) = unpack::<Vec<u8>>(user, answered!(r));
         let res = r
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
@@ -465,9 +518,9 @@ pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
     req.dst_nwk_addr = addr;
     req.field.nwk_addr_of_interest = addr;
     req.cb = Some(tramp);
-    req.user_ctx = pack(cb, ctx);
+    req.user_ctx = pack(cb, ctx, addr);
     let user = req.user_ctx;
-    send(unsafe { z::ezb_zdo_active_ep_req(&req) }, user, free_ctx::<Vec<u8>>)
+    send(addr, unsafe { z::ezb_zdo_active_ep_req(&req) }, user, free_ctx::<Vec<u8>>)
 }
 
 /// Clusters of an endpoint: (input clusters, output clusters).
@@ -475,7 +528,7 @@ pub type Clusters = (Vec<u16>, Vec<u16>);
 
 pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_simple_desc_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<Clusters>(user);
+        let (cb, ctx) = unpack::<Clusters>(user, answered!(r));
         let res = r
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
@@ -497,9 +550,9 @@ pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
     req.field.nwk_addr_of_interest = addr;
     req.field.endpoint = ep;
     req.cb = Some(tramp);
-    req.user_ctx = pack(cb, ctx);
+    req.user_ctx = pack(cb, ctx, addr);
     let user = req.user_ctx;
-    send(unsafe { z::ezb_zdo_simple_desc_req(&req) }, user, free_ctx::<Clusters>)
+    send(addr, unsafe { z::ezb_zdo_simple_desc_req(&req) }, user, free_ctx::<Clusters>)
 }
 
 pub struct LqiEntry {
@@ -521,7 +574,7 @@ pub struct LqiRsp {
 /// Mgmt_Lqi_req: request a router's neighbor table (from index `start`).
 pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_nwk_mgmt_lqi_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<LqiRsp>(user);
+        let (cb, ctx) = unpack::<LqiRsp>(user, answered!(r));
         let res = r
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
@@ -555,9 +608,9 @@ pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
     req.dst_nwk_addr = addr;
     req.field.start_index = start;
     req.cb = Some(tramp);
-    req.user_ctx = pack(cb, ctx);
+    req.user_ctx = pack(cb, ctx, addr);
     let user = req.user_ctx;
-    send(unsafe { z::ezb_zdo_nwk_mgmt_lqi_req(&req) }, user, free_ctx::<LqiRsp>)
+    send(addr, unsafe { z::ezb_zdo_nwk_mgmt_lqi_req(&req) }, user, free_ctx::<LqiRsp>)
 }
 
 // ---------- Receiving packets ----------
@@ -581,6 +634,7 @@ unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool
     }
     let payload =
         if f.payload.is_null() { &[][..] } else { std::slice::from_raw_parts(f.payload, f.payload_length as usize) };
+    traffic(h.src_addr.u.short_addr, 0);
     devices::on_frame(&Frame {
         src: h.src_addr.u.short_addr,
         src_ep: h.src_ep,
@@ -926,6 +980,7 @@ pub fn leave_rejoin(short_addr: u16, ieee: [u8; 8]) -> bool {
         error!(target: TAG, "Leave-and-rejoin request to 0x{short_addr:04x} failed (0x{err:04x})");
         return false;
     }
+    traffic(0, short_addr);
     info!(target: TAG, "Asked 0x{short_addr:04x} to leave and rejoin (pick a new parent)");
     true
 }

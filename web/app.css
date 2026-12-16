@@ -31,6 +31,8 @@
   --warning-soft: rgb(154 100 18 / 0.12);
   --info: #0369A1;
   --info-soft: rgb(3 105 161 / 0.10);
+  --violet: #7C3AED; /* gateway → device packets on the signal map: apart from the green/amber/red link colors */
+  --violet-soft: rgb(124 58 237 / 0.14);
   --sidebar: #F7F7F5;
   --sidebar-active: #EDECE8;
 
@@ -69,6 +71,8 @@
     --warning-soft: rgb(227 169 70 / 0.13);
     --info: #4FB3F0;
     --info-soft: rgb(79 179 240 / 0.12);
+    --violet: #B79BFA;
+    --violet-soft: rgb(183 155 250 / 0.16);
     --sidebar: #12141B;
     --sidebar-active: #1C2030;
     --elev-xs: 0 1px 2px rgb(0 0 0 / 0.30);
@@ -366,6 +370,19 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .map-canvas svg.focus .node:not(.hl), .map-canvas svg.focus .link:not(.hl) { opacity: 0.25; }
 .map-canvas svg.focus .link.hl { stroke-width: 3; opacity: 1; }
 .map-canvas svg.focus .node.hl .lbl.hidden { opacity: 1; }
+/* Live traffic: a dot travels along the route, ripples at the sender and receiver */
+.traffic { pointer-events: none; }
+.pulse { --pkt: var(--info); color: var(--pkt); }
+.pulse.out { --pkt: var(--violet); }
+.pulse .ripple { fill: none; stroke: currentColor; stroke-width: 2; }
+.pulse .trail { fill: currentColor; }
+.pulse .head { fill: currentColor; stroke: var(--card); stroke-width: 2; filter: drop-shadow(0 0 4px var(--pkt)); }
+.link.main.live { stroke-width: 3.5; transition: stroke-width 120ms var(--ease); }
+.node.talk .dot { stroke-width: 3.5px; }
+.map-legend i.pkt { width: 8px; height: 8px; border-radius: 50%; background: var(--info); box-shadow: 0 0 0 2px var(--info-soft); }
+.map-legend i.pkt.out { background: var(--violet); box-shadow: 0 0 0 2px var(--violet-soft); }
+.map-tree .tree-dot.talk { animation: talk 700ms var(--ease); }
+@keyframes talk { 30% { transform: scale(1.8); box-shadow: 0 0 0 4px var(--info-soft); } }
 .map-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 4px 8px 0; font-size: 12px; color: var(--muted-foreground); }
 .map-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .map-legend i { width: 16px; height: 3px; border-radius: 2px; display: inline-block; }
