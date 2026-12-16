@@ -12,7 +12,7 @@ use zgw_core::remote::{self, Cmd, Press, Rule};
 
 use crate::httpd::{self, Req, GET, POST};
 use crate::util::{ago_s, now_us};
-use crate::zigbee::{self, OnOff};
+use crate::zigbee::{self, Cover, OnOff};
 use crate::{auth, devices, hw_mon, ota, wifi};
 
 const TAG: &str = "WEB";
@@ -548,6 +548,38 @@ fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
         },
     );
     j.insert("remote".into(), if d.is_remote() { remote_json(d, rules) } else { Value::Null });
+    // Alarm sensor (door contact, water leak, smoke…): kind and state
+    j.insert(
+        "alarm".into(),
+        match d.ias_kind() {
+            Some(k) => {
+                let st = d.zone_status.map(zgw_core::ias::decode_status);
+                json!({
+                    "kind": k.as_str(),
+                    "hazard": k.is_hazard(),
+                    "known": st.is_some(),
+                    "active": st.map(|x| x.alarm),
+                    "tamper": st.is_some_and(|x| x.tamper),
+                    "battery_low": st.is_some_and(|x| x.battery_low),
+                    "trouble": st.is_some_and(|x| x.trouble),
+                    "changed_s": if d.zone_us != 0 { ago_s(d.zone_us) } else { -1 },
+                })
+            }
+            None => Value::Null,
+        },
+    );
+    // Roller shutter / curtain: position as % open (ZCL reports % closed)
+    j.insert(
+        "cover".into(),
+        match d.eps.iter().find(|e| e.has_in(zgw_core::device::CL_COVER)) {
+            Some(e) => json!({
+                "ep": e.ep,
+                "open_pct": d.cover_lift.map(|l| 100 - l.min(100)),
+                "updated_s": if d.cover_us != 0 { ago_s(d.cover_us) } else { -1 },
+            }),
+            None => Value::Null,
+        },
+    );
     Value::Object(j)
 }
 
@@ -691,7 +723,7 @@ fn h_remote_action(r: &mut Req) -> R {
             let ep = t.get("ep").and_then(Value::as_u64).filter(|e| (1..=240).contains(e));
             let cmd = jstr(t, "cmd").and_then(Cmd::parse);
             let (Some(ieee), Some(ep), Some(cmd)) = (ieee, ep, cmd) else {
-                return err(r, 400, "Missing target device, endpoint or command (on, off, toggle)");
+                return err(r, 400, "Missing target device, endpoint or command (on, off, toggle, open, close, stop)");
             };
             Some((ieee, ep as u8, cmd))
         }
@@ -700,8 +732,37 @@ fn h_remote_action(r: &mut Req) -> R {
         Ok(()) => ok(r, 200),
         Err(devices::ActionErr::RemoteNotFound) => err(r, 404, "Device not found"),
         Err(devices::ActionErr::TargetNotFound) => err(r, 404, "Target device not found"),
-        Err(devices::ActionErr::NotSwitchable) => err(r, 400, "This endpoint cannot be switched on/off"),
+        Err(devices::ActionErr::NotSwitchable) => err(r, 400, "This endpoint cannot do that command"),
         Err(devices::ActionErr::Full) => err(r, 409, "Too many button actions (max 32), remove one first"),
+    }
+}
+
+/// Move a roller shutter / curtain: {ieee, ep, action: open|close|stop|position, position: 0–100 (% open)}.
+fn h_device_cover(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let ieee = jstr(&v, "ieee").and_then(eui64::parse);
+    let ep = v.get("ep").and_then(Value::as_u64).filter(|e| (1..=240).contains(e));
+    let pos = v.get("position").and_then(Value::as_u64).filter(|p| *p <= 100);
+    let cmd = match (jstr(&v, "action"), pos) {
+        (Some("open"), _) => Some(Cover::Open),
+        (Some("close"), _) => Some(Cover::Close),
+        (Some("stop"), _) => Some(Cover::Stop),
+        (Some("position"), Some(p)) => Some(Cover::Lift(100 - p as u8)),
+        _ => None,
+    };
+    let (Some(ieee), Some(ep), Some(cmd)) = (ieee, ep, cmd) else {
+        return err(r, 400, "Missing device, endpoint or action (open, close, stop, position 0–100)");
+    };
+    if !zigbee::running() {
+        return err(r, 503, "Zigbee is not ready");
+    }
+    match devices::cover(&ieee, ep as u8, cmd) {
+        Ok(()) => ok(r, 202),
+        Err(devices::CmdErr::NotFound) => err(r, 404, "Device not found"),
+        Err(devices::CmdErr::NotSupported) => err(r, 400, "This endpoint is not a roller shutter or curtain"),
+        Err(devices::CmdErr::Busy) | Err(devices::CmdErr::Full) => err(r, 503, "Zigbee is busy, try again in a few seconds"),
+        Err(devices::CmdErr::Failed) => err(r, 500, "Zigbee could not send the command"),
     }
 }
 
@@ -883,6 +944,7 @@ pub fn start() {
         (c"/api/devices/rejoin", POST, h_device_rejoin, false),
         (c"/api/devices/onoff", POST, h_device_onoff, false),
         (c"/api/remote/action", POST, h_remote_action, false),
+        (c"/api/devices/cover", POST, h_device_cover, false),
         (c"/api/zigbee/map", GET, h_map, false),
         (c"/api/zigbee/frames", GET, h_frames, false),
         (c"/api/zigbee/map/scan", POST, h_map_scan, false),

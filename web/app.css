@@ -546,6 +546,7 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 
 /* ---------- Sensor readings ---------- */
 .text-warning { color: var(--warning); font-weight: 500; }
+.text-destructive { color: var(--destructive); }
 .reading { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; line-height: 1.15; }
 .reading-main { font-size: 18px; font-weight: 600; color: var(--foreground); }
 .reading-sub { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted-foreground); }
@@ -570,6 +571,13 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 
 /* ---------- Switches, plugs ---------- */
 .item-icon.is-on { background: var(--primary-soft); color: var(--primary); }
+.item-icon.is-alarm { background: var(--destructive-soft); color: var(--destructive); }
+.cover-btns { display: flex; gap: 8px; flex-shrink: 0; }
+.cover-pos { gap: 16px; }
+.cover-pos .label { margin: 0; flex-shrink: 0; }
+.cover-pos input[type="range"] { flex: 1; min-width: 0; accent-color: var(--primary); height: 24px; }
+.cover-pos input[type="range"]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.cover-pos output { min-width: 4ch; text-align: right; font-weight: 600; }
 .dev-row { padding: 0; gap: 0; }
 .dev-row .dev-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 20px; min-height: 56px; align-self: stretch; }
 .dev-switches { display: flex; align-items: center; gap: 8px; padding: 6px 16px 6px 4px; flex-shrink: 0; }
@@ -601,6 +609,13 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
   .dev-row.multi .dev-switches { gap: 6px; }
 }
 @media (max-width: 559px) { .dev-open .reading + .badge.plain { display: none; } }
+/* Phones: the alarm state is enough, the signal shows in the dialog; shutter buttons go on their own line */
+@media (max-width: 559px) {
+  .list-btn .alarm-badge + .badge.plain { display: none; }
+  .cover-row { flex-wrap: wrap; }
+  .cover-row .dev-open { flex-basis: 100%; padding-right: 16px; }
+  .cover-row .dev-switches { flex-basis: 100%; padding: 0 16px 12px 64px; }
+}
 
 /* Radio channel card */
 .channel-body { padding: 16px 20px; border-bottom: 1px solid var(--border); }

@@ -8,7 +8,7 @@
 //!
 //! Actions ("when button 2 is pressed twice, toggle the living room plug") are stored in NVS, namespace "zbdev", key
 //! "rules" (version "rules_ver" = 1): array of 20-byte records: remote ieee[8], button u8, press u8, target ieee[8],
-//! target endpoint u8, command u8 (0 off, 1 on, 2 toggle). The C build does not know this key and leaves it alone.
+//! target endpoint u8, command u8 (0 off, 1 on, 2 toggle, 3 open, 4 close, 5 stop). The C build does not know this key and leaves it alone.
 
 /// What the user did on a button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,22 +47,23 @@ impl Press {
     }
 }
 
-/// Command an action sends to the target endpoint (same values as the ZCL On/Off commands).
+/// Command an action sends to the target endpoint: On/Off (same values as the ZCL commands) or window covering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Off = 0,
     On = 1,
     Toggle = 2,
+    /// Roller shutter / curtain: open, close, stop
+    Open = 3,
+    Close = 4,
+    Stop = 5,
 }
+
+const CMD_ALL: [Cmd; 6] = [Cmd::Off, Cmd::On, Cmd::Toggle, Cmd::Open, Cmd::Close, Cmd::Stop];
 
 impl Cmd {
     pub fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Off),
-            1 => Some(Self::On),
-            2 => Some(Self::Toggle),
-            _ => None,
-        }
+        CMD_ALL.get(v as usize).copied()
     }
 
     pub fn as_str(self) -> &'static str {
@@ -70,11 +71,19 @@ impl Cmd {
             Self::Off => "off",
             Self::On => "on",
             Self::Toggle => "toggle",
+            Self::Open => "open",
+            Self::Close => "close",
+            Self::Stop => "stop",
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        [Self::Off, Self::On, Self::Toggle].into_iter().find(|c| c.as_str() == s)
+        CMD_ALL.into_iter().find(|c| c.as_str() == s)
+    }
+
+    /// Needs a window covering endpoint (otherwise an On/Off one).
+    pub fn is_cover(self) -> bool {
+        matches!(self, Self::Open | Self::Close | Self::Stop)
     }
 }
 
@@ -227,6 +236,11 @@ mod tests {
             assert_eq!(Press::from_u8(p as u8), Some(p));
         }
         assert_eq!(Cmd::parse("toggle"), Some(Cmd::Toggle));
+        for c in CMD_ALL {
+            assert_eq!(Cmd::from_u8(c as u8), Some(c));
+            assert_eq!(Cmd::parse(c.as_str()), Some(c));
+        }
+        assert!(Cmd::Stop.is_cover() && !Cmd::On.is_cover());
         assert_eq!(Cmd::parse("blink"), None);
         assert_eq!(model_buttons("TS0043"), Some(3));
         assert_eq!(model_buttons("TS011F"), None);

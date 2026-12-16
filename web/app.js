@@ -45,6 +45,12 @@ const ICONS = {
   activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
   gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
   'circle-dot': '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/>',
+  'door-open': '<path d="M11 20H2"/><path d="M11 4.562v16.157a1 1 0 0 0 1.242.97L19 20V5.562a2 2 0 0 0-1.515-1.94l-4-1A2 2 0 0 0 11 4.561z"/><path d="M11 4H8a2 2 0 0 0-2 2v14"/><path d="M14 12h.01"/><path d="M22 20h-3"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  blinds: '<path d="M3 3h18"/><path d="M20 7H8"/><path d="M20 11H8"/><path d="M10 19h10"/><path d="M8 15h12"/><path d="M4 3v14"/><circle cx="4" cy="19" r="2"/>',
+  'chevron-up': '<path d="m18 15-6-6-6 6"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+  stop: '<rect width="12" height="12" x="6" y="6" rx="2"/>',
   pen: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
 };
 const ic = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -149,6 +155,8 @@ const devByShort = (sa) => (sa === 0 ? null : (S.devices || []).find((d) => d.sh
 const nodeName = (sa) => (sa === 0 ? 'Gateway' : devName(devByShort(sa)) || hex4(sa));
 function devIcon(d) {
   if (d.remote) return 'circle-dot';
+  if (d.alarm) return alarmInfo(d)[0];
+  if (d.cover) return 'blinds';
   if (onoffEps(d).length > 1) return 'power';
   if (d.type === 'router') return 'plug';
   if (isBattery(d)) return 'battery';
@@ -174,6 +182,8 @@ const onoffEps = (d) => (d.endpoints || []).filter((e) => e.in.includes(0x0006))
 const hasMeter = (d) => (d.endpoints || []).some((e) => e.in.includes(0x0b04) || e.in.includes(0x0702));
 function devKind(d) {
   if (d.remote) return d.remote.buttons ? t('{n}-button wireless switch', { n: d.remote.buttons }) : t('Wireless switch');
+  if (d.alarm) return t(alarmInfo(d)[1]);
+  if (d.cover) return t('Roller shutter or curtain');
   const n = onoffEps(d).length;
   if (!n) return '';
   if (hasMeter(d)) return t('Plug with power metering');
@@ -197,25 +207,88 @@ function powerReading(d) {
   if (d.power?.power == null) return '';
   return `<span class="reading" aria-label="${t('Power')}"><span class="reading-main num">${fmtW(d.power.power)}</span></span>`;
 }
+/* Alarm sensors (IAS zone): [icon, kind, state when triggered, state at rest] */
+const ALARM = {
+  contact: ['door-open', 'Door/window sensor', 'Open', 'Closed'],
+  water: ['droplet', 'Water leak sensor', 'Water detected', 'Dry'],
+  smoke: ['flame', 'Smoke sensor', 'Smoke detected', 'No smoke'],
+  motion: ['activity', 'Motion sensor', 'Motion', 'No motion'],
+  gas: ['flame', 'Gas sensor', 'Gas detected', 'No gas'],
+  co: ['flame', 'CO sensor', 'CO detected', 'No CO'],
+  vibration: ['activity', 'Vibration sensor', 'Vibration', 'Still'],
+  other: ['shield', 'Alarm sensor', 'Alarm', 'Normal'],
+};
+const alarmInfo = (d) => ALARM[d.alarm?.kind] || ALARM.other;
+const hazardOn = (d) => !!(d.alarm?.hazard && d.alarm.active);
+const alarmText = (d) => (d.alarm.known ? t(alarmInfo(d)[d.alarm.active ? 2 : 3]) : t('State unknown'));
+function alarmBadge(d) {
+  const a = d.alarm;
+  if (!a) return '';
+  const cls = !a.known ? '' : a.active ? (a.hazard ? 'badge-error' : 'badge-primary') : 'badge-success';
+  return `<span class="badge alarm-badge ${cls}">${alarmText(d)}</span>`;
+}
+function alarmWhen(d) {
+  const a = d.alarm;
+  return a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : lastSeen(d);
+}
+// A sensor changed state (WebSocket): update right away and tell the user
+function onZoneEvent(ev) {
+  const d = (S.devices || []).find((x) => x.ieee === ev.ieee);
+  if (!d?.alarm) return;
+  const was = d.alarm.active;
+  Object.assign(d.alarm, { known: true, active: ev.alarm, tamper: ev.tamper, battery_low: ev.battery_low });
+  if (was !== ev.alarm) {
+    d.alarm.changed_s = 0;
+    toast(`${devName(d)}: ${alarmText(d)}`, hazardOn(d) ? 'err' : 'ok');
+  }
+  redrawRemote();
+}
+/* Roller shutters, curtains (window covering): position is % open */
+function coverText(d) {
+  const p = d.cover.open_pct;
+  if (p == null) return t('Position unknown');
+  return p >= 100 ? t('Open') : p <= 0 ? t('Closed') : t('Open {n}%', { n: p });
+}
+function coverBtns(d, size = 'btn-sm') {
+  const busy = S.pending.has(`${d.ieee}/cover`);
+  const b = (act, icon, label) => `<button type="button" class="btn btn-outline btn-icon ${size}" data-action="cover" data-act="${act}"
+    data-ieee="${esc(d.ieee)}" data-ep="${d.cover.ep}" aria-label="${t(label)} – ${esc(devName(d))}"${busy ? ' disabled' : ''}>${ic(icon)}</button>`;
+  return b('open', 'chevron-up', 'Open') + b('stop', 'stop', 'Stop') + b('close', 'chevron-down', 'Close');
+}
+async function coverCmd(ieee, ep, action, position) {
+  const key = `${ieee}/cover`;
+  if (S.pending.has(key)) return;
+  S.pending.set(key, {});
+  redrawRemote();
+  try {
+    await api('POST', '/api/devices/cover', { ieee, ep, action, ...(position != null ? { position } : {}) });
+  } catch (e) {
+    toast(t('Could not send the command: {err}', { err: e.message }), 'err');
+  }
+  S.pending.delete(key);
+  redrawRemote();
+}
+
 /* Wireless buttons (remotes): presses and the actions assigned to them */
 const PRESS_DONE = { single: 'pressed once', double: 'pressed twice', hold: 'held', on: 'pressed On', off: 'pressed Off', toggle: 'pressed Toggle' };
 const PRESS_ROW = { single: 'Press once', double: 'Press twice', hold: 'Hold', on: 'On press', off: 'Off press', toggle: 'Toggle press' };
-const CMD_TEXT = { toggle: 'Toggle {name}', on: 'Turn on {name}', off: 'Turn off {name}' };
+const CMD_TEXT = { toggle: 'Toggle {name}', on: 'Turn on {name}', off: 'Turn off {name}', open: 'Open {name}', close: 'Close {name}', stop: 'Stop {name}' };
 const pressText = (l) => t('Button {n} {what}', { n: l.button, what: t(PRESS_DONE[l.press] || l.press) });
 function lastPress(d) {
   const l = d.remote?.last;
   return l ? `${pressText(l)}, ${timeAgo(l.ago_s)}` : t('no press since the gateway restarted');
 }
-// Endpoints a button can switch: every on/off endpoint of every other device
+// What a button can drive: every on/off endpoint and every roller shutter of the other devices
 function actionTargets(self) {
-  return (S.devices || []).filter((x) => x.ieee !== self.ieee).flatMap((x) => onoffEps(x).map((e) => ({
-    d: x, e, label: onoffEps(x).length > 1 ? `${devName(x)} · ${epLabel(x, e)}` : devName(x),
-  }))).sort((a, b) => a.label.localeCompare(b.label, LOCALE()));
+  return (S.devices || []).filter((x) => x.ieee !== self.ieee).flatMap((x) => [
+    ...onoffEps(x).map((e) => ({ d: x, ep: e.ep, cmds: ['toggle', 'on', 'off'], label: onoffEps(x).length > 1 ? `${devName(x)} · ${epLabel(x, e)}` : devName(x) })),
+    ...(x.cover ? [{ d: x, ep: x.cover.ep, cmds: ['open', 'close', 'stop'], label: devName(x) }] : []),
+  ]).sort((a, b) => a.label.localeCompare(b.label, LOCALE()));
 }
 function actionSelect(d, button, press, targets) {
   const cur = (d.remote.actions || []).find((a) => a.button === button && a.press === press);
   const val = cur ? `${cur.target}|${cur.ep}|${cur.cmd}` : '';
-  const opts = targets.flatMap((x) => ['toggle', 'on', 'off'].map((c) => [`${x.d.ieee}|${x.e.ep}|${c}`, t(CMD_TEXT[c], { name: x.label })]));
+  const opts = targets.flatMap((x) => x.cmds.map((c) => [`${x.d.ieee}|${x.ep}|${c}`, t(CMD_TEXT[c], { name: x.label })]));
   if (val && !opts.some(([v]) => v === val)) opts.unshift([val, t('Device no longer available')]);
   const label = `${t('Button {n}', { n: button })}, ${t(PRESS_ROW[press] || press).toLowerCase()}`;
   return `<select class="input select" data-remote-action data-button="${button}" data-press="${press}" aria-label="${esc(label)}">
@@ -231,7 +304,7 @@ function remoteActionsHtml(d) {
   if (!r.presses.length || !r.buttons) {
     return html + alertBox('info', t('Press each button once so the gateway learns what this switch sends, then choose what each press does here.'));
   }
-  if (!targets.length) html += alertBox('info', t('Pair a plug or switch first; the buttons can then turn it on or off.'));
+  if (!targets.length) html += alertBox('info', t('Pair a plug, switch or roller shutter first; the buttons can then control it.'));
   for (let b = 1; b <= r.buttons; b++) {
     const flash = S.flash?.ieee === d.ieee && S.flash.button === b;
     html += `<div class="card list remote-btn${flash ? ' flash' : ''}" data-remote-button="${b}">
@@ -617,14 +690,20 @@ function deviceRow(d) {
     : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
   const flash = S.flash?.ieee === d.ieee;
   const nAct = d.remote?.actions?.length || 0;
-  const main = `<span class="item-icon${eps.some((e) => e.on) || flash ? ' is-on' : ''}">${ic(devIcon(d))}</span>
+  const main = `<span class="item-icon${hazardOn(d) ? ' is-alarm' : eps.some((e) => e.on) || flash || d.alarm?.active ? ' is-on' : ''}">${ic(devIcon(d))}</span>
     <span class="grow">
       <span class="title">${esc(devName(d))}${status}</span>
-      <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : deviceSub(d)}</span>
-      <span class="sub">${d.remote ? `<span class="${flash ? 'text-primary' : ''}">${lastPress(d)}</span>` : lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : ''}</span>
+      <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.alarm ? esc(devKind(d)) : d.cover ? `${esc(devKind(d))} · ${coverText(d)}` : deviceSub(d)}</span>
+      <span class="sub">${d.remote ? `<span class="${flash ? 'text-primary' : ''}">${lastPress(d)}</span>` : d.alarm ? alarmWhen(d) : lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : ''}</span>
     </span>
-    ${readingRow(d)}${powerReading(d)}
+    ${readingRow(d)}${powerReading(d)}${alarmBadge(d)}
     ${signalBadge(d.lqi)}`;
+  if (d.cover && !eps.length) {
+    return `<div class="list-item dev-row cover-row">
+    <button class="list-btn dev-open" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}</button>
+    <div class="dev-switches" role="group" aria-label="${t('Control {name}', { name: esc(devName(d)) })}">${coverBtns(d)}</div>
+  </div>`;
+  }
   if (!eps.length) {
     return `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}${ic('chevron-right', 'muted chev')}</button>`;
   }
@@ -654,7 +733,8 @@ function pageDevices() {
   }
   const weak = devs.filter((d) => d.lqi != null && d.lqi < 60).length;
   const sorted = [...devs].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
-  return head + `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
+  const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: alarmText(d) }))).join('');
+  return head + alarms + `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
     <section class="card" aria-labelledby="dev-title">
       <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title">${tn(devs.length, '{n} device', '{n} devices')}</h2>
       <p class="group-desc">${t('Click a device to name it and see technical details')}</p></div></div>
@@ -1403,7 +1483,31 @@ function deviceLiveHtml(d) {
     html += `<div class="card list"><div class="list-item"><span class="item-icon${flash ? ' is-on' : ''}">${ic('circle-dot')}</span>
       <span class="grow"><span class="title">${l ? esc(pressText(l)) : t('No press yet')}</span>
       <span class="sub">${l ? timeAgo(l.ago_s) : t('Press a button on the switch to see it here')}</span></span></div></div>`;
-  } else if (d.endpoints == null && d.type === 'router') {
+  }
+  if (d.cover) {
+    const c = d.cover;
+    html += `<div class="field"><span class="section-label">${t('Roller shutter')}</span>
+      <div class="card list"><div class="list-item wrap"><span class="grow"><span class="title">${coverText(d)}</span>
+        <span class="sub">${c.updated_s >= 0 ? t('reported {ago}', { ago: timeAgo(c.updated_s) }) : t('The motor reports its position after it moves')}</span></span>
+        <div class="cover-btns" role="group" aria-label="${t('Control {name}', { name: esc(devName(d)) })}">${coverBtns(d, '')}</div></div>
+      <div class="list-item cover-pos"><label class="label" for="cover-pos">${t('Move to')}</label>
+        <input type="range" id="cover-pos" min="0" max="100" step="5" value="${c.open_pct ?? 0}" data-ieee="${esc(d.ieee)}" data-ep="${c.ep}"
+          aria-describedby="cover-pos-hint" ${S.pending.has(`${d.ieee}/cover`) ? 'disabled' : ''}>
+        <output class="num" for="cover-pos">${nf0.format(c.open_pct ?? 0)}%</output></div></div>
+      <p class="hint" id="cover-pos-hint">${t('0% is fully closed, 100% fully open. Release the slider to move.')}</p></div>`;
+  }
+  if (d.alarm) {
+    const a = d.alarm;
+    if (hazardOn(d)) html += alertBox('error', t('<strong>{state}.</strong> Check the place where the sensor is right away.', { state: alarmText(d) }));
+    html += `<div class="field"><span class="section-label">${t(alarmInfo(d)[1])}</span>
+      <div class="card list"><div class="list-item"><span class="item-icon${hazardOn(d) ? ' is-alarm' : a.active ? ' is-on' : ''}">${ic(alarmInfo(d)[0])}</span>
+      <span class="grow"><span class="title${hazardOn(d) ? ' text-destructive' : ''}">${alarmText(d)}</span><span class="sub">${a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : t('no change since the gateway restarted')}</span></span></div></div></div>`;
+    if (!a.known) html += `<p class="hint">${t('The sensor reports when its state changes. Trigger it once to see it here: open the door, touch the probes with a wet finger, or press its test button.')}</p>`;
+    if (a.tamper) html += alertBox('warning', t('The sensor cover is open or it was taken off its mount.'));
+    if (a.battery_low && !lowBattery(d)) html += alertBox('warning', t('The sensor battery is low, replace it soon.'));
+    if (a.trouble) html += alertBox('warning', t('The sensor reports a fault. Try replacing the battery.'));
+  }
+  if (!eps.length && !d.remote && !d.cover && !d.alarm && d.endpoints == null && d.type === 'router') {
     html += `<p class="muted">${t('Asking the device which buttons it has…')}</p>`;
   }
   if (p) {
@@ -1421,7 +1525,8 @@ function deviceLiveHtml(d) {
 function refreshDeviceLive() {
   const box = $('#dev-live');
   const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
-  if (box && d) box.innerHTML = deviceLiveHtml(d);
+  // Not while the user drags the position slider
+  if (box && d && document.activeElement?.id !== 'cover-pos') box.innerHTML = deviceLiveHtml(d);
 }
 function endpointRows(d) {
   if (!d.endpoints?.length) return '';
@@ -1821,6 +1926,7 @@ const actions = {
   'open-pair'() { openDialog('pair'); },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
   'map-mode'(btn) { S.mapAll = btn.dataset.all === '1'; renderApp(); },
+  cover(btn) { coverCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.act); },
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },
   async 'scan-map'(btn) {
@@ -2005,8 +2111,10 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.id === 'ota-file') onOtaFile(e.target);
   else if (e.target.matches('[data-remote-action]')) onRemoteActionChange(e.target);
+  else if (e.target.id === 'cover-pos') coverCmd(e.target.dataset.ieee, Number(e.target.dataset.ep), 'position', Number(e.target.value));
 });
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'cover-pos') e.target.nextElementSibling.textContent = `${nf0.format(e.target.value)}%`;
   // Field showing an error: clear it as soon as the user types
   if (e.target.getAttribute('aria-invalid') === 'true') setFieldError(e.target.id, '');
 });
@@ -2049,6 +2157,8 @@ function connectWs() {
       loadDevices();
     } else if (ev.type === 'channel_move') {
       poll();
+    } else if (ev.type === 'zone') {
+      onZoneEvent(ev);
     } else if (ev.type === 'button') {
       onButtonEvent(ev);
     } else if (ev.type === 'onoff_result') {

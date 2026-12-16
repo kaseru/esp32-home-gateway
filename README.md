@@ -89,6 +89,19 @@ remotes that send On / Off / Toggle work too; their press kinds appear after the
 WebSocket as `{"type": "button", ieee, button, press}`. In the mock server, `GET /api/mock/press?ieee=…&button=2`
 simulates a press.
 
+**Roller shutters and curtains** (ZCL Window Covering 0x0102, e.g. Tuya TS130F): the list shows the position with
+Up / Stop / Down buttons; the dialog adds a slider to move to a position, shown as % open (ZCL reports % closed).
+Wireless buttons can open, close or stop a shutter too. API:
+`POST /api/devices/cover {ieee, ep, action: open|close|stop|position, position: 0–100 % open}`.
+Shutters that only speak the Tuya cluster (TS0601) are not supported yet.
+
+**Alarm sensors** (ZCL IAS Zone 0x0500): door/window contact, water leak, smoke, motion, gas, vibration. At pairing the
+gateway writes its address to the sensor and answers its enroll request, then shows the state (Open / Closed, Water
+detected / Dry, Smoke detected / No smoke…) plus tamper and low-battery flags. Water, smoke, gas and CO alarms raise a
+red alert at the top of the Devices page. Each change is pushed on the WebSocket as
+`{"type": "zone", ieee, kind, alarm, tamper, battery_low}`; the zone type is saved in flash under `zbdev/ias`. In the
+mock server, `GET /api/mock/zone?ieee=…&alarm=1` flips a sensor.
+
 ## Working on the web UI without the board
 
 The web pages live in `web/` (plain HTML/CSS/JS). At build time, `tools/pack_web.py` compresses them and embeds them in

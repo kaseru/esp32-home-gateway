@@ -13,13 +13,14 @@ use std::sync::Mutex;
 
 use log::{info, warn};
 use zgw_core::device::*;
+use zgw_core::ias::{self, CL_IAS_ZONE};
 use zgw_core::remote::{self, Cmd, Press, Rule};
 use zgw_core::{eui64, gw_lqi, store, zcl};
 
 use crate::nvs::Nvs;
 use crate::sched;
 use crate::util::now_us;
-use crate::zigbee::{self, Frame, LqiRsp, OnOff};
+use crate::zigbee::{self, Cover, Frame, LqiRsp, OnOff};
 
 const TAG: &str = "ZB_DEV";
 const NS: &str = "zbdev";
@@ -50,6 +51,7 @@ const READ_ELEC_DIV: &[u16] = &[0x0604, 0x0605, 0x0600, 0x0601, 0x0602, 0x0603];
 const READ_METER: &[u16] = &[0x0000];
 const READ_METER_DIV: &[u16] = &[0x0301, 0x0302];
 const T_BOOL: u8 = 0x10;
+const T_UINT8: u8 = 0x20;
 const T_UINT16: u8 = 0x21;
 const T_UINT48: u8 = 0x25;
 const T_INT16: u8 = 0x29;
@@ -171,9 +173,9 @@ fn schedule_save() {
 }
 
 fn save() {
-    let (devs, eps, rules) = {
+    let (devs, eps, rules, zones) = {
         let s = st();
-        (store::encode_devs(&s.devs), store::encode_eps(&s.devs), remote::encode_rules(&s.rules))
+        (store::encode_devs(&s.devs), store::encode_eps(&s.devs), remote::encode_rules(&s.rules), ias::encode_types(&s.devs))
     };
     let Ok(h) = Nvs::open(NS, true) else { return };
     let _ = h.set_u8("ver", store::DEVS_VERSION);
@@ -181,6 +183,10 @@ fn save() {
     let _ = h.set_u8("eps_ver", store::EPS_VERSION);
     if let Err(e) = if eps.is_empty() { h.erase_key("eps") } else { h.set_blob("eps", &eps) } {
         warn!(target: TAG, "Failed to save endpoints: {e}");
+    }
+    let _ = h.set_u8("ias_ver", ias::IAS_VERSION);
+    if let Err(e) = if zones.is_empty() { h.erase_key("ias") } else { h.set_blob("ias", &zones) } {
+        warn!(target: TAG, "Failed to save alarm sensor types: {e}");
     }
     let _ = h.set_u8("rules_ver", remote::RULES_VERSION);
     if let Err(e) = if rules.is_empty() { h.erase_key("rules") } else { h.set_blob("rules", &rules) } {
@@ -215,6 +221,13 @@ pub fn init() {
                 if let Some(d) = s.devs.iter_mut().find(|d| d.ieee == ieee) {
                     d.eps_done = true;
                     d.eps = eps;
+                }
+            }
+        }
+        if h.get_u8("ias_ver") == Some(ias::IAS_VERSION) {
+            for (ieee, t) in h.get_blob("ias").and_then(|b| ias::decode_types(&b)).unwrap_or_default() {
+                if let Some(d) = s.devs.iter_mut().find(|d| d.ieee == ieee) {
+                    d.zone_type = Some(t);
                 }
             }
         }
@@ -296,24 +309,42 @@ fn interview_due(d: &Device) -> bool {
 }
 
 // ---------- Battery sensors: bind and read initial values ----------
-/// One step each time the sensor wakes up (sleepy devices cannot take many queued commands): bind the cluster to the
-/// gateway so it sends reports here, then read the initial value. (bind?, cluster, attributes to read)
-const SETUP_STEPS: &[(bool, u16, &[u16])] = &[
-    (true, CL_TEMP, &[]),
-    (true, CL_HUMIDITY, &[]),
-    (true, CL_POWER, &[]),
-    (false, CL_TEMP, &[0x0000]),
-    (false, CL_HUMIDITY, &[0x0000]),
-    (false, CL_POWER, &[0x0021, 0x0020]),
+/// One step each time the sensor wakes up (sleepy devices cannot take many queued commands).
+#[derive(Clone, Copy)]
+enum Step {
+    /// Bind the cluster to the gateway so the sensor sends its reports here (waits for the answer)
+    Bind(u16),
+    /// Read attributes; values are handled whenever they arrive, and the device also reports periodically
+    Read(u16, &'static [u16]),
+    /// IAS Zone: write the gateway's address so the sensor enrolls with it
+    WriteCie,
+}
+
+const CLIMATE_STEPS: &[Step] = &[
+    Step::Bind(CL_TEMP),
+    Step::Bind(CL_HUMIDITY),
+    Step::Bind(CL_POWER),
+    Step::Read(CL_TEMP, &[0x0000]),
+    Step::Read(CL_HUMIDITY, &[0x0000]),
+    Step::Read(CL_POWER, &[0x0021, 0x0020]),
 ];
 /// Remotes: only the battery level (presses reach the gateway without a bind)
-const REMOTE_STEPS: &[(bool, u16, &[u16])] = &[(true, CL_POWER, &[]), (false, CL_POWER, &[0x0021, 0x0020])];
+const REMOTE_STEPS: &[Step] = &[Step::Bind(CL_POWER), Step::Read(CL_POWER, &[0x0021, 0x0020])];
+/// Alarm sensors: enroll, read what the sensor is and its current state, then the battery
+const IAS_STEPS: &[Step] = &[
+    Step::WriteCie,
+    Step::Read(CL_IAS_ZONE, &[ias::ATTR_ZONE_TYPE, ias::ATTR_ZONE_STATUS]),
+    Step::Bind(CL_POWER),
+    Step::Read(CL_POWER, &[0x0021, 0x0020]),
+];
 
-fn setup_steps(d: &Device) -> &'static [(bool, u16, &'static [u16])] {
+fn setup_steps(d: &Device) -> &'static [Step] {
     if d.is_climate() {
-        SETUP_STEPS
+        CLIMATE_STEPS
     } else if d.is_remote() {
         REMOTE_STEPS
+    } else if d.ias_kind().is_some() {
+        IAS_STEPS
     } else {
         &[]
     }
@@ -328,7 +359,7 @@ fn bind_rsp_cb(res: Option<u8>, ctx: u32) {
     if d.setup_step != step {
         return;
     }
-    let Some(&(_, cluster, _)) = setup_steps(d).get(step as usize) else { return };
+    let Some(&Step::Bind(cluster)) = setup_steps(d).get(step as usize) else { return };
     match res {
         Some(status) => {
             info!(target: TAG, "Bind cluster 0x{cluster:04x} of 0x{addr:04x}: status 0x{status:02x}");
@@ -342,27 +373,28 @@ fn bind_rsp_cb(res: Option<u8>, ctx: u32) {
 
 /// Call while holding the Zigbee lock and ST, right after hearing from the device (it is awake).
 fn setup_next_zb(d: &mut Device) {
-    if !d.interviewed
-        || d.dev_type != DevType::EndDevice
-        || now_us() - d.setup_sent_us < SETUP_GAP_US
-    {
+    if !d.interviewed || d.dev_type != DevType::EndDevice || now_us() - d.setup_sent_us < SETUP_GAP_US {
         return;
     }
-    let Some(&(bind, cluster, attrs)) = setup_steps(d).get(d.setup_step as usize) else { return };
+    let Some(&step) = setup_steps(d).get(d.setup_step as usize) else { return };
     d.setup_sent_us = now_us();
-    if bind {
-        let ctx = d.short_addr as u32 | (d.setup_step as u32) << 16;
-        let ok = zigbee::bind_req(d.short_addr, d.ieee, 1, cluster, bind_rsp_cb, ctx);
-        info!(
-            target: TAG,
-            "Bind cluster 0x{cluster:04x} of 0x{:04x} to gateway{}",
-            d.short_addr,
-            if ok { "" } else { ": send failed" }
-        );
-    } else {
-        zigbee::read_attrs(d.short_addr, 1, cluster, attrs);
-        info!(target: TAG, "Reading measurements of cluster 0x{cluster:04x} of 0x{:04x}", d.short_addr);
-        d.setup_step += 1; // no need to wait for reads: values are handled whenever they arrive, and the device also reports periodically
+    let a = d.short_addr;
+    match step {
+        Step::Bind(cluster) => {
+            let ctx = a as u32 | (d.setup_step as u32) << 16;
+            let ok = zigbee::bind_req(a, d.ieee, 1, cluster, bind_rsp_cb, ctx);
+            info!(target: TAG, "Bind cluster 0x{cluster:04x} of 0x{a:04x} to gateway{}", if ok { "" } else { ": send failed" });
+        }
+        Step::Read(cluster, attrs) => {
+            zigbee::read_attrs(a, 1, cluster, attrs);
+            info!(target: TAG, "Reading cluster 0x{cluster:04x} of 0x{a:04x}");
+            d.setup_step += 1;
+        }
+        Step::WriteCie => {
+            let ok = zigbee::write_cie_addr(a, 1);
+            info!(target: TAG, "Enrolling alarm sensor 0x{a:04x}{}", if ok { "" } else { ": send failed" });
+            d.setup_step += 1; // the sensor answers with an Enroll Request, handled in on_frame
+        }
     }
 }
 
@@ -401,6 +433,10 @@ fn configure_cluster_zb(addr: u16, ep: u8, cluster: u16) {
             );
             send_read_zb(addr, ep, cluster, READ_ELEC_DIV);
             send_read_zb(addr, ep, cluster, READ_ELEC);
+        }
+        CL_COVER => {
+            send_report_cfg_zb(addr, ep, cluster, &[(ATTR_COVER_LIFT, T_UINT8, 1, 600, 1)]);
+            send_read_zb(addr, ep, cluster, &[ATTR_COVER_LIFT]);
         }
         CL_METER => {
             send_report_cfg_zb(addr, ep, cluster, &[(0x0000, T_UINT48, 10, 600, 1)]);
@@ -631,6 +667,10 @@ fn poll_mains_zb(s: &mut St) -> bool {
                 send_read_zb(d.short_addr, e.ep, CL_ONOFF, READ_ONOFF);
                 sent = true;
             }
+            for e in d.eps.iter().filter(|e| e.has_in(CL_COVER)) {
+                send_read_zb(d.short_addr, e.ep, CL_COVER, &[ATTR_COVER_LIFT]);
+                sent = true;
+            }
         }
         // Metering plug: re-read when on (or power not yet 0) and no new measurement for a long time
         if d.has_load() && !d.offline && (d.meas_us == 0 || now - d.meas_us >= POLL_STALE_US) {
@@ -755,6 +795,8 @@ pub fn on_frame(f: &Frame) {
     let mut values = false;
     let ep = f.src_ep;
     let mut press: Option<([u8; 8], Press)> = None;
+    let mut zone: Option<([u8; 8], Option<ias::Kind>, u16)> = None; // alarm sensor state that just changed
+    let (zone_before, type_before); // alarm sensor state before this frame
     let mut action: Option<Rule> = None;
 
     let mut s = st();
@@ -772,6 +814,8 @@ pub fn on_frame(f: &Frame) {
         let general = zcl::is_general(f.fc);
         {
             let d = &mut s.devs[i];
+            zone_before = d.zone_status;
+            type_before = d.zone_type;
             values = d.apply_frame(f.fc, f.cmd, ep, f.cluster, f.payload, now);
             d.last_seen_us = now;
             d.miss = 0;
@@ -793,6 +837,26 @@ pub fn on_frame(f: &Frame) {
                     f.cluster,
                     f.payload[0]
                 );
+            }
+        }
+        if f.cluster == CL_IAS_ZONE {
+            let d = &mut s.devs[i];
+            if let Some(t) = ias::decode_enroll_request(f.fc, f.cmd, f.payload) {
+                let ok = zigbee::enroll_response(src, ep);
+                info!(target: TAG, "0x{src:04x} asked to enroll (zone type 0x{t:04x}){}", if ok { "" } else { ": answer failed" });
+                d.zone_type = Some(t);
+            }
+            if let Some(b) = ias::decode_notification(f.fc, f.cmd, f.payload) {
+                d.set_zone_status(b, now);
+            }
+            if let Some(b) = d.zone_status.filter(|&b| zone_before != Some(b)) {
+                info!(target: TAG, "0x{src:04x} alarm sensor status 0x{b:04x}");
+                zone = Some((d.ieee, d.ias_kind(), b));
+                values = true;
+            }
+            if d.zone_type != type_before {
+                changed = true; // learned what the sensor is: save it
+                values = true;
             }
         }
         if f.cluster == CL_ONOFF {
@@ -853,6 +917,20 @@ pub fn on_frame(f: &Frame) {
     }
     if let Some((c, ok, err)) = result {
         emit_onoff_result(&c.ieee, ep, ok, &err);
+    }
+    if let Some((ieee, kind, bits)) = zone {
+        let st = ias::decode_status(bits);
+        zigbee::emit(
+            &serde_json::json!({
+                "type": "zone",
+                "ieee": eui64::format(&ieee),
+                "kind": kind.map(ias::Kind::as_str),
+                "alarm": st.alarm,
+                "tamper": st.tamper,
+                "battery_low": st.battery_low,
+            })
+            .to_string(),
+        );
     }
     if let Some((ieee, p)) = press {
         zigbee::emit(
@@ -1205,14 +1283,37 @@ pub fn on_announce(short_addr: u16, ieee: [u8; 8]) {
 
 // ---------- Remote buttons ----------
 fn run_action(r: Rule) {
-    let cmd = match r.cmd {
-        Cmd::Off => OnOff::Off,
-        Cmd::On => OnOff::On,
-        Cmd::Toggle => OnOff::Toggle,
+    let res = match r.cmd {
+        Cmd::Off => onoff(&r.target, r.target_ep, OnOff::Off),
+        Cmd::On => onoff(&r.target, r.target_ep, OnOff::On),
+        Cmd::Toggle => onoff(&r.target, r.target_ep, OnOff::Toggle),
+        Cmd::Open => cover(&r.target, r.target_ep, Cover::Open),
+        Cmd::Close => cover(&r.target, r.target_ep, Cover::Close),
+        Cmd::Stop => cover(&r.target, r.target_ep, Cover::Stop),
     };
-    if onoff(&r.target, r.target_ep, cmd).is_err() {
-        warn!(target: TAG, "Button action: could not send {} to {} endpoint {}", cmd.name(), eui64::format(&r.target), r.target_ep);
+    if res.is_err() {
+        warn!(target: TAG, "Button action: could not send {} to {} endpoint {}", r.cmd.as_str(), eui64::format(&r.target), r.target_ep);
     }
+}
+
+/// Move a roller shutter / curtain. Fire and forget: the new position arrives in the device's reports.
+pub fn cover(ieee: &[u8; 8], ep: u8, c: Cover) -> Result<(), CmdErr> {
+    let Some(_zb) = zigbee::lock(Some(2000)) else { return Err(CmdErr::Busy) };
+    let addr = {
+        let s = st();
+        let i = s.find_ieee(ieee).filter(|&i| s.devs[i].short_addr != NO_ADDR).ok_or(CmdErr::NotFound)?;
+        let d = &s.devs[i];
+        if !d.ep_index(ep).is_some_and(|k| d.eps[k].has_in(CL_COVER)) {
+            return Err(CmdErr::NotSupported);
+        }
+        d.short_addr
+    };
+    if !zigbee::cover(addr, ep, c) {
+        warn!(target: TAG, "Could not send cover command {c:?} to 0x{addr:04x} endpoint {ep}");
+        return Err(CmdErr::Failed);
+    }
+    info!(target: TAG, "Sent cover command {c:?} to 0x{addr:04x} endpoint {ep}");
+    Ok(())
 }
 
 pub enum ActionErr {
@@ -1229,9 +1330,10 @@ pub fn set_action(remote: &[u8; 8], button: u8, press: Press, action: Option<([u
         if s.find_ieee(remote).is_none() {
             return Err(ActionErr::RemoteNotFound);
         }
-        if let Some((target, ep, _)) = action {
+        if let Some((target, ep, cmd)) = action {
             let d = s.find_ieee(&target).map(|i| &s.devs[i]).ok_or(ActionErr::TargetNotFound)?;
-            if !d.ep_index(ep).is_some_and(|k| d.eps[k].has_in(CL_ONOFF)) {
+            let need = if cmd.is_cover() { CL_COVER } else { CL_ONOFF };
+            if !d.ep_index(ep).is_some_and(|k| d.eps[k].has_in(need)) {
                 return Err(ActionErr::NotSwitchable);
             }
         }

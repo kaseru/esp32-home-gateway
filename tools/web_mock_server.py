@@ -75,11 +75,20 @@ def set_scenario(name):
 
 
 def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None,
-         endpoints=None, offline=False, meter=None, remote=None):
+         endpoints=None, offline=False, meter=None, remote=None, alarm=None, cover=None):
     return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
             "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
-            "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote}
+            "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote, "alarm": alarm, "cover": cover}
+
+
+# Alarm sensor (IAS zone): kind, state; active None = no report yet
+HAZARDS = ("water", "smoke", "gas", "co")
+
+
+def _alarm(kind, active=None, changed=-1, tamper=False, battery_low=False):
+    return {"kind": kind, "hazard": kind in HAZARDS, "known": active is not None, "active": active, "tamper": tamper,
+            "battery_low": battery_low, "trouble": False, "changed_s": changed}
 
 
 # Wireless buttons (TS004x scene switches): buttons, press kinds offered, last press, actions assigned to them
@@ -117,8 +126,17 @@ def mesh_devices(name):
              endpoints=_plug_eps(False), offline=True, meter={"power": 0, "voltage": 226.1, "current": 0, "energy": 3.08, "updated_s": 240}),
         _dev(0x220C, "a4:c1:38:11:22:33:44:0f", "Stairs switch", "_TZ3000_ji4araar", "TS0001", "router", 1, 126, R2, None, 30,
              endpoints=_gang_eps([False])),
-        _dev(0x2201, "a4:c1:38:11:22:33:44:04", "Front door sensor", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 160, 0, -60, 300),
-        _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Hallway motion", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95),
+        _dev(0x2201, "a4:c1:38:11:22:33:44:04", "Front door sensor", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 160, 0, -60, 300,
+             sensor={"battery": 64, "voltage": 2.8, "updated_s": 300}, alarm=_alarm("contact", True, 300)),
+        _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Hallway motion", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95,
+             alarm=_alarm("motion", False, 95, battery_low=True)),
+        _dev(0x2211, "a4:c1:38:11:22:33:44:13", "Kitchen sink leak sensor", "_TZ3000_k4ej3ww2", "TS0207", "end_device", 3, 150, R2, None, 25,
+             alarm=_alarm("water", True, 25)),
+        _dev(0x2212, "a4:c1:38:11:22:33:44:14", "Bathroom leak sensor", "_TZ3000_upgcbody", "TS0207", "end_device", 3, 140, R1, None, 600,
+             alarm=_alarm("water", False, 86000, tamper=True)),
+        _dev(0x2213, "a4:c1:38:11:22:33:44:15", "Garage roller door", "_TZ3000_vd43bbfq", "TS130F", "router", 1, 170, 0, -55, 10,
+             endpoints=[{"ep": 1, "in": [0x0000, 0x0003, 0x0004, 0x0005, 0x0102], "out": [0x0019], "on": None}],
+             cover={"ep": 1, "open_pct": 40, "updated_s": 10}),
         _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Bedroom temp/humidity", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 41, R3, None, 1260,
              sensor={"temperature": 27.84, "humidity": 71.3, "battery": 12, "voltage": 2.4, "updated_s": 1260}),
         _dev(0x220A, "a4:c1:38:11:22:33:44:0d", "Living room temp/humidity", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 132, R1, None, 95,
@@ -141,7 +159,8 @@ def mesh_devices(name):
         dict(_dev(0x5E10, "a4:c1:38:11:22:33:44:10", "Garage plug", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 97, None, None, 20,
                   endpoints=_plug_eps(True)), _hear=[(R2, 97), (0x2206, 72)]),
         # Device with an unknown route (its parent is a router that did not answer the last scan)
-        _dev(0x220D, "a4:c1:38:11:22:33:44:11", "Storage room smoke sensor", "_TZ3000_ntcy3xu1", "TS0205", "end_device", 3, None, None, None, 900),
+        _dev(0x220D, "a4:c1:38:11:22:33:44:11", "Storage room smoke sensor", "_TZ3000_ntcy3xu1", "TS0205", "end_device", 3, None, None, None, 900,
+             alarm=_alarm("smoke")),
     ]
 
 
@@ -305,6 +324,18 @@ class Handler(SimpleHTTPRequestHandler):
             b, p = int(q.get("button", ["1"])[0]), q.get("press", ["single"])[0]
             dev["remote"]["last"] = {"button": b, "press": p, "ago_s": 0}
             push_event({"type": "button", "ieee": dev["ieee"], "button": b, "press": p})
+            push_event({"type": "devices"})
+            return self._json(200)
+        if url.path == "/api/mock/zone":
+            # Mock only: flip an alarm sensor, e.g. /api/mock/zone?ieee=...&alarm=1
+            q = parse_qs(url.query)
+            dev = next((d for d in STATE["devices"] if d["ieee"] == q.get("ieee", [""])[0] and d.get("alarm")), None)
+            if not dev:
+                return self._json(404, {"error": "Device not found"})
+            on = q.get("alarm", ["1"])[0] == "1"
+            dev["alarm"].update(known=True, active=on, changed_s=0)
+            push_event({"type": "zone", "ieee": dev["ieee"], "kind": dev["alarm"]["kind"], "alarm": on,
+                        "tamper": dev["alarm"]["tamper"], "battery_low": dev["alarm"]["battery_low"]})
             push_event({"type": "devices"})
             return self._json(200)
         if url.path == "/api/wifi/scan":
@@ -479,6 +510,26 @@ class Handler(SimpleHTTPRequestHandler):
 
             threading.Thread(target=answer, daemon=True).start()
             return self._json(202)
+        if url.path == "/api/devices/cover":
+            dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("ieee")), None)
+            act, pos = body.get("action"), body.get("position")
+            if act not in ("open", "close", "stop", "position") or (act == "position" and not (isinstance(pos, int) and 0 <= pos <= 100)):
+                return self._json(400, {"error": "Missing device, endpoint or action (open, close, stop, position 0–100)"})
+            if not dev:
+                return self._json(404, {"error": "Device not found"})
+            c = dev.get("cover")
+            if not c or c["ep"] != body.get("ep"):
+                return self._json(400, {"error": "This endpoint is not a roller shutter or curtain"})
+
+            def move():
+                time.sleep(1.5)
+                if act != "stop":
+                    c["open_pct"] = {"open": 100, "close": 0}.get(act, pos)
+                    c["updated_s"] = 0
+                    push_event({"type": "devices"})
+
+            threading.Thread(target=move, daemon=True).start()
+            return self._json(202)
         if url.path == "/api/remote/action":
             dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("remote")), None)
             if not dev or not dev.get("remote"):
@@ -491,8 +542,9 @@ class Handler(SimpleHTTPRequestHandler):
                 td = next((d for d in STATE["devices"] if d["ieee"] == tgt.get("ieee")), None)
                 if not td:
                     return self._json(404, {"error": "Target device not found"})
-                if not any(e["ep"] == tgt.get("ep") and 0x0006 in e["in"] for e in td.get("endpoints") or []):
-                    return self._json(400, {"error": "This endpoint cannot be switched on/off"})
+                cl = 0x0102 if tgt.get("cmd") in ("open", "close", "stop") else 0x0006
+                if not any(e["ep"] == tgt.get("ep") and cl in e["in"] for e in td.get("endpoints") or []):
+                    return self._json(400, {"error": "This endpoint cannot do that command"})
                 acts.append({"button": body["button"], "press": body["press"], "target": tgt["ieee"], "ep": tgt["ep"], "cmd": tgt.get("cmd")})
             dev["remote"]["actions"] = acts
             push_event({"type": "devices"})

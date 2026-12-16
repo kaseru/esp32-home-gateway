@@ -443,6 +443,71 @@ pub fn onoff(addr: u16, ep: u8, cmd: OnOff) -> bool {
     sent(addr, err)
 }
 
+/// The gateway's own IEEE address (little-endian).
+pub fn own_ieee() -> [u8; 8] {
+    let mut e = z::ezb_extaddr_t::default();
+    unsafe { z::ezb_get_extended_address(&mut e) };
+    eui(&e)
+}
+
+fn cluster_ctrl(addr: u16, ep: u8) -> z::ezb_zcl_cluster_cmd_ctrl_t {
+    let mut c = z::ezb_zcl_cluster_cmd_ctrl_t::default();
+    c.dst_addr = short_dst(addr);
+    c.dst_ep = ep;
+    c.src_ep = EP_ID;
+    c.dis_default_rsp = false;
+    c
+}
+
+/// IAS Zone: write the gateway's address into IAS_CIE_Address (0x0010) so the sensor enrolls with it.
+pub fn write_cie_addr(addr: u16, ep: u8) -> bool {
+    let mut ieee = own_ieee();
+    let mut attr = z::ezb_zcl_attribute_t::default();
+    attr.id = 0x0010;
+    attr.data.type_ = 0xF0; // EUI64
+    attr.data.size = 8;
+    attr.data.value = ieee.as_mut_ptr() as *mut c_void;
+    let mut cmd = z::ezb_zcl_write_attr_cmd_t::default();
+    cmd.cmd_ctrl = cmd_ctrl(addr, ep, 0x0500);
+    cmd.payload.attr_number = 1;
+    cmd.payload.attr_field = &mut attr;
+    sent(addr, unsafe { z::ezb_zcl_write_attr_cmd_req(&cmd) })
+}
+
+/// IAS Zone: answer a Zone Enroll Request with "success", zone id 1.
+pub fn enroll_response(addr: u16, ep: u8) -> bool {
+    let mut cmd = z::ezb_zcl_ias_zone_enroll_rsp_cmd_t::default();
+    cmd.cmd_ctrl = cluster_ctrl(addr, ep);
+    cmd.payload.enroll_rsp_code = 0;
+    cmd.payload.zone_id = 1;
+    sent(addr, unsafe { z::ezb_zcl_ias_zone_enroll_cmd_resp(&cmd) })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cover {
+    Open,
+    Close,
+    Stop,
+    /// Go to this lift position, in % closed (ZCL: 0 = open)
+    Lift(u8),
+}
+
+/// Window covering command (Up/Open 0x00, Down/Close 0x01, Stop 0x02, Go To Lift Percentage 0x05).
+pub fn cover(addr: u16, ep: u8, c: Cover) -> bool {
+    let mut cmd = z::ezb_zcl_window_covering_movement_cmd_t::default();
+    cmd.cmd_ctrl = cluster_ctrl(addr, ep);
+    cmd.cmd_id = match c {
+        Cover::Open => 0,
+        Cover::Close => 1,
+        Cover::Stop => 2,
+        Cover::Lift(p) => {
+            cmd.payload.lift_percentage = p.min(100);
+            5
+        }
+    };
+    sent(addr, unsafe { z::ezb_zcl_window_covering_movement_cmd_req(&cmd) })
+}
+
 // ---------- Sending ZDO requests (with callback) ----------
 /// Rust function receiving the result and the context number attached to the request.
 type Cb<T> = fn(Option<T>, u32);

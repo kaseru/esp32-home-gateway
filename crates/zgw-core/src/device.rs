@@ -1,5 +1,6 @@
 //! Zigbee devices in the gateway's list: info stored in flash, in-RAM state, measurements.
 
+use crate::ias::{self, CL_IAS_ZONE};
 use crate::remote::{self, Press};
 use crate::zcl;
 
@@ -17,6 +18,10 @@ pub const CL_TEMP: u16 = 0x0402;
 pub const CL_HUMIDITY: u16 = 0x0405;
 pub const CL_METER: u16 = 0x0702;
 pub const CL_ELEC: u16 = 0x0B04;
+/// Window covering: roller shutters, curtains, blinds
+pub const CL_COVER: u16 = 0x0102;
+/// CurrentPositionLiftPercentage: 0 = fully open, 100 = fully closed (ZCL)
+pub const ATTR_COVER_LIFT: u16 = 0x0008;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DevType {
@@ -199,6 +204,19 @@ pub struct Device {
     pub press_max_button: u8,
     /// ZCL sequence number, endpoint and time of the last press, to drop repeated copies of the same frame
     pub press_tsn: Option<(u8, u8, i64)>,
+
+    // Alarm sensors (IAS Zone)
+    /// Zone Type (stored in flash): contact, water, smoke…
+    pub zone_type: Option<u16>,
+    /// Zone Status bits, None = not reported since boot
+    pub zone_status: Option<u16>,
+    /// When the alarm bit last changed (or the first status arrived)
+    pub zone_us: i64,
+
+    // Window covering
+    /// Lift position in % closed (0 = open), None = unknown
+    pub cover_lift: Option<u8>,
+    pub cover_us: i64,
 }
 
 /// Converted electrical measurements.
@@ -255,6 +273,34 @@ impl Device {
         true
     }
 
+    /// Alarm sensor kind: from the Zone Type, else guessed from the model for battery devices.
+    pub fn ias_kind(&self) -> Option<ias::Kind> {
+        if let Some(t) = self.zone_type {
+            return Some(ias::kind_of_zone_type(t));
+        }
+        if self.dev_type == DevType::EndDevice || self.zone_status.is_some() {
+            return ias::kind_of_model(&self.model).or(self.zone_status.map(|_| ias::Kind::Other));
+        }
+        None
+    }
+
+    /// Store a Zone Status. true if something changed (the alarm bit or any other bit).
+    pub fn set_zone_status(&mut self, bits: u16, now_us: i64) -> bool {
+        let old = self.zone_status;
+        if old == Some(bits) {
+            return false;
+        }
+        if old.is_none_or(|o| (o ^ bits) & 0x0003 != 0) {
+            self.zone_us = now_us;
+        }
+        self.zone_status = Some(bits);
+        true
+    }
+
+    pub fn has_cover(&self) -> bool {
+        self.has_cluster(CL_COVER)
+    }
+
     pub fn ep_index(&self, ep: u8) -> Option<usize> {
         self.eps.iter().position(|e| e.ep == ep)
     }
@@ -272,6 +318,7 @@ impl Device {
     pub fn bind_targets(&self) -> Vec<(u8, u16)> {
         let mut out: Vec<(u8, u16)> =
             self.eps.iter().filter(|e| e.has_in(CL_ONOFF)).map(|e| (e.ep, CL_ONOFF)).collect();
+        out.extend(self.eps.iter().filter(|e| e.has_in(CL_COVER)).map(|e| (e.ep, CL_COVER)));
         for c in [CL_ELEC, CL_METER] {
             if let Some(ep) = self.first_ep_with(c) {
                 out.push((ep, c));
@@ -307,6 +354,25 @@ impl Device {
             return self.apply_mains_value(src_ep, cluster, attr, v, now_us);
         }
         match (cluster, attr, v.len()) {
+            (CL_COVER, ATTR_COVER_LIFT, 1) => {
+                if v[0] > 100 {
+                    return false;
+                }
+                self.cover_lift = Some(v[0]);
+                self.cover_us = now_us;
+                return true;
+            }
+            (CL_IAS_ZONE, ias::ATTR_ZONE_TYPE, 2) => {
+                let t = u16::from_le_bytes([v[0], v[1]]);
+                if t == 0xFFFF || self.zone_type == Some(t) {
+                    return false;
+                }
+                self.zone_type = Some(t);
+                return true;
+            }
+            (CL_IAS_ZONE, ias::ATTR_ZONE_STATUS, 2) => {
+                return self.set_zone_status(u16::from_le_bytes([v[0], v[1]]), now_us);
+            }
             (CL_TEMP, 0x0000, 2) => {
                 let t = i16::from_le_bytes([v[0], v[1]]);
                 if t == i16::MIN {
@@ -573,6 +639,38 @@ mod tests {
         assert!(g.is_remote());
         assert_eq!(g.remote_buttons(), 4);
         assert_eq!(g.press_seen, 1 << Press::Toggle as u8);
+    }
+
+    #[test]
+    fn ias_and_cover() {
+        let mut d = sensor();
+        d.dev_type = DevType::EndDevice;
+        d.model = "TS0203".into();
+        assert_eq!(d.ias_kind(), Some(ias::Kind::Contact));
+        // Zone type read from the device wins over the model guess
+        assert!(d.apply_frame(0x18, 0x01, 1, CL_IAS_ZONE, &[0x01, 0x00, 0x00, 0x31, 0x2A, 0x00], 1));
+        assert_eq!(d.ias_kind(), Some(ias::Kind::Water));
+        assert!(d.set_zone_status(0x0001, 10));
+        assert_eq!(d.zone_us, 10);
+        assert!(!d.set_zone_status(0x0001, 20));
+        // Battery bit changes: status updated, alarm time kept
+        assert!(d.set_zone_status(0x0009, 30));
+        assert_eq!(d.zone_us, 10);
+        assert!(d.set_zone_status(0x0008, 40));
+        assert_eq!(d.zone_us, 40);
+        // Mains repeater sharing the TS0207 name is not a sensor
+        let mut r = sensor();
+        r.dev_type = DevType::Router;
+        r.model = "TS0207".into();
+        assert_eq!(r.ias_kind(), None);
+        // Cover position, and its endpoint is bound
+        let mut c = plug();
+        c.eps[0].set_clusters(&[0x0000, CL_COVER], &[]);
+        assert!(c.has_cover());
+        assert_eq!(c.bind_targets(), vec![(1, CL_COVER)]);
+        assert!(c.apply_value(1, CL_COVER, ATTR_COVER_LIFT, &[30], 5));
+        assert_eq!(c.cover_lift, Some(30));
+        assert!(!c.apply_value(1, CL_COVER, ATTR_COVER_LIFT, &[0xFF], 6));
     }
 
     #[test]
