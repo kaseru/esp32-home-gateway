@@ -6,6 +6,7 @@
 mod app_desc;
 mod auth;
 mod captive_dns;
+mod chan;
 mod console;
 mod devices;
 mod httpd;
@@ -63,4 +64,5 @@ fn main() {
     // While Zigbee runs, phones cannot join the setup WiFi, so start it only after WiFi setup is done
     wifi::wait_setup_done();
     zigbee::start();
+    chan::start();
 }

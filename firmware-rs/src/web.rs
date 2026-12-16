@@ -170,6 +170,21 @@ fn zigbee_json() -> Value {
         "permit_total_s": z.permit_total_s,
         "recent_joins": joins,
         "tx_power_dbm": zigbee::tx_power(),
+        "channel_check": channel_check_json(),
+    })
+}
+
+fn channel_check_json() -> Value {
+    let c = crate::chan::last();
+    if c.at_us == 0 {
+        return Value::Null;
+    }
+    json!({
+        "ago_s": ago_s(c.at_us),
+        "channel": c.channel,
+        "wifi_networks": c.networks,
+        "wifi_dbm": c.load_dbm.iter().map(|(ch, l)| json!({ "channel": ch, "dbm": l })).collect::<Vec<_>>(),
+        "moved_to": c.moved_to,
     })
 }
 
@@ -320,6 +335,23 @@ fn h_permit(r: &mut Req) -> R {
             send_json(r, 200, &json!({ "permit_join_s": z.permit_left_s, "permit_total_s": z.permit_total_s }))
         }
     }
+}
+
+/// Move the network to another channel by hand: {"channel": 11..26}.
+fn h_channel(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let ch = v.get("channel").and_then(Value::as_u64).unwrap_or(0);
+    if !(11..=26).contains(&ch) {
+        return err(r, 400, "Channel must be 11 to 26");
+    }
+    if !zigbee::running() {
+        return err(r, 503, "Zigbee is not ready");
+    }
+    if !crate::chan::move_to(ch as u8) {
+        return err(r, 500, "Zigbee did not accept the command");
+    }
+    send_json(r, 202, &json!({ "channel": ch }))
 }
 
 // ---------- Devices and signal map ----------
@@ -630,6 +662,7 @@ pub fn start() {
         (c"/api/wifi/scan", GET, h_wifi_scan, false),
         (c"/api/wifi", POST, h_wifi_set, false),
         (c"/api/zigbee/permit", POST, h_permit, false),
+        (c"/api/zigbee/channel", POST, h_channel, false),
         (c"/api/reboot", POST, h_reboot, false),
         (c"/api/ota", POST, h_ota, false),
         (c"/api/devices", GET, h_devices, false),

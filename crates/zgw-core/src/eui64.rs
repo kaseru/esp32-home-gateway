@@ -29,6 +29,11 @@ pub fn is_zero(le: &[u8; 8]) -> bool {
     le.iter().all(|&b| b == 0)
 }
 
+/// A real device address: not all zeros and not all 0xFF (what routers report when they do not know it).
+pub fn is_valid(le: &[u8; 8]) -> bool {
+    !is_zero(le) && le != &[0xFF; 8]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

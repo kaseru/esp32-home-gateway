@@ -2,6 +2,7 @@
 //!
 //! Used by the firmware (`firmware-rs`); tests run on the host with `cargo test` in this directory.
 
+pub mod channel;
 pub mod device;
 pub mod dns;
 pub mod eui64;

@@ -143,6 +143,63 @@ pub fn tx_power() -> Option<i8> {
     Some(p)
 }
 
+/// Network channel the stack is on right now (also refreshes the copy shown in the status).
+pub fn current_channel() -> Option<u8> {
+    if !running() {
+        return None;
+    }
+    let _g = lock(Some(1000))?;
+    let ch = unsafe { z::ezb_nwk_get_current_channel() };
+    INFO.lock().unwrap().info.channel = ch;
+    Some(ch)
+}
+
+fn send_nwk_update(dst: u16, channel: u8) -> bool {
+    let mut req = z::ezb_zdo_nwk_mgmt_nwk_update_req_t::default();
+    req.dst_nwk_addr = dst;
+    req.field.scan_channels = 1 << channel;
+    req.field.scan_duration = 0xFE; // 0xFE = change channel
+    req.field.nwk_update_id = unsafe { z::ezb_nwk_get_update_id() }.wrapping_add(1);
+    req.field.nwk_mgmt_addr = 0x0000;
+    req.cb = None;
+    req.user_ctx = std::ptr::null_mut();
+    let err = unsafe { z::ezb_zdo_nwk_mgmt_nwk_update_req(&req) };
+    if err != z::EZB_ERR_NONE as i32 {
+        error!(target: TAG, "Channel change request to 0x{dst:04x} failed (0x{err:04x})");
+        return false;
+    }
+    true
+}
+
+/// Move the whole network to `channel`. Broadcast Mgmt_NWK_Update_req (scan duration 0xFE = channel change) to every
+/// device; their parents hold it for sleepy devices. The stack does not apply its own broadcast to the gateway, so
+/// after the devices have had time to receive it (they switch ~9 s after hearing it) send the same request to ourselves.
+pub fn change_channel(channel: u8) -> bool {
+    if !running() || !(11..=26).contains(&channel) {
+        return false;
+    }
+    {
+        let Some(_g) = lock(Some(2000)) else { return false };
+        if !send_nwk_update(0xFFFF, channel) {
+            return false;
+        }
+    }
+    info!(target: TAG, "Moving the Zigbee network to channel {channel}");
+    crate::sched::after(10_000, move || {
+        locked(|| {
+            if unsafe { z::ezb_nwk_get_current_channel() } != channel {
+                send_nwk_update(0x0000, channel);
+            }
+        })
+    });
+    true
+}
+
+/// Move only the gateway (used to go back if no device followed a channel change).
+pub fn move_self(channel: u8) -> bool {
+    running() && (11..=26).contains(&channel) && locked(|| send_nwk_update(0x0000, channel))
+}
+
 // ---------- Addresses, network ----------
 fn eui(e: &z::ezb_eui64_s) -> [u8; 8] {
     unsafe { e.__bindgen_anon_1.u8_ }

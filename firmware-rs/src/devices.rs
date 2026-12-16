@@ -194,6 +194,13 @@ pub fn init() {
             if let Some(d) = h.get_blob("devs").and_then(|b| store::decode_devs(&b)) {
                 s.devs = d;
             }
+            // Entries saved by older builds for devices whose address a router did not know (all 0xFF)
+            let n = s.devs.len();
+            s.devs.retain(|d| eui64::is_valid(&d.ieee));
+            if s.devs.len() < n {
+                warn!(target: TAG, "Dropped {} saved devices with an invalid address", n - s.devs.len());
+                schedule_save();
+            }
         }
         if h.get_u8("eps_ver") == Some(store::EPS_VERSION) {
             for (ieee, eps) in h.get_blob("eps").and_then(|b| store::decode_eps(&b)).unwrap_or_default() {
@@ -730,7 +737,7 @@ pub fn on_frame(f: &Frame) {
     let mut s = st();
     let mut idx = s.find_short(src);
     if idx.is_none() {
-        if let Some(ieee) = zigbee::ieee_by_short(src).filter(|i| !eui64::is_zero(i)) {
+        if let Some(ieee) = zigbee::ieee_by_short(src).filter(eui64::is_valid) {
             let typ = direct.map(|n| map_nwk_type(n.device_type)).unwrap_or(DevType::Unknown);
             idx = s.upsert(ieee, src, typ, &mut changed);
             added = idx.is_some();
@@ -975,7 +982,7 @@ fn lqi_rsp_cb(res: Option<LqiRsp>, seq: u32) {
         if e.device_type == 0 {
             continue; // coordinator
         }
-        if !eui64::is_zero(&e.ieee) && e.ieee != [0xFF; 8] {
+        if eui64::is_valid(&e.ieee) {
             if let Some(i) = s.upsert(e.ieee, e.nwk_addr, map_nwk_type(e.device_type), &mut changed) {
                 if e.relation == 1 {
                     s.devs[i].parent = router;
@@ -1035,7 +1042,7 @@ fn start_scan_zb() {
     for nb in &nbs {
         let lqi = gw_lqi(nb.rssi, nb.lqi);
         add_link(&mut s, 0x0000, nb.short_addr, lqi, nb.relationship);
-        if !eui64::is_zero(&nb.ieee) {
+        if eui64::is_valid(&nb.ieee) {
             if let Some(i) = s.upsert(nb.ieee, nb.short_addr, map_nwk_type(nb.device_type), &mut changed) {
                 let d = &mut s.devs[i];
                 d.lqi = Some(lqi);

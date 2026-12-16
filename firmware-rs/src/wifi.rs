@@ -524,8 +524,36 @@ fn roam_task() {
     }
 }
 
+/// (WiFi channel, RSSI) of every network heard, hidden ones included (blocks ~2-3 seconds). None = WiFi busy.
+pub fn scan_channels() -> Option<Vec<(u8, i8)>> {
+    Some(scan_records()?.iter().map(|a| (a.primary, a.rssi)).collect())
+}
+
 /// Scan networks (blocks ~2-3 seconds). Deduplicated by name, sorted by signal, at most 20 networks. None = WiFi busy.
 pub fn scan() -> Option<Vec<ScanItem>> {
+    let all = scan_records()?;
+    let mut out: Vec<ScanItem> = Vec::new();
+    for a in &all {
+        let ssid = cstr(unsafe { &*(&a.ssid[..] as *const [u8] as *const [std::ffi::c_char]) }).to_string();
+        if ssid.is_empty() || out.iter().any(|o| o.ssid == ssid) {
+            continue;
+        }
+        out.push(ScanItem {
+            ssid,
+            rssi: a.rssi,
+            secure: a.authmode != sys::wifi_auth_mode_t_WIFI_AUTH_OPEN,
+            bssid: a.bssid,
+            channel: a.primary,
+        });
+        if out.len() >= 20 {
+            break;
+        }
+    }
+    Some(out)
+}
+
+/// Raw scan results, strongest first.
+fn scan_records() -> Option<Vec<sys::wifi_ap_record_t>> {
     let connected = ST.lock().unwrap().state == State::Connected;
     // Stop any connection attempt to scan (WiFi does not allow scanning while connecting)
     SCANNING.store(true, Ordering::SeqCst);
@@ -553,25 +581,8 @@ pub fn scan() -> Option<Vec<ScanItem>> {
     unsafe { sys::esp_wifi_scan_get_ap_records(&mut n, all.as_mut_ptr()) };
     all.truncate(n as usize);
     all.sort_by(|a, b| b.rssi.cmp(&a.rssi));
-    let mut out: Vec<ScanItem> = Vec::new();
-    for a in &all {
-        let ssid = cstr(unsafe { &*(&a.ssid[..] as *const [u8] as *const [std::ffi::c_char]) }).to_string();
-        if ssid.is_empty() || out.iter().any(|o| o.ssid == ssid) {
-            continue;
-        }
-        out.push(ScanItem {
-            ssid,
-            rssi: a.rssi,
-            secure: a.authmode != sys::wifi_auth_mode_t_WIFI_AUTH_OPEN,
-            bssid: a.bssid,
-            channel: a.primary,
-        });
-        if out.len() >= 20 {
-            break;
-        }
-    }
     retry();
-    Some(out)
+    Some(all)
 }
 
 pub fn set_change_cb(cb: fn()) {
