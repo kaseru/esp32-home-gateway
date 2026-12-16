@@ -121,6 +121,11 @@ def mesh_devices(name):
         _dev(0x2207, "a4:c1:38:11:22:33:44:0a", "Balcony watering valve", "_TZE200_sh1btabb", "TS0601", "end_device", 3, 55, R3, None, 3500),
         _dev(0x2208, "a4:c1:38:11:22:33:44:0b", "", "", "", "end_device", -1, 88, R2, None, 70, False, 3),
         _dev(0x2209, "a4:c1:38:11:22:33:44:0c", "Bedside button", "_TZ3000_ja5osu5g", "TS0041", "end_device", 3, 118, R3, None, 7200),
+        # Distant router: not in the gateway's neighbor table, nobody claims it as a child, only heard by other routers
+        dict(_dev(0x5E10, "a4:c1:38:11:22:33:44:10", "Garage plug", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 97, None, None, 20,
+                  endpoints=_plug_eps(True)), _hear=[(R2, 97), (0x2206, 72)]),
+        # Device with an unknown route (its parent is a router that did not answer the last scan)
+        _dev(0x220D, "a4:c1:38:11:22:33:44:11", "Storage room smoke sensor", "_TZ3000_ntcy3xu1", "TS0205", "end_device", 3, None, None, None, 900),
     ]
 
 
@@ -134,8 +139,11 @@ def mesh_links(devs):
         links.append({"from": d["parent"], "to": d["short_addr"], "lqi": d["lqi"], "relation": rel_child})
         if d["short_addr"] in routers:
             links.append({"from": d["short_addr"], "to": d["parent"], "lqi": min(255, d["lqi"] + 8), "relation": 0})
+    for d in devs:
+        for addr, lqi in d.get("_hear", []):
+            links.append({"from": d["short_addr"], "to": addr, "lqi": lqi, "relation": 2})
     # routers that hear each other
-    rs = sorted(routers)
+    rs = sorted(r for r in routers if not any(d["short_addr"] == r and d.get("_hear") for d in devs))
     for i in range(len(rs)):
         for j in range(i + 1, len(rs)):
             if (rs[i] + rs[j]) % 3 == 0:
@@ -222,6 +230,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"scanning": scanning, "scanned_ago_s": -1 if scanning else ago,
                                     "routers_total": sum(d["type"] == "router" for d in STATE["devices"]),
                                     "routers_failed": 1 if STATE["scenario"] == "mesh" else 0,
+                                    "failed": [0x7D02] if STATE["scenario"] == "mesh" else [],
                                     "links": [] if scanning else mesh_links(STATE["devices"])})
         if url.path == "/api/wifi/scan":
             time.sleep(1.2)

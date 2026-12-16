@@ -65,6 +65,7 @@ const S = {
   devicesError: '',
   map: null,              // /api/zigbee/map
   mapError: '',
+  mapAll: false,           // map: also show secondary links (hear each other but not directly connected)
   busy: false,
   ota: null,              // {file, info, error, sending, sent, total} while the firmware update dialog is open
   pending: new Map(),     // on/off commands waiting for the device to answer: "ieee/ep" -> {prev, want}
@@ -625,6 +626,7 @@ function mapPairs() {
   }
   return [...pairs.values()];
 }
+const lqiBetween = (pairs, a, b) => pairs.find((p) => p.a === Math.min(a, b) && p.b === Math.max(a, b))?.lqi ?? null;
 function mapMeta() {
   const m = S.map;
   if (!m) return t('Loading…');
@@ -633,98 +635,224 @@ function mapMeta() {
   const fail = m.routers_failed ? tn(m.routers_failed, ', {n} router did not respond', ', {n} routers did not respond') : '';
   return `${t('Scanned {ago}', { ago: timeAgo(m.scanned_ago_s) })} · ${tn(m.routers_total, '{n} router', '{n} routers')}${fail}`;
 }
+// Signal of a device: the link to its parent if known, otherwise the LQI measured by the gateway
+function devLink(d, pairs, tree) {
+  const p = tree.parentOf(d), kind = tree.kindOf(d);
+  return { parent: p, kind, lqi: kind === 'unknown' ? d.lqi : lqiBetween(pairs, d.short_addr, p) ?? d.lqi };
+}
+const failedRouter = (d) => d.type === 'router' && (S.map?.failed || []).includes(d.short_addr);
+// What to look at first: offline devices, then weak links, weakest first
+function mapIssues(pairs, tree) {
+  const out = [];
+  for (const d of S.devices || []) {
+    const { parent, lqi, kind } = devLink(d, pairs, tree);
+    if (!d.offline && failedRouter(d)) out.push({ d, rank: 500, text: t('Did not send its neighbor table; devices behind it use the previous scan'), badge: `<span class="badge badge-warning">${t('No response')}</span>` });
+    if (!d.offline && kind === 'unknown') out.push({ d, rank: 501, text: t('Unknown which router it connects through. Rescan in a few minutes'), badge: `<span class="badge">${t('Unknown')}</span>` });
+    else if (d.offline) out.push({ d, rank: -1, text: t('Not responding, may be unplugged or out of range'), badge: `<span class="badge badge-error">${t('Offline')}</span>` });
+    else if (lqi != null && lqi < 120) out.push({ d, rank: lqi, text: `${t('Via {name}', { name: esc(nodeName(parent)) })}${kind === 'guess' ? t(' (guessed from signal)') : ''} · <span class="nowrap">LQI <span class="num">${lqi}</span></span>`, badge: signalBadge(lqi) });
+  }
+  return out.sort((x, y) => x.rank - y.rank);
+}
+function mapStats(pairs, tree) {
+  const devs = S.devices || [];
+  const routers = devs.filter((d) => d.type === 'router').length;
+  const direct = devs.filter((d) => tree.kindOf(d) === 'known' && tree.parentOf(d) === 0).length;
+  const weak = devs.filter((d) => { const l = devLink(d, pairs, tree).lqi; return d.offline || (l != null && l < 60); }).length;
+  const stat = (label, value, cls = '') => `<div class="map-stat ${cls}"><span class="map-stat-v num">${value}</span><span class="map-stat-l">${label}</span></div>`;
+  return `<div class="map-stats">${stat(tn(devs.length, 'device', 'devices'), devs.length)}${stat(tn(routers, 'relay router', 'relay routers'), routers)}${stat(t('direct to gateway'), direct)}${stat(weak ? t('need attention') : t('weak signal'), weak, weak ? 'bad' : '')}</div>`;
+}
 function mapSection() {
   const m = S.map;
   const scanning = m?.scanning;
   const btn = `<button class="btn btn-outline btn-sm" data-action="scan-map" ${scanning ? 'disabled' : ''}>${scanning ? spinnerLabel(t('Scanning…')) : `${ic('refresh')}${t('Rescan')}`}</button>`;
-  let body;
+  let body, tools = btn;
   if (S.mapError && !m) body = `<div style="padding:16px 20px">${alertBox('error', t('Could not load the map: {err}', { err: esc(S.mapError) }))}</div>`;
-  else if (!m || !S.devices) body = '<div style="padding:20px"><span class="skeleton" style="display:block;height:280px"></span></div>';
+  else if (!m || !S.devices) body = '<div style="padding:20px"><span class="skeleton" style="display:block;height:360px"></span></div>';
   else if (!S.devices.length) body = `<p class="muted" style="padding:16px 20px">${t('No devices in the network yet. Once you pair devices, the map appears here.')}</p>`;
   else {
     const pairs = mapPairs();
-    const weak = pairs.filter((p) => p.lqi < 120).sort((x, y) => x.lqi - y.lqi).slice(0, 6);
-    body = `<div class="map-body"><div class="map-wrap"><div id="map-canvas" class="map-canvas"></div>
-      <div class="map-legend" aria-hidden="true">
-        <span><i style="background:var(--success)"></i>${t('Strong')}</span><span><i style="background:var(--warning)"></i>${t('Fair')}</span><span><i style="background:var(--destructive)"></i>${t('Weak')}</span>
-        <span><i class="dash"></i>${t('Hear each other, not directly connected')}</span>
-      </div></div>
-      ${pairs.length ? `<div class="map-weak">
-        <span class="section-label">${weak.length ? t('Weakest links') : t('All links are strong')}</span>
-        ${weak.length ? `<div class="list">${weak.map((p) => `<div class="list-item"><span class="grow"><span class="title">${esc(nodeName(p.a))} ↔ ${esc(nodeName(p.b))}</span><span class="sub">LQI <span class="num">${p.lqi}</span>/255${p.parent ? t(' · main route') : ''}</span></span>${signalBadge(p.lqi)}</div>`).join('')}</div>` : ''}
-      </div>` : ''}</div>`;
+    const tree = mapTree();
+    const issues = mapIssues(pairs, tree);
+    const extra = pairs.some((p) => !p.parent);
+    if (extra) {
+      tools = `<div class="seg map-mode" role="group" aria-label="${t('Links shown')}">
+        <button type="button" data-action="map-mode" data-all="0" aria-pressed="${!S.mapAll}">${t('Main routes')}</button>
+        <button type="button" data-action="map-mode" data-all="1" aria-pressed="${!!S.mapAll}">${t('All links')}</button></div>${btn}`;
+    }
+    const bad = issues.filter((x) => x.rank < 60), mid = issues.filter((x) => x.rank >= 60 && x.rank < 500), info = issues.filter((x) => x.rank >= 500);
+    const kinds = new Set((S.devices || []).map((d) => tree.kindOf(d)));
+    const issueRow = (x) => `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(x.d.ieee)}">
+        <span class="grow"><span class="title">${esc(devName(x.d))}</span><span class="sub">${x.text}</span></span>${x.badge}</button>`;
+    const group = (title, list, max) => list.length ? `<span class="section-label">${title}</span><div class="list">${list.slice(0, max).map(issueRow).join('')}</div>${list.length > max ? `<p class="muted map-side-more">${tn(list.length - max, '{n} more device', '{n} more devices')}</p>` : ''}` : '';
+    body = `${mapStats(pairs, tree)}<div class="map-body">
+      <div class="map-wrap">
+        <div id="map-canvas" class="map-canvas"></div>
+        <div class="map-legend" aria-hidden="true">
+          <span><i style="background:var(--success)"></i>${t('Strong')}</span><span><i style="background:var(--warning)"></i>${t('Fair')}</span><span><i style="background:var(--destructive)"></i>${t('Weak')}</span>
+          ${kinds.has('guess') ? `<span><i class="guess"></i>${t('Guessed from signal')}</span>` : ''}
+          ${kinds.has('unknown') ? `<span><i class="unknown"></i>${t('Unknown route')}</span>` : ''}
+          ${S.mapAll ? `<span><i class="dash"></i>${t('Hear each other, not directly connected')}</span>` : ''}
+          <span class="map-legend-tip">${t('Hover a device to see its route to the gateway, click to open details')}</span>
+        </div>
+      </div>
+      <div class="map-side">
+        ${issues.length
+          ? `${group(t('Needs attention'), bad, 5)}${group(t('Fair signal'), mid, bad.length ? 3 : 5)}${group(t('Missing information'), info, 4)}
+             <p class="muted map-side-tip">${t('Weak signal is usually due to distance or thick walls. Plug in another Zigbee plug in between to act as a bridge.')}</p>`
+          : `<span class="section-label">${t('All devices have good signal')}</span><p class="muted map-side-tip">${t('No offline devices or weak links.')}</p>`}
+      </div>
+    </div>`;
   }
   return `<section class="card" aria-labelledby="map-title">
     <div class="group-head"><div class="group-icon">${ic('network', 'icon-20')}</div>
-      <div class="grow"><h2 class="group-title" id="map-title">${t('Signal map')}</h2><p class="group-desc">${esc(mapMeta())}</p></div>${btn}</div>
+      <div class="grow"><h2 class="group-title" id="map-title">${t('Signal map')}</h2><p class="group-desc">${esc(mapMeta())}</p></div><div class="map-tools">${tools}</div></div>
     ${body}
   </section>`;
 }
 
-// Radial tree layout: gateway in the center, each branch (a router and the devices behind it) gets a sector
-// proportional to the number of devices in it; the farther from the gateway, the more hops.
+// Route tree: each device hangs from its parent (a router or the gateway).
+// - known: parent taken from the neighbor tables (or kept by the firmware from the previous scan when the parent router did not answer)
+// - guess: nobody claims it as a child (usually a distant router): guess it connects via the router/gateway that hears it best
+// - unknown: no information at all; hang it from the gateway for now and draw it differently
 function mapTree() {
   const devs = S.devices || [];
   const known = new Set(devs.map((d) => d.short_addr));
-  const parentOf = (d) => {
-    // Unknown parent, or the parent forms a loop: hang it directly from the gateway
-    let p = d.parent != null && (d.parent === 0 || known.has(d.parent)) ? d.parent : 0;
-    for (let x = p, guard = 0; x !== 0 && guard < 50; guard++) {
-      if (x === d.short_addr) { p = 0; break; }
-      x = devByShort(x)?.parent ?? 0;
-      if (!known.has(x)) break;
+  const pairs = mapPairs();
+  const link = new Map();
+  devs.forEach((d) => { if (d.parent != null && (d.parent === 0 || known.has(d.parent))) link.set(d.short_addr, { p: d.parent, kind: 'known' }); });
+  // Can we walk up to the gateway (no loops, no breaks)?
+  const reaches = (sa) => {
+    for (let x = sa, guard = 0; guard < 50; guard++) {
+      if (x === 0) return true;
+      const l = link.get(x);
+      if (!l || l.kind === 'unknown') return false;
+      x = l.p;
     }
-    return p;
+    return false;
   };
+  devs.forEach((d) => { if (link.has(d.short_addr) && !reaches(d.short_addr)) link.delete(d.short_addr); });
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const d of devs) {
+      if (link.has(d.short_addr)) continue;
+      let best = null;
+      for (const p of pairs) {
+        if (p.a !== d.short_addr && p.b !== d.short_addr) continue;
+        const o = p.a === d.short_addr ? p.b : p.a;
+        const ok = o === 0 || (devByShort(o)?.type === 'router' && reaches(o));
+        if (ok && (!best || p.lqi > best.lqi)) best = { p: o, lqi: p.lqi };
+      }
+      if (best) { link.set(d.short_addr, { p: best.p, kind: 'guess' }); changed = true; }
+    }
+  }
+  devs.forEach((d) => { if (!link.has(d.short_addr)) link.set(d.short_addr, { p: 0, kind: 'unknown' }); });
+  const parentOf = (d) => link.get(d.short_addr)?.p ?? 0;
+  const kindOf = (d) => link.get(d.short_addr)?.kind ?? 'unknown';
   const kids = new Map([[0, []]]);
   devs.forEach((d) => kids.set(d.short_addr, kids.get(d.short_addr) || []));
   devs.forEach((d) => kids.get(parentOf(d)).push(d.short_addr));
-  // Routers first, then by name, so the layout is stable between redraws
+  // Routers first, devices with unknown routes last, then by name, so the layout is stable between redraws
   for (const list of kids.values()) list.sort((x, y) => {
     const a = devByShort(x), b = devByShort(y);
-    return (b.type === 'router') - (a.type === 'router') || devName(a).localeCompare(devName(b), LOCALE());
+    return (kindOf(a) === 'unknown') - (kindOf(b) === 'unknown') || (b.type === 'router') - (a.type === 'router') || devName(a).localeCompare(devName(b), LOCALE());
   });
-  return { kids, parentOf };
+  return { kids, parentOf, kindOf };
 }
-function layoutMap(w, h) {
-  const devs = S.devices || [];
-  const { kids, parentOf } = mapTree();
+// Ring layout: gateway in the center, ring n holds devices n hops from the gateway. Each branch gets a sector
+// proportional to the number of devices in it. Rings are ellipses to use the full width of wide screens.
+function layoutMap(w, h, padX, padY) {
+  const tree = mapTree();
+  const { kids } = tree;
   const weight = new Map();
   const wOf = (n) => { if (!weight.has(n)) weight.set(n, Math.max(1, kids.get(n).reduce((s, k) => s + wOf(k), 0))); return weight.get(n); };
-  const depthOf = (n) => (n === 0 ? 0 : 1 + depthOf(parentOf(devByShort(n))));
-  const maxDepth = Math.max(1, ...devs.map((d) => depthOf(d.short_addr)));
+  const depth = new Map([[0, 0]]);
+  const walk = (n) => kids.get(n).forEach((k) => { depth.set(k, depth.get(n) + 1); walk(k); });
+  walk(0);
+  const maxDepth = Math.max(1, ...depth.values());
   const cx = w / 2, cy = h / 2;
-  const R = Math.min(w / 2 - 70, h / 2 - 34);  // leave room for labels
-  const step = R / maxDepth;
-  const pos = new Map([[0, { x: cx, y: cy, t: 0 }]]);
-  const place = (n, a0, a1, depth) => {
+  const ry = (h / 2 - padY) / maxDepth;
+  const rx = Math.min((w / 2 - padX) / maxDepth, ry * 1.9); // very wide screens: don't flatten the rings
+  const pos = new Map([[0, { x: cx, y: cy, t: -Math.PI / 2, depth: 0 }]]);
+  const place = (n, a0, a1) => {
     let a = a0;
     for (const k of kids.get(n)) {
       const span = ((a1 - a0) * wOf(k)) / wOf(n);
-      const t = a + span / 2;
-      pos.set(k, { x: cx + step * (depth + 1) * Math.cos(t), y: cy + step * (depth + 1) * Math.sin(t), t });
-      place(k, a, a + span, depth + 1);
+      const t = a + span / 2, dk = depth.get(k);
+      pos.set(k, { x: cx + rx * dk * Math.cos(t), y: cy + ry * dk * Math.sin(t), t, depth: dk });
+      place(k, a, a + span);
       a += span;
     }
   };
-  place(0, -Math.PI / 2, (3 * Math.PI) / 2, 0);
-  return pos;
+  place(0, -Math.PI / 2, (3 * Math.PI) / 2);
+  return { pos, tree, maxDepth, cx, cy, rx, ry };
 }
 // Narrow screens: an indented tree instead of the drawing
 function mapTreeList() {
-  const { kids } = mapTree();
-  const lqiTo = (a, b) => mapPairs().find((p) => (p.a === Math.min(a, b) && p.b === Math.max(a, b)))?.lqi ?? null;
+  const tree = mapTree();
+  const { kids } = tree;
+  const pairs = mapPairs();
   const rows = [];
   const walk = (n, depth) => kids.get(n).forEach((k) => {
     const d = devByShort(k);
-    const parent = d.parent != null && (d.parent === 0 || devByShort(d.parent)) ? d.parent : null;
-    const lqi = parent != null ? lqiTo(k, parent) ?? d.lqi : d.lqi;
-    rows.push(`<li style="--depth:${depth}"><span class="tree-dot ${d.type === 'router' ? 'r' : ''}"></span>
-      <span class="grow"><span class="title">${esc(devName(d))}</span>${parent == null ? `<span class="sub">${t('Unknown route')}</span>` : ''}</span>${signalBadge(lqi)}</li>`);
+    const { lqi, kind } = devLink(d, pairs, tree);
+    const note = d.offline ? t('Offline') : kind === 'unknown' ? t('Unknown route') : kind === 'guess' ? t('Guessed from signal') : failedRouter(d) ? t('Did not answer the neighbor table request') : '';
+    rows.push(`<li style="--depth:${depth}"><button class="tree-row list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">
+      <span class="tree-dot ${d.type === 'router' ? 'r' : ''} ${d.offline ? 'off' : ''}"></span>
+      <span class="grow"><span class="title">${esc(devName(d))}</span>${note ? `<span class="sub">${note}</span>` : ''}</span>${signalBadge(d.offline ? null : lqi)}</button></li>`);
     walk(k, depth + 1);
   });
   walk(0, 1);
-  return `<ul class="map-tree" aria-label="${t('Devices by route to the gateway')}"><li style="--depth:0"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></li>${rows.join('')}</ul>`;
+  return `<ul class="map-tree" aria-label="${t('Devices by route to the gateway')}"><li style="--depth:0"><div class="tree-row"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></div></li>${rows.join('')}</ul>`;
+}
+let measureCtx = null;
+function textWidth(t, weight = 400) {
+  measureCtx = measureCtx || document.createElement('canvas').getContext('2d');
+  measureCtx.font = `${weight} 12px ${getComputedStyle(document.body).fontFamily}`;
+  return measureCtx.measureText(t).width;
+}
+// Does a line segment intersect a rectangle? (Liang–Barsky)
+function segHitsBox(s, b) {
+  const dx = s.x2 - s.x1, dy = s.y2 - s.y1;
+  let t0 = 0, t1 = 1;
+  for (const [p, q] of [[-dx, s.x1 - b.x0], [dx, b.x1 - s.x1], [-dy, s.y1 - b.y0], [dy, b.y1 - s.y1]]) {
+    if (p === 0) { if (q < 0) return false; continue; }
+    const r = q / p;
+    if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; }
+  }
+  return true;
+}
+// Place labels without overlap: try several positions around the node in turn (outward first). Prefer a spot that
+// covers no label, node or line; otherwise accept covering a line (text has a background halo so it stays readable).
+// If there is no room, hide the label (it still shows on hover).
+function placeLabels(items, segs, w, h) {
+  const boxes = items.map((it) => ({ x0: it.x - it.r - 2, y0: it.y - it.r - 2, x1: it.x + it.r + 2, y1: it.y + it.r + 2 }));
+  const hit = (b) => b.x0 < 2 || b.x1 > w - 2 || b.y0 < 2 || b.y1 > h - 2 ||
+    boxes.some((o) => b.x0 < o.x1 && b.x1 > o.x0 && b.y0 < o.y1 && b.y1 > o.y0);
+  const hitAll = (b) => hit(b) || segs.some((sg) => segHitsBox(sg, b));
+  const order = [...items].sort((a, b) => a.prio - b.prio);
+  for (const it of order) {
+    const tw = it.tw, th = 16, g = it.r + 6;
+    const right = { anchor: 'start', x: it.x + g, y: it.y + 4, b: { x0: it.x + g - 2, y0: it.y - th / 2, x1: it.x + g + tw + 2, y1: it.y + th / 2 } };
+    const left = { anchor: 'end', x: it.x - g, y: it.y + 4, b: { x0: it.x - g - tw - 2, y0: it.y - th / 2, x1: it.x - g + 2, y1: it.y + th / 2 } };
+    const below = { anchor: 'middle', x: it.x, y: it.y + g + 10, b: { x0: it.x - tw / 2 - 2, y0: it.y + g - 2, x1: it.x + tw / 2 + 2, y1: it.y + g + th - 2 } };
+    const above = { anchor: 'middle', x: it.x, y: it.y - g - 2, b: { x0: it.x - tw / 2 - 2, y0: it.y - g - th + 2, x1: it.x + tw / 2 + 2, y1: it.y - g + 2 } };
+    // Four diagonals: used when the four main directions are taken
+    const diag = (sx, sy) => {
+      const x = it.x + sx * (it.r * 0.7 + 4), y = it.y + sy * (it.r * 0.7 + 10);
+      const x0 = sx > 0 ? x - 2 : x - tw - 2;
+      return { anchor: sx > 0 ? 'start' : 'end', x, y: y + 4, b: { x0, y0: y - th / 2, x1: x0 + tw + 4, y1: y + th / 2 } };
+    };
+    const c = Math.cos(it.t), s = Math.sin(it.t);
+    const main = it.center ? [below, above, right, left]
+      : Math.abs(c) > 0.4 ? (c > 0 ? [right, below, above, left] : [left, below, above, right])
+        : s > 0 ? [below, right, left, above] : [above, right, left, below];
+    const sx = c >= 0 ? 1 : -1, sy = s >= 0 ? 1 : -1;
+    const cand = [...main, diag(sx, sy), diag(-sx, sy), diag(sx, -sy), diag(-sx, -sy)];
+    const ok = cand.find((p) => !hitAll(p.b)) || cand.find((p) => !hit(p.b));
+    it.label = ok || { ...cand[0], hidden: true };
+    if (ok) boxes.push(ok.b);
+  }
+  return { boxes, hitAll };
 }
 function drawMap() {
   const box = $('#map-canvas');
@@ -732,31 +860,98 @@ function drawMap() {
   const narrow = box.clientWidth < 560;
   box.parentElement.classList.toggle('as-tree', narrow);
   if (narrow) { box.innerHTML = mapTreeList(); return; }
+  const devs = S.devices || [];
   const w = Math.max(box.clientWidth, 280);
-  const h = Math.round(Math.min(Math.max(w * 0.6, 360), 520));
-  const pos = layoutMap(w, h);
-  const pairs = mapPairs().filter((p) => pos.has(p.a) && pos.has(p.b));
-  const lines = pairs.sort((x, y) => x.parent - y.parent).map((p) => {
-    const A = pos.get(p.a), B = pos.get(p.b), l = lqiLevel(p.lqi);
-    return `<line x1="${A.x.toFixed(1)}" y1="${A.y.toFixed(1)}" x2="${B.x.toFixed(1)}" y2="${B.y.toFixed(1)}" stroke="${l.color}" stroke-width="${p.parent ? 2.5 : 1.5}" ${p.parent ? '' : 'stroke-dasharray="4 4" opacity="0.6"'}><title>${esc(nodeName(p.a))} ↔ ${esc(nodeName(p.b))}: LQI ${p.lqi} (${l.text})</title></line>`;
-  }).join('');
-  const label = (t) => (t.length > 18 ? t.slice(0, 17) + '…' : t);
-  const nodes = [[0, null], ...(S.devices || []).map((d) => [d.short_addr, d])].filter(([sa]) => pos.has(sa)).map(([sa, d]) => {
+  const h = Math.round(Math.min(Math.max(w * 0.7, 460), 640));
+  const { pos, tree, maxDepth, cx, cy, rx, ry } = layoutMap(w, h, 110, 36);
+  const { parentOf, kindOf } = tree;
+  const all = mapPairs().filter((p) => pos.has(p.a) && pos.has(p.b));
+  // Main routes follow the tree (even if the neighbor tables lack that direction); LQI comes from the measured link
+  const main = devs.filter((d) => pos.has(d.short_addr)).map((d) => {
+    const p = parentOf(d), a = Math.min(d.short_addr, p), b = Math.max(d.short_addr, p), kind = kindOf(d);
+    return { a, b, lqi: kind === 'unknown' ? null : lqiBetween(all, a, b) ?? d.lqi, parent: true, off: d.offline, kind };
+  });
+  const extra = S.mapAll ? all.filter((p) => !main.some((t) => t.a === p.a && t.b === p.b)) : [];
+  const line = (p) => {
+    const A = pos.get(p.a), B = pos.get(p.b), l = p.off || p.kind === 'unknown' ? lqiLevel(null) : lqiLevel(p.lqi);
+    const cls = p.parent ? `link main${p.off ? ' off' : ''}${p.kind !== 'known' ? ` ${p.kind}` : ''}` : 'link extra';
+    const what = p.kind === 'unknown' ? t('route unknown') : `${p.lqi != null ? `LQI ${p.lqi}/255 (${l.text})` : t('not measured')}${p.kind === 'guess' ? t(', guessed from signal') : ''}`;
+    return `<line class="${cls}" data-a="${p.a}" data-b="${p.b}" x1="${A.x.toFixed(1)}" y1="${A.y.toFixed(1)}" x2="${B.x.toFixed(1)}" y2="${B.y.toFixed(1)}" stroke="${l.color}"><title>${esc(nodeName(p.a))} ↔ ${esc(nodeName(p.b))}: ${what}</title></line>`;
+  };
+  const drawn = [...extra, ...main];
+  const lines = drawn.map(line).join('');
+  const segs = drawn.map((p) => { const A = pos.get(p.a), B = pos.get(p.b); return { x1: A.x, y1: A.y, x2: B.x, y2: B.y }; });
+  // Nodes: the gateway and routers get an icon, end devices are small dots
+  const items = [[0, null], ...devs.map((d) => [d.short_addr, d])].filter(([sa]) => pos.has(sa)).map(([sa, d]) => {
     const P = pos.get(sa);
-    const r = sa === 0 ? 16 : d.type === 'router' ? 11 : 7;
-    const cls = sa === 0 ? 'n-gw' : d.type === 'router' ? 'n-router' : 'n-end';
+    const kind = sa === 0 ? 'gw' : d.type === 'router' ? 'router' : 'end';
+    const r = kind === 'gw' ? 22 : kind === 'router' ? 15 : 7;
     const name = sa === 0 ? 'Gateway' : devName(d);
-    // Labels point outward: left-aligned on the right side, right-aligned on the left, centered above/below
-    const cos = sa === 0 ? 0 : Math.cos(P.t), sin = sa === 0 ? 1 : Math.sin(P.t);
-    const anchor = cos > 0.35 ? 'start' : cos < -0.35 ? 'end' : 'middle';
-    const tx = P.x + (anchor === 'middle' ? 0 : (r + 6) * Math.sign(cos));
-    const ty = anchor === 'middle' ? (sin >= 0 ? P.y + r + 15 : P.y - r - 7) : P.y + 4;
-    return `<g class="node ${cls}"><title>${esc(name)}${d ? ` · ${d.type === 'router' ? t('router') : t('end device')} · LQI ${d.lqi ?? '—'}` : ''}</title>
-      <circle cx="${P.x.toFixed(1)}" cy="${P.y.toFixed(1)}" r="${r}"/>
-      <text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}">${esc(label(name))}</text></g>`;
+    const text = name.length > 22 ? name.slice(0, 21) + '…' : name;
+    const lqi = d ? devLink(d, all, tree).lqi : null;
+    const bad = d && (d.offline || (lqi != null && lqi < 60));
+    const warn = d && !bad && (failedRouter(d) || kindOf(d) === 'unknown');
+    return { sa, d, kind, r, name, text, x: P.x, y: P.y, t: P.t, center: sa === 0, bad, warn, lqi,
+      tw: textWidth(text, kind === 'end' ? 400 : 500), prio: sa === 0 ? 0 : bad || warn ? 1 : kind === 'router' ? 2 : 3 + P.depth };
+  });
+  const { boxes, hitAll } = placeLabels(items, segs, w, h);
+  // Ring label "n hops": find an angle on the ring that covers no node or label; if none, skip the label
+  const ANGLES = [-40, -55, -25, -70, -10, 40, 25, 55, -140, -125, 140, 155].map((a) => (a * Math.PI) / 180);
+  const ring = (n) => {
+    const txt = tn(n, '{n} hop', '{n} hops'), tw = textWidth(txt);
+    let lbl = '';
+    for (const a of ANGLES) {
+      const x = cx + rx * n * Math.cos(a), y = cy + ry * n * Math.sin(a);
+      const b = { x0: x - tw / 2 - 4, y0: y - 9, x1: x + tw / 2 + 4, y1: y + 9 };
+      if (!hitAll(b)) { boxes.push(b); lbl = `<text class="map-ring-label" x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle">${txt}</text>`; break; }
+    }
+    return `<ellipse class="map-ring" cx="${cx}" cy="${cy}" rx="${(rx * n).toFixed(1)}" ry="${(ry * n).toFixed(1)}"/>${lbl}`;
+  };
+  const rings = Array.from({ length: maxDepth }, (_, i) => ring(i + 1)).join('');
+  const nodes = items.map((it) => {
+    const { d, kind, r, x, y, label: L } = it;
+    const glyph = kind === 'gw' ? 'tower' : kind === 'router' ? devIcon(d) : null;
+    const gs = kind === 'gw' ? 22 : 16;
+    const icon = glyph ? `<svg class="node-ic" x="${(x - gs / 2).toFixed(1)}" y="${(y - gs / 2).toFixed(1)}" width="${gs}" height="${gs}" viewBox="0 0 24 24">${ICONS[glyph]}</svg>` : '';
+    const notes = d ? [kind === 'router' ? t('router') : t('end device'),
+      d.offline ? t('offline') : it.lqi != null ? t('{level} signal, LQI {lqi}', { level: lqiLevel(it.lqi).text.toLowerCase(), lqi: it.lqi }) : t('signal not measured'),
+      kindOf(d) === 'unknown' ? t('route unknown') : kindOf(d) === 'guess' ? t('route guessed from signal') : '',
+      failedRouter(d) ? t('did not answer the neighbor table request') : ''].filter(Boolean) : [];
+    const desc = d ? `${it.name}, ${notes.join(', ')}` : 'Gateway';
+    const attrs = d ? `data-action="open-device" data-ieee="${esc(d.ieee)}" tabindex="0" role="button" aria-label="${esc(desc)}"` : '';
+    return `<g class="node n-${kind}${d?.offline ? ' off' : ''}${it.bad ? ' bad' : ''}" data-sa="${it.sa}" ${attrs}><title>${esc(desc)}</title>
+      <circle class="hit" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${Math.max(r + 6, 14)}"/>
+      <circle class="dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}"/>${icon}
+      ${(it.bad || it.warn) && kind !== 'gw' ? `<circle class="flag${it.bad ? '' : ' warn'}" cx="${(x + r * 0.72).toFixed(1)}" cy="${(y - r * 0.72).toFixed(1)}" r="4"/>` : ''}
+      <text class="${L.hidden ? 'lbl hidden' : 'lbl'}" x="${L.x.toFixed(1)}" y="${L.y.toFixed(1)}" text-anchor="${L.anchor}">${esc(it.text)}</text></g>`;
   }).join('');
-  const weak = pairs.filter((p) => p.lqi < 60).length;
-  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${t('Signal map: {n} devices, {links} links, {weak} weak links', { n: (S.devices || []).length, links: pairs.length, weak })}">${lines}${nodes}</svg>`;
+  const weak = items.filter((it) => it.bad).length;
+  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="group" aria-label="${t('Signal map: {n} devices, {weak} need attention', { n: devs.length, weak })}">
+    <g class="rings" aria-hidden="true">${rings}</g><g class="links">${lines}</g><g class="nodes">${nodes}</g></svg>`;
+  const svg = box.firstElementChild;
+  // Hover / focus on a node: highlight its route to the gateway, dim everything else
+  const focusNode = (g) => {
+    svg.querySelectorAll('.hl').forEach((e) => e.classList.remove('hl'));
+    if (!g) { svg.classList.remove('focus'); return; }
+    let sa = Number(g.dataset.sa);
+    const path = new Set([sa]);
+    for (let guard = 0; sa !== 0 && guard < 50; guard++) { sa = parentOf(devByShort(sa)); path.add(sa); }
+    const self = Number(g.dataset.sa);
+    svg.querySelectorAll('.node').forEach((n) => { if (path.has(Number(n.dataset.sa))) n.classList.add('hl'); });
+    svg.querySelectorAll('.link').forEach((l) => {
+      const a = Number(l.dataset.a), b = Number(l.dataset.b);
+      if ((l.classList.contains('main') && path.has(a) && path.has(b)) || a === self || b === self) l.classList.add('hl');
+    });
+    svg.classList.add('focus');
+  };
+  svg.addEventListener('pointerover', (e) => focusNode(e.target.closest('.node')));
+  svg.addEventListener('pointerleave', () => focusNode(null));
+  svg.addEventListener('focusin', (e) => focusNode(e.target.closest('.node')));
+  svg.addEventListener('focusout', () => focusNode(null));
+  svg.addEventListener('keydown', (e) => {
+    const g = e.target.closest('.node[data-action]');
+    if (g && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); actions['open-device'](g); }
+  });
 }
 let mapResizeTimer = null;
 window.addEventListener('resize', () => { clearTimeout(mapResizeTimer); mapResizeTimer = setTimeout(drawMap, 150); });
@@ -1199,6 +1394,7 @@ const actions = {
   'setup-finish'() { S.setupFlow = false; location.hash = '#/devices'; startApp(); },
   'open-pair'() { openDialog('pair'); },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
+  'map-mode'(btn) { S.mapAll = btn.dataset.all === '1'; renderApp(); },
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },
   async 'scan-map'(btn) {
