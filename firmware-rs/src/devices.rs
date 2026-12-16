@@ -799,7 +799,7 @@ pub fn on_frame(f: &Frame) {
         let d = &mut s.devs[i];
         if let Some(n) = direct {
             d.lqi = Some(gw_lqi(n.rssi, n.lqi));
-            d.rssi = Some(n.rssi);
+            d.rssi = (n.rssi < 0).then_some(n.rssi); // 127 = no recent frame from it
             d.parent = 0x0000;
         }
         if interview_due(d) {
@@ -1055,7 +1055,7 @@ fn start_scan_zb() {
             if let Some(i) = s.upsert(nb.ieee, nb.short_addr, map_nwk_type(nb.device_type), &mut changed) {
                 let d = &mut s.devs[i];
                 d.lqi = Some(lqi);
-                d.rssi = Some(nb.rssi);
+                d.rssi = (nb.rssi < 0).then_some(nb.rssi); // 127 = no recent frame from it
                 // In the gateway's neighbor table = linked directly to the gateway (child or adjacent router)
                 d.parent = 0x0000;
             }
