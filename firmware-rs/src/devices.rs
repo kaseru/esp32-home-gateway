@@ -977,6 +977,11 @@ fn lqi_rsp_cb(res: Option<LqiRsp>, seq: u32) {
         router_failed_zb(&mut s);
         return;
     };
+    // The router answered: it is alive (routers without switches never send data otherwise, so the web would say
+    // "not seen since restart")
+    if let Some(i) = s.find_short(router) {
+        s.devs[i].last_seen_us = now_us();
+    }
     for e in rsp.list.iter().filter(|e| e.ext_pan_id == our_pan) {
         add_link(&mut s, router, e.nwk_addr, e.lqi, e.relation);
         if e.device_type == 0 {
