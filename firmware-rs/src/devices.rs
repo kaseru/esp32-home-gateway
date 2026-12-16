@@ -902,11 +902,21 @@ pub fn on_frame(f: &Frame) {
             }
         }
         let d = &mut s.devs[i];
+        let mut measured = None;
         if let Some(n) = direct {
-            d.lqi = Some(gw_lqi(n.rssi, n.lqi));
-            d.rssi = (n.rssi < 0).then_some(n.rssi); // 127 = no recent frame from it
+            if let Some(l) = gw_lqi(n.rssi, n.lqi) {
+                d.lqi = Some(l);
+                d.rssi = (n.rssi < 0 && n.rssi > -128).then_some(n.rssi); // 127 = no recent frame from it
+                measured = Some(l);
+            }
             d.parent = 0x0000;
         }
+        if let Some(l) = measured {
+            // Keep the map in step: a sleeping device is often unmeasured during the scan, so its link is only known now
+            let rel = direct.map_or(1, |n| n.relationship);
+            add_link(&mut s, 0x0000, src, l, rel);
+        }
+        let d = &mut s.devs[i];
         if interview_due(d) {
             send_interview_zb(d);
         } else {
@@ -1169,6 +1179,9 @@ fn start_scan_zb() {
     s.links.clear();
     s.queue.clear();
     s.queue_pos = 0;
+    // Signal last measured by the gateway itself, for neighbors that have not sent anything since (sleeping devices)
+    let last: Vec<(u16, u8, Option<i8>)> =
+        s.devs.iter().filter(|d| d.rssi.is_some()).filter_map(|d| Some((d.short_addr, d.lqi?, d.rssi))).collect();
     for d in s.devs.iter_mut() {
         d.parent = NO_ADDR;
         if d.rssi.is_none() {
@@ -1178,13 +1191,21 @@ fn start_scan_zb() {
     }
     // The gateway's own neighbors: measured directly, including RSSI
     for nb in &nbs {
-        let lqi = gw_lqi(nb.rssi, nb.lqi);
-        add_link(&mut s, 0x0000, nb.short_addr, lqi, nb.relationship);
+        let measured = gw_lqi(nb.rssi, nb.lqi);
+        let prev = last.iter().find(|p| p.0 == nb.short_addr);
+        let (lqi, rssi) = match (measured, prev) {
+            (Some(l), _) => (Some(l), (nb.rssi < 0 && nb.rssi > -128).then_some(nb.rssi)),
+            (None, Some(&(_, l, r))) => (Some(l), r),
+            (None, None) => (None, None),
+        };
+        if let Some(l) = lqi {
+            add_link(&mut s, 0x0000, nb.short_addr, l, nb.relationship);
+        }
         if eui64::is_valid(&nb.ieee) {
             if let Some(i) = s.upsert(nb.ieee, nb.short_addr, map_nwk_type(nb.device_type), &mut changed) {
                 let d = &mut s.devs[i];
-                d.lqi = Some(lqi);
-                d.rssi = (nb.rssi < 0).then_some(nb.rssi); // 127 = no recent frame from it
+                d.lqi = lqi;
+                d.rssi = rssi;
                 // In the gateway's neighbor table = linked directly to the gateway (child or adjacent router)
                 d.parent = 0x0000;
             }
