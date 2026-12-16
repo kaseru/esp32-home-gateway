@@ -1,17 +1,40 @@
-//! Zigbee Gateway trên ESP32-C6, bản Rust.
+//! Zigbee Gateway trên ESP32-C6, bản Rust. Thứ tự khởi động giống bản C (firmware/main/main.c).
 //!
-//! Giai đoạn 1 của plans/RUST_PORT_PLAN.md: khung chạy được trên mạch, in phiên bản,
-//! phân vùng đang chạy và đọc NVS mà bản C đã ghi (chỉ đọc, không sửa gì).
+//! Logic thuần (giải mã ZCL, định dạng lưu NVS, số đo…) nằm ở crate `zgw-core`, test trên máy tính.
+//! Ở đây là phần gọi ESP-IDF và thư viện Zigbee C.
 
 mod app_desc;
+mod auth;
+mod captive_dns;
+mod console;
+mod devices;
+mod httpd;
+mod hw_mon;
+mod nvs;
+mod ota;
+mod sched;
+mod util;
+mod web;
+mod wifi;
+mod zigbee;
 
-use std::collections::BTreeMap;
-use std::ffi::CStr;
-
+use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::sys;
-use log::{error, info, warn};
+use log::{info, warn};
+
+use util::cstr;
 
 const TAG: &str = "MAIN";
+
+fn init_nvs() {
+    let mut err = unsafe { sys::nvs_flash_init() };
+    if err == sys::ESP_ERR_NVS_NO_FREE_PAGES || err == sys::ESP_ERR_NVS_NEW_VERSION_FOUND {
+        warn!(target: TAG, "NVS hỏng hoặc khác phiên bản, xóa và khởi tạo lại");
+        sys::esp!(unsafe { sys::nvs_flash_erase() }).unwrap();
+        err = unsafe { sys::nvs_flash_init() };
+    }
+    sys::esp!(err).unwrap();
+}
 
 fn main() {
     sys::link_patches();
@@ -20,65 +43,24 @@ fn main() {
     let app = unsafe { &*sys::esp_app_get_description() };
     info!(
         target: TAG,
-        "Zigbee Gateway (Rust) phiên bản {} (build {} {}), project {}",
+        "Zigbee Gateway phiên bản {} (build {} {}, bản Rust)",
         cstr(&app.version),
         cstr(&app.date),
-        cstr(&app.time),
-        cstr(&app.project_name)
+        cstr(&app.time)
     );
 
-    let running = unsafe { sys::esp_ota_get_running_partition() };
-    if !running.is_null() {
-        info!(target: TAG, "Đang chạy từ phân vùng {}", cstr(unsafe { &(*running).label }));
-    }
+    let p = Peripherals::take().expect("peripherals");
+    sched::start();
+    ota::boot_check();
+    init_nvs();
+    auth::init();
+    devices::init();
+    hw_mon::start();
+    wifi::start(p.modem);
+    web::start();
+    console::start();
 
-    match init_nvs() {
-        Ok(()) => log_nvs(),
-        Err(e) => error!(target: TAG, "Không mở được NVS ({e}), bỏ qua đọc cài đặt"),
-    }
-
-    info!(target: TAG, "Khung Rust chạy xong bước khởi động");
-}
-
-/// Mở NVS. Khác bản mẫu của esp-idf-svc: không bao giờ tự xoá NVS, vì trong đó có mạng Zigbee
-/// và danh sách thiết bị. Lỗi thì báo và chạy tiếp.
-fn init_nvs() -> Result<(), sys::EspError> {
-    sys::esp!(unsafe { sys::nvs_flash_init() })
-}
-
-/// In số khoá theo từng namespace và mức dùng NVS. Chỉ in tên, không in giá trị (có mật khẩu).
-fn log_nvs() {
-    let mut stats = sys::nvs_stats_t::default();
-    if unsafe { sys::nvs_get_stats(std::ptr::null(), &mut stats) } == sys::ESP_OK {
-        info!(
-            target: TAG,
-            "NVS: dùng {}/{} ô, {} namespace",
-            stats.used_entries, stats.total_entries, stats.namespace_count
-        );
-    }
-
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut it: sys::nvs_iterator_t = std::ptr::null_mut();
-    let part = c"nvs";
-    let mut res = unsafe { sys::nvs_entry_find(part.as_ptr(), std::ptr::null(), sys::nvs_type_t_NVS_TYPE_ANY, &mut it) };
-    while res == sys::ESP_OK {
-        let mut info = sys::nvs_entry_info_t::default();
-        unsafe { sys::nvs_entry_info(it, &mut info) };
-        *counts.entry(cstr(&info.namespace_name).to_string()).or_default() += 1;
-        res = unsafe { sys::nvs_entry_next(&mut it) };
-    }
-    unsafe { sys::nvs_release_iterator(it) };
-
-    if counts.is_empty() {
-        warn!(target: TAG, "NVS trống: chưa có cài đặt nào");
-    }
-    for (ns, n) in &counts {
-        info!(target: TAG, "NVS namespace {ns}: {n} khoá");
-    }
-}
-
-/// Đọc chuỗi C trong mảng cố định (tên phân vùng, phiên bản…).
-fn cstr(buf: &[core::ffi::c_char]) -> &str {
-    let bytes = unsafe { &*(buf as *const [core::ffi::c_char] as *const [u8]) };
-    CStr::from_bytes_until_nul(bytes).ok().and_then(|s| s.to_str().ok()).unwrap_or("?")
+    // Zigbee chạy thì điện thoại không vào được WiFi cài đặt, nên chờ cài WiFi xong mới bật
+    wifi::wait_setup_done();
+    zigbee::start();
 }

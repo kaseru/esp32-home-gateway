@@ -11,6 +11,17 @@ fn main() {
     println!("cargo:rustc-env=FW_VERSION={ver}");
     println!("cargo:rustc-env=FW_BUILD_DATE={date}");
     println!("cargo:rustc-env=FW_BUILD_TIME={time}");
+    // Đóng gói thư mục web/ (nén gzip, ETag) thành web_files.rs trong OUT_DIR, dùng chung script với bản C
+    let out = std::env::var("OUT_DIR").unwrap();
+    let ok = Command::new("python3")
+        .args(["../tools/pack_web.py", "../web", "--rust", &out])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    assert!(ok, "Đóng gói web/ lỗi (cần python3)");
+    println!("cargo:rerun-if-changed=../web");
+    println!("cargo:rerun-if-changed=../tools/pack_web.py");
+
     // Build lại khi có commit mới hoặc sửa file nguồn
     println!("cargo:rerun-if-changed=../.git/HEAD");
     println!("cargo:rerun-if-changed=../.git/index");

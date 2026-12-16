@@ -25,6 +25,17 @@ opt-level = "z"
 [dependencies]
 log = "0.4"
 esp-idf-svc = { version = "0.54", features = ["experimental"] }
+serde_json = "1"
+zgw-core = { path = "../crates/zgw-core" }
 
 [build-dependencies]
 embuild = "0.33"
+
+# Component ESP-IDF tải về qua IDF component manager.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/esp-zigbee-lib", version = "~2.1.1" }
+bindings_header = "src/zb/bindings.h"
+bindings_module = "zb"
+
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "espressif/mdns", version = "^1.8" }

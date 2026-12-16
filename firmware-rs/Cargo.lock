@@ -1686,12 +1686,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zgw-core"
+version = "0.1.0"
+
+[[package]]
 name = "zigbee_gateway"
 version = "0.1.0"
 dependencies = [
  "embuild",
  "esp-idf-svc",
  "log",
+ "serde_json",
+ "zgw-core",
 ]
 
 [[package]]

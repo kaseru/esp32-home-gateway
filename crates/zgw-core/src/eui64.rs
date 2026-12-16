@@ -1,0 +1,52 @@
+//! Địa chỉ IEEE (EUI-64). Zigbee lưu little-endian; chuỗi hiển thị viết byte cao trước, vd "a4:c1:38:..".
+
+pub fn format(le: &[u8; 8]) -> String {
+    let mut s = String::with_capacity(23);
+    for (i, b) in le.iter().rev().enumerate() {
+        if i > 0 {
+            s.push(':');
+        }
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// Đọc chuỗi "aa:bb:..:hh" (8 byte, byte cao trước) thành mảng little-endian.
+pub fn parse(s: &str) -> Option<[u8; 8]> {
+    let mut out = [0u8; 8];
+    let mut n = 0;
+    for part in s.split(':') {
+        if n >= 8 || part.is_empty() || part.len() > 2 {
+            return None;
+        }
+        out[7 - n] = u8::from_str_radix(part, 16).ok()?;
+        n += 1;
+    }
+    (n == 8).then_some(out)
+}
+
+pub fn is_zero(le: &[u8; 8]) -> bool {
+    le.iter().all(|&b| b == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip() {
+        let le = [0x6d, 0x29, 0xde, 0x17, 0x46, 0x54, 0xc1, 0xa4];
+        let s = format(&le);
+        assert_eq!(s, "a4:c1:54:46:17:de:29:6d");
+        assert_eq!(parse(&s), Some(le));
+    }
+
+    #[test]
+    fn rejects_bad() {
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("a4:c1:54:46:17:de:29"), None);
+        assert_eq!(parse("a4:c1:54:46:17:de:29:6d:00"), None);
+        assert_eq!(parse("zz:c1:54:46:17:de:29:6d"), None);
+        assert_eq!(parse("a4c:1:54:46:17:de:29:6d"), None);
+    }
+}

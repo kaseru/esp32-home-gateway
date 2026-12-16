@@ -1,0 +1,214 @@
+//! Định dạng dữ liệu lưu trong NVS, giữ nguyên byte như bản C để nạp qua lại không mất gì.
+//!
+//! - Namespace "zbdev", key "devs" (phiên bản "ver" = 1): mảng bản ghi 111 byte, struct C `__attribute__((packed))`:
+//!   ieee[8], short_addr u16 LE, name[32], manufacturer[33], model[33], power_source u8, type u8, interviewed u8.
+//! - Key "eps" (phiên bản "eps_ver" = 1): mảng bản ghi 121 byte: ieee[8], ep_count u8, eps[4] mỗi cái 28 byte
+//!   (ep u8, n_in u8, n_out u8, 1 byte đệm, cl[12] u16 LE).
+//! - Namespace "auth", key "sess": 4 phiên, mỗi phiên 40 byte: token[33] (chuỗi hex có ký tự kết thúc),
+//!   3 byte đệm, last_used_s u32 LE.
+
+use crate::device::{DevType, Device, Ep, DEV_MAX, EP_CL_MAX, EP_MAX};
+
+pub const DEVS_VERSION: u8 = 1;
+pub const EPS_VERSION: u8 = 1;
+pub const DEV_REC: usize = 111;
+pub const EP_REC: usize = 28;
+pub const EPS_REC: usize = 9 + EP_MAX * EP_REC;
+
+fn put_str(out: &mut Vec<u8>, s: &str, size: usize) {
+    let b = s.as_bytes();
+    let n = b.len().min(size - 1);
+    out.extend_from_slice(&b[..n]);
+    out.resize(out.len() + size - n, 0);
+}
+
+fn get_str(b: &[u8]) -> String {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into_owned()
+}
+
+/// Danh sách thiết bị → blob "devs".
+pub fn encode_devs(devs: &[Device]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(devs.len() * DEV_REC);
+    for d in devs {
+        out.extend_from_slice(&d.ieee);
+        out.extend_from_slice(&d.short_addr.to_le_bytes());
+        put_str(&mut out, &d.name, 32);
+        put_str(&mut out, &d.manufacturer, 33);
+        put_str(&mut out, &d.model, 33);
+        out.push(d.power_source);
+        out.push(d.dev_type as u8);
+        out.push(d.interviewed as u8);
+    }
+    out
+}
+
+/// Blob "devs" → danh sách thiết bị (phần chỉ có trong RAM để mặc định). Sai độ dài thì trả None.
+pub fn decode_devs(b: &[u8]) -> Option<Vec<Device>> {
+    if b.len() % DEV_REC != 0 || b.len() / DEV_REC > DEV_MAX {
+        return None;
+    }
+    Some(
+        b.chunks_exact(DEV_REC)
+            .map(|r| {
+                let mut d = Device::new(r[0..8].try_into().unwrap(), u16::from_le_bytes([r[8], r[9]]));
+                d.name = get_str(&r[10..42]);
+                d.manufacturer = get_str(&r[42..75]);
+                d.model = get_str(&r[75..108]);
+                d.power_source = r[108];
+                d.dev_type = DevType::from_u8(r[109]);
+                d.interviewed = r[110] != 0;
+                d
+            })
+            .collect(),
+    )
+}
+
+/// Endpoint của các thiết bị đã hỏi xong → blob "eps".
+pub fn encode_eps(devs: &[Device]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for d in devs.iter().filter(|d| d.eps_done) {
+        out.extend_from_slice(&d.ieee);
+        let n = d.eps.len().min(EP_MAX);
+        out.push(n as u8);
+        for i in 0..EP_MAX {
+            let e = d.eps.get(i).filter(|_| i < n).copied().unwrap_or_default();
+            out.extend_from_slice(&[e.ep, e.n_in, e.n_out, 0]);
+            for c in e.cl {
+                out.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+/// Blob "eps" → danh sách (ieee, endpoint). Bản ghi hỏng bị bỏ.
+pub fn decode_eps(b: &[u8]) -> Option<Vec<([u8; 8], Vec<Ep>)>> {
+    if b.len() % EPS_REC != 0 {
+        return None;
+    }
+    Some(
+        b.chunks_exact(EPS_REC)
+            .filter(|r| r[8] as usize <= EP_MAX)
+            .map(|r| {
+                let ieee: [u8; 8] = r[0..8].try_into().unwrap();
+                let eps = (0..r[8] as usize)
+                    .map(|i| {
+                        let e = &r[9 + i * EP_REC..9 + (i + 1) * EP_REC];
+                        let mut cl = [0u16; EP_CL_MAX];
+                        for (k, c) in cl.iter_mut().enumerate() {
+                            *c = u16::from_le_bytes([e[4 + 2 * k], e[5 + 2 * k]]);
+                        }
+                        Ep { ep: e[0], n_in: e[1], n_out: e[2], cl }
+                    })
+                    .collect();
+                (ieee, eps)
+            })
+            .collect(),
+    )
+}
+
+pub const SESSIONS: usize = 4;
+pub const TOKEN_LEN: usize = 32;
+const SESSION_REC: usize = 40;
+
+/// Phiên đăng nhập web.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Session {
+    /// Chuỗi hex 32 ký tự, rỗng = ô trống
+    pub token: String,
+    /// Giây chạy tích lũy qua các lần khởi động lúc dùng gần nhất
+    pub last_used_s: u32,
+}
+
+pub fn encode_sessions(s: &[Session; SESSIONS]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(SESSIONS * SESSION_REC);
+    for x in s {
+        put_str(&mut out, &x.token, TOKEN_LEN + 1);
+        out.extend_from_slice(&[0, 0, 0]);
+        out.extend_from_slice(&x.last_used_s.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_sessions(b: &[u8]) -> Option<[Session; SESSIONS]> {
+    if b.len() != SESSIONS * SESSION_REC {
+        return None;
+    }
+    let mut out: [Session; SESSIONS] = Default::default();
+    for (o, r) in out.iter_mut().zip(b.chunks_exact(SESSION_REC)) {
+        o.token = get_str(&r[..TOKEN_LEN + 1]);
+        o.last_used_s = u32::from_le_bytes(r[36..40].try_into().unwrap());
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::CL_ONOFF;
+
+    #[test]
+    fn devs_layout_matches_c() {
+        let mut d = Device::new([1, 2, 3, 4, 5, 6, 7, 8], 0x1DD1);
+        d.name = "Phòng khách".into();
+        d.manufacturer = "_TZ3000_nkkl7uzv".into();
+        d.model = "TS0207".into();
+        d.power_source = 4;
+        d.dev_type = DevType::Router;
+        d.interviewed = true;
+        let b = encode_devs(&[d.clone()]);
+        assert_eq!(b.len(), DEV_REC);
+        assert_eq!(&b[8..10], &[0xD1, 0x1D]);
+        assert_eq!(&b[10..10 + d.name.len()], d.name.as_bytes());
+        assert_eq!(b[42], b'_');
+        assert_eq!(b[75], b'T');
+        assert_eq!(&b[108..], &[4, 1, 1]);
+        let back = decode_devs(&b).unwrap();
+        assert_eq!(back[0].name, d.name);
+        assert_eq!(back[0].model, "TS0207");
+        assert_eq!(back[0].dev_type, DevType::Router);
+        assert!(back[0].interviewed);
+        assert_eq!(back[0].parent, crate::device::NO_ADDR);
+        assert!(decode_devs(&b[..110]).is_none());
+    }
+
+    #[test]
+    fn long_strings_are_cut() {
+        let mut d = Device::new([0; 8], 1);
+        d.model = "x".repeat(50);
+        let b = encode_devs(&[d]);
+        assert_eq!(b.len(), DEV_REC);
+        assert_eq!(decode_devs(&b).unwrap()[0].model.len(), 32);
+    }
+
+    #[test]
+    fn eps_roundtrip() {
+        let mut d = Device::new([7; 8], 2);
+        let mut e = Ep::new(1);
+        e.set_clusters(&[0, CL_ONOFF], &[0x19]);
+        d.eps = vec![e, Ep::new(2)];
+        d.eps_done = true;
+        let other = Device::new([8; 8], 3); // chưa hỏi endpoint: không lưu
+        let b = encode_eps(&[d.clone(), other]);
+        assert_eq!(b.len(), EPS_REC);
+        assert_eq!(&b[9..13], &[1, 2, 1, 0]);
+        assert_eq!(&b[13..15], &[0, 0]);
+        assert_eq!(&b[15..17], &[6, 0]);
+        let back = decode_eps(&b).unwrap();
+        assert_eq!(back[0].0, [7; 8]);
+        assert_eq!(back[0].1, d.eps);
+    }
+
+    #[test]
+    fn sessions_roundtrip() {
+        let mut s: [Session; SESSIONS] = Default::default();
+        s[1] = Session { token: "0123456789abcdef0123456789abcdef".into(), last_used_s: 123456 };
+        let b = encode_sessions(&s);
+        assert_eq!(b.len(), 160);
+        assert_eq!(b[40], b'0');
+        assert_eq!(b[72], 0);
+        assert_eq!(&b[76..80], &123456u32.to_le_bytes());
+        assert_eq!(decode_sessions(&b).unwrap(), s);
+    }
+}

@@ -52,8 +52,11 @@ sau mỗi lần cắm lại.
 
 ### Bản Rust (đang chuyển, xem `plans/RUST_PORT_PLAN.md`)
 
-`firmware-rs/` là bản Rust đang viết dần, chưa dùng thay bản C được. Dùng chung bảng phân vùng và NVS với bản C, nên
-nạp qua lại không mất cài đặt hay mạng Zigbee. Cần toolchain `esp` cài bằng `espup` và ESP-IDF v5.5.1 ở `~/esp/esp-idf`.
+`firmware-rs/` là bản Rust, đủ chức năng như bản C (WiFi, web, OTA, Zigbee, thiết bị, bản đồ sóng), đang chạy thử
+dài ngày. Dùng chung bảng phân vùng, NVS và giao diện web với bản C, nên nạp qua lại (kể cả qua web OTA) không mất cài
+đặt hay mạng Zigbee. Phần gọi ESP-IDF và thư viện Zigbee C nằm ở `firmware-rs/src/`; logic thuần (giải mã ZCL, định
+dạng lưu NVS, số đo) ở `crates/zgw-core/`, test trên máy bằng `cd crates/zgw-core && cargo test`. Cần toolchain `esp`
+cài bằng `espup` và ESP-IDF v5.5.1 ở `~/esp/esp-idf`.
 
 ```bash
 cd firmware-rs
@@ -61,7 +64,8 @@ tools/build.sh          # ra build/zigbee_gateway.bin (tên project giống bả
 tools/flash.sh          # nạp USB: bootloader, bảng phân vùng, otadata, app vào ota_0
 ```
 
-Quay lại bản C: `cd firmware && idf.py -p /dev/ttyACM0 flash`.
+Nạp qua web: `python3 tools/ota_upload.py --host zgw.local --file firmware-rs/build/zigbee_gateway.bin`.
+Quay lại bản C: nạp `firmware/build/zigbee_gateway.bin` qua web, hoặc `cd firmware && idf.py -p /dev/ttyACM0 flash`.
 
 ## Cài đặt gateway (trên web)
 

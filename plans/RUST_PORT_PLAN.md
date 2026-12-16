@@ -23,7 +23,8 @@ ghép không phải ghép lại, cài đặt WiFi và mật khẩu web giữ ngu
 - Repo `kaseru/esp32-smart-home` đã chạy Rust trên ESP-IDF v5.5.1 với `esp-idf-svc`. Mẫu dùng lại được: cấu hình
   cargo, cách thêm component ESP-IDF từ xa và sinh lớp nối cho header C, cách nạp kèm bảng phân vùng, OTA, các dòng
   sdkconfig để tiết kiệm RAM.
-- `plans/SWITCH_SOCKET_PLAN.md` (công tắc, ổ cắm) chưa làm. Plan này làm trước, công tắc và ổ cắm viết bằng Rust sau.
+- Công tắc và ổ cắm (`plans/SWITCH_SOCKET_PLAN.md`) đã làm trên bản C (commit 1dc1218): hỏi endpoint, bật/tắt từ
+  web, báo trạng thái, đo điện. Giai đoạn 5 chuyển cả phần này.
 
 ## Ràng buộc chung
 
@@ -42,7 +43,7 @@ ghép không phải ghép lại, cài đặt WiFi và mật khẩu web giữ ngu
 - Không thay thư viện Zigbee của Espressif bằng stack Rust (zigbee-rs…). Có thể xét lại khi zigbee-rs có bản
   coordinator chạy độc lập trên C6.
 - Không sửa giao diện web, không đổi API.
-- Không thêm tính năng mới trong lúc chuyển: công tắc, ổ cắm, Tuya EF00 làm sau.
+- Không thêm tính năng mới trong lúc chuyển (Tuya EF00 làm sau). Công tắc, ổ cắm đã có ở bản C nên chuyển luôn.
 - Không làm Rust thuần không dùng ESP-IDF (esp-hal, esp-radio).
 - Không cố giảm RAM trong lúc chuyển. Giảm RAM là việc riêng, xem mục rủi ro.
 
@@ -67,7 +68,7 @@ bảng phân vùng và các dòng sdkconfig của bản C. Có script build và 
 **Cách kiểm tra:** build không cảnh báo. Nạp USB, log in ra phiên bản và số khoá đọc được trong NVS. Nạp lại bản C
 thì chạy như cũ, không mất gì.
 
-### 2. WiFi, cài đặt lần đầu, mDNS
+### 2. WiFi, cài đặt lần đầu, mDNS (xong 2026-12-16, còn thử chế độ cài đặt)
 
 **Việc làm:** chuyển WiFi sang Rust: điểm phát cài đặt khi chưa có WiFi (kèm DNS dẫn về trang cài đặt), vào WiFi nhà
 bằng cài đặt có sẵn trong NVS, tự chuyển sang điểm phát mạnh hơn, mDNS `zgw.local`. Hành vi giống bản C.
@@ -75,7 +76,7 @@ bằng cài đặt có sẵn trong NVS, tự chuyển sang điểm phát mạnh 
 **Cách kiểm tra:** nạp USB. Mạch tự vào WiFi nhà và nối vào điểm phát gần (sóng trên -67 dBm), `zgw.local` phân giải
 được. Xoá cài đặt WiFi thì mạch phát điểm cài đặt, điện thoại vào được và lưu được WiFi.
 
-### 3. Web server, đăng nhập, OTA, thông tin phần cứng
+### 3. Web server, đăng nhập, OTA, thông tin phần cứng (xong 2026-12-16)
 
 **Việc làm:** chuyển web server, đăng nhập bằng cookie, giới hạn đăng nhập sai, nạp firmware qua web (kèm quay lại
 bản cũ khi lỗi), thông tin hệ thống (CPU, RAM, nhiệt độ chip, flash, NVS) và dòng lệnh qua cổng USB. Các API Zigbee
@@ -85,7 +86,7 @@ tạm trả trạng thái "chưa bật Zigbee".
 nạp được bản Rust mới. Nạp một bản hỏng (không đánh dấu chạy tốt) thì tự quay lại bản trước. Nạp từ bản C sang bản
 Rust qua web được.
 
-### 4. Lớp nối thư viện Zigbee
+### 4. Lớp nối thư viện Zigbee (xong 2026-12-16, còn thử ghép thiết bị mới)
 
 **Việc làm:** sinh lớp nối Rust cho header của thư viện Zigbee. Viết một module an toàn bên trên: khởi động mạng
 coordinator theo cài đặt có sẵn trong NVS, mở ghép nối có hẹn giờ, nhận sự kiện (thiết bị vào, rời mạng, gói ZCL
@@ -95,16 +96,29 @@ task như bản C đang làm.
 **Cách kiểm tra:** nạp bản Rust lên mạch đang có mạng. Log in đúng kênh 15, PAN 0x327A, không tạo mạng mới. Repeater
 và cảm biến gửi gói lên, log in ra. Mở ghép nối thì ghép được một thiết bị đã reset.
 
-### 5. Danh sách thiết bị, số đo, bản đồ sóng
+### 5. Danh sách thiết bị, số đo, bản đồ sóng (xong 2026-12-16, còn thử công tắc, ổ cắm thật)
 
 **Việc làm:** chuyển phần thiết bị: lưu và đọc danh sách thiết bị trong NVS theo đúng định dạng của bản C, đọc hãng
 và model, giải mã báo cáo nhiệt độ, độ ẩm, pin, các bước bind cho cảm biến, quét bản đồ sóng 5 phút một lần, quy đổi
-LQI, bộ đệm gói thô cho API frames, đẩy sự kiện qua WebSocket. Phần giải mã ZCL có test chạy trên máy tính, dùng các
-gói thật đã ghi lại.
+LQI, bộ đệm gói thô cho API frames, đẩy sự kiện qua WebSocket. Công tắc, ổ cắm: hỏi endpoint, bind, cài báo cáo,
+bật/tắt từ web, đo điện. Phần giải mã ZCL có test chạy trên máy tính, dùng các gói thật đã ghi lại.
 
 **Cách kiểm tra:** test giải mã chạy qua trên máy. Trên mạch: trang Thiết bị hiện đủ thiết bị kèm tên đã đặt. Nhiệt
 độ, độ ẩm, pin khớp với bản C trong một chu kỳ báo. Bản đồ sóng có repeater làm cha của cảm biến. Đưa cảm biến sang
 phòng khác thì sóng đổi trong 5 phút.
+
+**Kết quả 2026-12-16:** cả giai đoạn 2–5 viết xong trong một lượt (`firmware-rs/src/`, logic thuần ở
+`crates/zgw-core/`, 25 test chạy trên máy). Thử trên mạch:
+- Nạp qua web C → Rust, Rust → Rust, Rust → C, C → Rust đều được. Reset lúc bản mới chưa xác nhận thì bootloader
+  quay về bản trước. File không phải firmware, file hỏng checksum đều bị từ chối.
+- Vào WiFi nhà, `zgw.local`, đăng nhập bằng mật khẩu cũ, sai mật khẩu, thiếu header `X-Requested-With`, ETag/304,
+  gzip, WebSocket đẩy sự kiện, quét WiFi, mở/đóng ghép, đổi tên thiết bị: trả lời giống bản C.
+- Zigbee dùng lại mạng cũ (kênh 15, PAN 0x327A), đọc 2 thiết bị đã lưu, hỏi endpoint của repeater, bản đồ sóng đủ 3
+  liên kết (repeater là cha của cảm biến). Cảm biến báo nhiệt độ, gateway đọc lại số đo khi nó thức.
+- RAM trống khoảng 196 KB / 373 KB (thấp nhất 175 KB), CPU khoảng 1 %. Firmware 1,66 MB (bản C 1,49 MB).
+
+Chưa thử được, cần người làm: chế độ cài đặt (xoá WiFi, điện thoại vào `ZGW-xxxx`), ghép một thiết bị đã reset, công
+tắc / ổ cắm thật (chưa có thiết bị), console (chỉ nhận lệnh qua UART0, cổng USB chỉ in log, giống bản C).
 
 ### 6. 👤 Người làm: chạy thử dài ngày và so sánh
 
