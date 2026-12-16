@@ -2294,8 +2294,7 @@ function connectWs() {
     } else if (ev.type === 'traffic') {
       onTraffic(ev.src, ev.dst);
     } else if (ev.type === 'map') {
-      loadMap();
-      if (!S.map?.scanning) loadDevices(); // scan finished: per-device signal has been updated
+      loadMap(); // when the scan has finished, it also reloads the devices (new parents and signal)
     } else if (ev.type === 'wifi' && S.status) {
       S.status.wifi = ev.wifi; if (S.route === 'settings') renderApp();
     }
@@ -2305,6 +2304,22 @@ function connectWs() {
 
 /* ---------- Load devices / map ---------- */
 let devLoading = false, mapLoading = false;
+// Each rescan (every 5 min) starts by clearing links, parents and LQI, then rebuilds them router by router. Keep
+// showing the last finished scan until the new one is done, so the map and signal badges do not fall apart meanwhile.
+// The copy is taken only from a finished map plus a device list fetched after it (see loadMap), never mid-scan.
+let mapStable = null; // { links, failed, devs: Map(ieee → { parent, lqi }) }
+function keepFinishedMap() {
+  if (!S.map || S.map.scanning || !S.devices) return;
+  mapStable = { links: S.map.links, failed: S.map.failed, devs: new Map(S.devices.map((d) => [d.ieee, { parent: d.parent, lqi: d.lqi }])) };
+}
+function holdMapDuringScan() {
+  if (!S.map?.scanning || !S.devices || !mapStable) return; // first scan after boot: nothing older to show
+  S.map.links = mapStable.links; S.map.failed = mapStable.failed;
+  for (const d of S.devices) {
+    const o = mapStable.devs.get(d.ieee);
+    if (o) { d.parent = o.parent; d.lqi = o.lqi; }
+  }
+}
 async function loadDevices() {
   if (devLoading || S.status?.zigbee?.state !== 'running') return;
   devLoading = true;
@@ -2317,6 +2332,8 @@ async function loadDevices() {
       const { e } = findEp(ieee, Number(ep));
       if (e) e.on = p.want;
     }
+    if (!mapStable) keepFinishedMap();
+    holdMapDuringScan();
   } catch (e) { S.devicesError = e.message; }
   devLoading = false;
   if (S.dialog === 'device') { refreshDeviceLive(); refreshRemoteActions(); return; } // don't redraw the whole dialog while the name is being edited
@@ -2325,8 +2342,17 @@ async function loadDevices() {
 async function loadMap() {
   if (mapLoading || S.status?.zigbee?.state !== 'running') return;
   mapLoading = true;
-  try { S.map = await api('GET', '/api/zigbee/map'); S.mapError = ''; } catch (e) { S.mapError = e.message; }
+  const wasScanning = !!S.map?.scanning;
+  try { S.map = await api('GET', '/api/zigbee/map'); S.mapError = ''; holdMapDuringScan(); } catch (e) { S.mapError = e.message; }
   mapLoading = false;
+  // Scan just finished: fetch the devices' new parents and signal first, then draw the new map once
+  if (wasScanning && S.map && !S.map.scanning) {
+    while (devLoading) await new Promise((ok) => setTimeout(ok, 100));
+    await loadDevices();
+    keepFinishedMap();
+    return;
+  }
+  keepFinishedMap();
   if (S.route === 'devices' && !S.dialog) renderApp();
   if (S.map?.scanning) setTimeout(loadMap, 3000);
 }
