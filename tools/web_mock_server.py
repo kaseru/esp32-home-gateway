@@ -70,6 +70,7 @@ def set_scenario(name):
             devices=mesh_devices(name),
             map_scanned=time.time() - 600 if name in ("mesh", "joined") else 0,
             fw={"version": "ecd719f", "build": "Dec 15 2026 19:40:12", "partition": "ota_0"},
+            led={"mode": "status" if name == "mesh" else "boot", "level": "medium"},
         )
 
 
@@ -220,6 +221,7 @@ def status():
                                      "wifi_dbm": [{"channel": 15, "dbm": -42.3}, {"channel": 20, "dbm": -78.6},
                                                   {"channel": 25, "dbm": None}, {"channel": 11, "dbm": -88.1}]},
                    "channel_move": move_json(s)},
+        "led": s["led"],
     }
 
 
@@ -460,6 +462,16 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(202)
         if url.path == "/api/reboot":
             return self._json(202)
+        if url.path == "/api/led":
+            led = dict(STATE["led"])
+            if "mode" in body:
+                led["mode"] = body["mode"]
+            if "level" in body:
+                led["level"] = body["level"]
+            if led["mode"] not in ("off", "boot", "status") or led["level"] not in ("low", "medium", "high"):
+                return self._json(400, {"error": "Invalid LED setting"})
+            STATE["led"] = led
+            return self._json(200, {"led": led})
         return self._json(404, {"error": "API not found"})
 
     def _ws(self):

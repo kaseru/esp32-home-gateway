@@ -141,6 +141,11 @@ pub fn info() -> Info {
     i
 }
 
+/// Pairing is open right now (cheaper than `info()`, for the status LED).
+pub fn permit_open() -> bool {
+    INFO.lock().unwrap().permit_deadline_us > now_us()
+}
+
 pub fn running() -> bool {
     INFO.lock().unwrap().info.state == State::Running
 }

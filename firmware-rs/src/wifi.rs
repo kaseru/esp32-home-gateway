@@ -411,6 +411,12 @@ pub fn start(modem: Modem) {
     }
 }
 
+/// (connected to the home WiFi, setup WiFi broadcasting). Cheap enough for the status LED to call often.
+pub fn link() -> (bool, bool) {
+    let st = ST.lock().unwrap();
+    (st.state == State::Connected, st.ap_active)
+}
+
 pub fn status() -> Status {
     let connected = ST.lock().unwrap().state == State::Connected;
     let ap = if connected { ap_info() } else { None };

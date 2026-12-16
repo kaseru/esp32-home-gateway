@@ -298,7 +298,11 @@ fn h_status(r: &mut Req) -> R {
         m.insert("nvs_used".into(), used.into());
         m.insert("nvs_total".into(), total.into());
     }
-    send_json(r, 200, &json!({ "firmware": fw, "system": sys_o, "wifi": wifi_json(), "zigbee": zigbee_json() }))
+    send_json(
+        r,
+        200,
+        &json!({ "firmware": fw, "system": sys_o, "wifi": wifi_json(), "zigbee": zigbee_json(), "led": led_json() }),
+    )
 }
 
 fn h_wifi_scan(r: &mut Req) -> R {
@@ -717,6 +721,36 @@ fn h_ota(r: &mut Req) -> R {
     ok(r, 200)
 }
 
+fn led_json() -> Value {
+    let (mode, level) = crate::led::config();
+    json!({ "mode": mode.as_str(), "level": level.as_str() })
+}
+
+/// {mode?, level?}: save the LED settings; {identify: true}: blink the LED so the board can be found.
+fn h_led(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    if v.get("identify").and_then(Value::as_bool) == Some(true) {
+        crate::led::identify(5000);
+    }
+    if v.get("mode").is_some() || v.get("level").is_some() {
+        let (cur_mode, cur_level) = crate::led::config();
+        let mode = match jstr(&v, "mode") {
+            None => Some(cur_mode),
+            Some(s) => zgw_core::led::Mode::parse(s),
+        };
+        let level = match jstr(&v, "level") {
+            None => Some(cur_level),
+            Some(s) => zgw_core::led::Level::parse(s),
+        };
+        let (Some(mode), Some(level)) = (mode, level) else { return err(r, 400, "Invalid LED setting") };
+        if crate::led::set(mode, level).is_err() {
+            return err(r, 500, "Could not save the LED setting");
+        }
+    }
+    send_json(r, 200, &json!({ "led": led_json() }))
+}
+
 fn h_reboot(r: &mut Req) -> R {
     require_auth!(r);
     let _ = body!(r);
@@ -781,6 +815,7 @@ pub fn start() {
         (c"/api/zigbee/channel", POST, h_channel, false),
         (c"/api/zigbee/beacons", GET, h_beacons, false),
         (c"/api/reboot", POST, h_reboot, false),
+        (c"/api/led", POST, h_led, false),
         (c"/api/ota", POST, h_ota, false),
         (c"/api/devices", GET, h_devices, false),
         (c"/api/devices/name", POST, h_device_name, false),

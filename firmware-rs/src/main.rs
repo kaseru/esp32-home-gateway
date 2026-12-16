@@ -11,6 +11,7 @@ mod console;
 mod devices;
 mod httpd;
 mod hw_mon;
+mod led;
 mod nvs;
 mod ota;
 mod sched;
@@ -54,6 +55,7 @@ fn main() {
     sched::start();
     ota::boot_check();
     init_nvs();
+    led::start(); // boot blinks: shows the board has power and the firmware runs
     auth::init();
     devices::init();
     hw_mon::start();

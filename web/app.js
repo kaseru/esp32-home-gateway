@@ -15,6 +15,7 @@ const ICONS = {
   settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
   cpu: '<path d="M12 20v2"/><path d="M12 2v2"/><path d="M17 20v2"/><path d="M17 2v2"/><path d="M2 12h2"/><path d="M2 17h2"/><path d="M2 7h2"/><path d="M20 12h2"/><path d="M20 17h2"/><path d="M20 7h2"/><path d="M7 20v2"/><path d="M7 2v2"/><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  lightbulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>',
   logout: '<path d="m16 17 5-5-5-5"/><path d="M21 12H9"/><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>',
   loader: '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
@@ -1195,7 +1196,47 @@ function pageSettings() {
       <button class="btn btn-ghost" data-action="open-reboot">${ic('power')}${t('Restart')}</button>
     </div>
   </section>`;
-  return head + `<div class="grid-2"><div class="stack">${wifiGroup}</div><div class="stack">${secGroup}</div></div>${sysGroup}`;
+  return head + `<div class="grid-2"><div class="stack">${wifiGroup}</div><div class="stack">${secGroup}${ledGroup(st.led)}</div></div>${sysGroup}`;
+}
+
+/* ---------- Status LED ---------- */
+const LED_MODES = [['boot', 'Boot blink'], ['status', 'Status'], ['off', 'Off']];
+const LED_MODE_HINT = { boot: 'Blinks green at power-on, then stays dark', status: 'Blinks green at power-on, then shows the gateway status in colour', off: 'Never lights up, not even at power-on' };
+const LED_LEVELS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
+const LED_LEGEND = [['success', 'Steady green', 'Working normally'], ['info', 'Blue blinking', 'Pairing is open'],
+  ['error', 'Red blinking', 'Lost the home WiFi'], ['warning', 'Yellow blinking', 'Broadcasting the setup WiFi']];
+function ledSeg(list, cur, key, label, disabled = false) {
+  return `<div class="seg" role="group" aria-label="${label}">${list.map(([v, l]) =>
+    `<button type="button" data-action="led-set" data-${key}="${v}" aria-pressed="${cur === v}" ${disabled ? 'disabled' : ''}>${t(l)}</button>`).join('')}</div>`;
+}
+function ledGroup(led) {
+  if (!led) return ''; // C firmware: no LED control
+  const legend = led.mode === 'status' ? `<div class="row row-top"><dt>${t('Colours')}</dt><dd><ul class="led-legend">${LED_LEGEND.map(([c, name, what]) =>
+    `<li><span class="led-dot led-${c}" aria-hidden="true"></span><span><span class="led-name">${t(name)}</span> <span class="muted">· ${t(what)}</span></span></li>`).join('')}</ul></dd></div>` : '';
+  return `<section class="card" aria-labelledby="g-led">
+    <div class="group-head"><div class="group-icon">${ic('lightbulb', 'icon-20')}</div>
+      <div class="grow"><h2 class="group-title" id="g-led">${t('Status light')}</h2><p class="group-desc">${t('RGB light on the board, shows that it has power')}</p></div></div>
+    <dl class="rows" style="margin:0">
+      <div class="row"><dt>${t('Mode')}</dt><dd>${ledSeg(LED_MODES, led.mode, 'mode', t('Mode'))}<span class="hint led-hint">${t(LED_MODE_HINT[led.mode] || '')}</span></dd></div>
+      <div class="row"><dt>${t('Brightness')}</dt><dd>${ledSeg(LED_LEVELS, led.level, 'level', t('Brightness'), led.mode === 'off')}</dd></div>
+      ${legend}
+    </dl>
+    <div class="group-foot"><button class="btn btn-outline" data-action="led-identify">${ic('lightbulb')}${t('Blink to find the board')}</button></div>
+  </section>`;
+}
+async function setLed(change) {
+  const prev = S.status.led;
+  if (Object.entries(change).every(([k, v]) => prev[k] === v)) return;
+  S.status.led = { ...prev, ...change };
+  renderApp();
+  $(`[data-action="led-set"][data-${Object.keys(change)[0]}="${Object.values(change)[0]}"]`)?.focus();
+  try {
+    S.status.led = (await api('POST', '/api/led', change)).led;
+  } catch (e) {
+    S.status.led = prev;
+    renderApp();
+    toast(t('Could not save the light setting: {err}', { err: e.message }), 'err');
+  }
 }
 
 /* ---------- Hub hardware ---------- */
@@ -1703,6 +1744,17 @@ const actions = {
   'open-wifi'() { openDialog('wifi'); },
   'open-password'() { openDialog('password'); },
   'open-reboot'() { openDialog('reboot'); },
+  'led-set'(btn) { setLed(btn.dataset.mode ? { mode: btn.dataset.mode } : { level: btn.dataset.level }); },
+  async 'led-identify'(btn) {
+    setBusy(btn, true, t('Sending command…'));
+    try {
+      await api('POST', '/api/led', { identify: true });
+      toast(t('The light on the board blinks white for 5 seconds'));
+    } catch (e) {
+      toast(t('Could not blink the light: {err}', { err: e.message }), 'err');
+    }
+    setBusy(btn, false);
+  },
   'open-ota'() { openDialog('ota'); },
   'close-dialog'() { $('#dlg')?.close(); },
   async logout() {

@@ -82,6 +82,12 @@ If the home WiFi is lost for more than 5 minutes, the gateway restarts back into
 
 The web UI is available in English and Vietnamese, switchable in the UI; it defaults to the browser language.
 
+**Status light** (Rust build only): the RGB LED (WS2812 on GPIO8) blinks green 3 times every time the board starts, so
+you can tell it has power. **Settings → Status light** picks what it does next: stay dark (default), show the status
+(steady green = normal, blue blinking = pairing open, red blinking = home WiFi lost, yellow blinking = setup WiFi on), or
+stay off entirely, plus brightness and a button that blinks it white for 5 seconds to find the board. The C build does
+not drive the LED.
+
 ## Working on the web UI without the board
 
 The web pages live in `web/` (plain HTML/CSS/JS). At build time, `tools/pack_web.py` compresses them and embeds them in
