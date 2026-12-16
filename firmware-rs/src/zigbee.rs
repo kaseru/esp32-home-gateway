@@ -132,6 +132,17 @@ pub fn locked<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Radio transmit power in dBm, if the stack is running.
+pub fn tx_power() -> Option<i8> {
+    if !running() {
+        return None;
+    }
+    let _g = lock(Some(200))?;
+    let mut p: i8 = 0;
+    unsafe { z::ezb_get_tx_power(&mut p) };
+    Some(p)
+}
+
 // ---------- Addresses, network ----------
 fn eui(e: &z::ezb_eui64_s) -> [u8; 8] {
     unsafe { e.__bindgen_anon_1.u8_ }
