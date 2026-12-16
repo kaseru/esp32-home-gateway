@@ -628,6 +628,8 @@ pub struct Frame<'a> {
     pub cluster: u16,
     pub fc: u8,
     pub cmd: u8,
+    /// ZCL transaction sequence number
+    pub tsn: u8,
     pub rssi: i8,
     pub lqi: u8,
     pub payload: &'a [u8],
@@ -648,6 +650,7 @@ unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool
         cluster: h.cluster_id,
         fc: h.fc,
         cmd: h.cmd_id,
+        tsn: h.tsn,
         rssi: h.rssi,
         lqi: h.lqi,
         payload,

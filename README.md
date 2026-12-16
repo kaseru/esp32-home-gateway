@@ -88,6 +88,15 @@ you can tell it has power. **Settings → Status light** picks what it does next
 stay off entirely, plus brightness and a button that blinks it white for 5 seconds to find the board. The C build does
 not drive the LED.
 
+**Wireless buttons** (Rust build only): battery scene switches such as the Tuya TS0041–TS0044 have no relay; each press
+is a command sent to the gateway. The device list shows the last press (button, pressed once / twice / held), and the
+device dialog lets you pick what each press does: turn on, turn off or toggle any plug or switch button. The gateway
+runs these actions by itself (up to 32, saved in flash under `zbdev/rules`), even with no web page open. Standard
+remotes that send On / Off / Toggle work too; their press kinds appear after the first press. API:
+`POST /api/remote/action {remote, button, press, target: {ieee, ep, cmd} | null}`; each press is also pushed on the
+WebSocket as `{"type": "button", ieee, button, press}`. In the mock server, `GET /api/mock/press?ieee=…&button=2`
+simulates a press.
+
 ## Working on the web UI without the board
 
 The web pages live in `web/` (plain HTML/CSS/JS). At build time, `tools/pack_web.py` compresses them and embeds them in

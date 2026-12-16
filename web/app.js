@@ -44,6 +44,7 @@ const ICONS = {
   zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
   activity: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
   gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+  'circle-dot': '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/>',
   pen: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
 };
 const ic = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -147,6 +148,7 @@ function devName(d) {
 const devByShort = (sa) => (sa === 0 ? null : (S.devices || []).find((d) => d.short_addr === sa));
 const nodeName = (sa) => (sa === 0 ? 'Gateway' : devName(devByShort(sa)) || hex4(sa));
 function devIcon(d) {
+  if (d.remote) return 'circle-dot';
   if (onoffEps(d).length > 1) return 'power';
   if (d.type === 'router') return 'plug';
   if (isBattery(d)) return 'battery';
@@ -171,6 +173,7 @@ const CLUSTERS = {
 const onoffEps = (d) => (d.endpoints || []).filter((e) => e.in.includes(0x0006));
 const hasMeter = (d) => (d.endpoints || []).some((e) => e.in.includes(0x0b04) || e.in.includes(0x0702));
 function devKind(d) {
+  if (d.remote) return d.remote.buttons ? t('{n}-button wireless switch', { n: d.remote.buttons }) : t('Wireless switch');
   const n = onoffEps(d).length;
   if (!n) return '';
   if (hasMeter(d)) return t('Plug with power metering');
@@ -194,6 +197,91 @@ function powerReading(d) {
   if (d.power?.power == null) return '';
   return `<span class="reading" aria-label="${t('Power')}"><span class="reading-main num">${fmtW(d.power.power)}</span></span>`;
 }
+/* Wireless buttons (remotes): presses and the actions assigned to them */
+const PRESS_DONE = { single: 'pressed once', double: 'pressed twice', hold: 'held', on: 'pressed On', off: 'pressed Off', toggle: 'pressed Toggle' };
+const PRESS_ROW = { single: 'Press once', double: 'Press twice', hold: 'Hold', on: 'On press', off: 'Off press', toggle: 'Toggle press' };
+const CMD_TEXT = { toggle: 'Toggle {name}', on: 'Turn on {name}', off: 'Turn off {name}' };
+const pressText = (l) => t('Button {n} {what}', { n: l.button, what: t(PRESS_DONE[l.press] || l.press) });
+function lastPress(d) {
+  const l = d.remote?.last;
+  return l ? `${pressText(l)}, ${timeAgo(l.ago_s)}` : t('no press since the gateway restarted');
+}
+// Endpoints a button can switch: every on/off endpoint of every other device
+function actionTargets(self) {
+  return (S.devices || []).filter((x) => x.ieee !== self.ieee).flatMap((x) => onoffEps(x).map((e) => ({
+    d: x, e, label: onoffEps(x).length > 1 ? `${devName(x)} · ${epLabel(x, e)}` : devName(x),
+  }))).sort((a, b) => a.label.localeCompare(b.label, LOCALE()));
+}
+function actionSelect(d, button, press, targets) {
+  const cur = (d.remote.actions || []).find((a) => a.button === button && a.press === press);
+  const val = cur ? `${cur.target}|${cur.ep}|${cur.cmd}` : '';
+  const opts = targets.flatMap((x) => ['toggle', 'on', 'off'].map((c) => [`${x.d.ieee}|${x.e.ep}|${c}`, t(CMD_TEXT[c], { name: x.label })]));
+  if (val && !opts.some(([v]) => v === val)) opts.unshift([val, t('Device no longer available')]);
+  const label = `${t('Button {n}', { n: button })}, ${t(PRESS_ROW[press] || press).toLowerCase()}`;
+  return `<select class="input select" data-remote-action data-button="${button}" data-press="${press}" aria-label="${esc(label)}">
+    <option value="">${t('Do nothing')}</option>
+    ${opts.map(([v, text]) => `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(text)}</option>`).join('')}
+  </select>`;
+}
+// Editor of button actions (in the device dialog); not redrawn by live updates so an open dropdown is not lost
+function remoteActionsHtml(d) {
+  const r = d.remote;
+  const targets = actionTargets(d);
+  let html = `<span class="section-label">${t('What the buttons do')}</span>`;
+  if (!r.presses.length || !r.buttons) {
+    return html + alertBox('info', t('Press each button once so the gateway learns what this switch sends, then choose what each press does here.'));
+  }
+  if (!targets.length) html += alertBox('info', t('Pair a plug or switch first; the buttons can then turn it on or off.'));
+  for (let b = 1; b <= r.buttons; b++) {
+    const flash = S.flash?.ieee === d.ieee && S.flash.button === b;
+    html += `<div class="card list remote-btn${flash ? ' flash' : ''}" data-remote-button="${b}">
+      <div class="list-item"><span class="btn-num num" aria-hidden="true">${b}</span><span class="grow"><span class="title">${t('Button {n}', { n: b })}</span>
+        <span class="sub">${r.last?.button === b ? `${t(PRESS_DONE[r.last.press] || r.last.press)}, ${timeAgo(r.last.ago_s)}` : t('not pressed since the gateway restarted')}</span></span></div>
+      ${r.presses.map((p) => `<div class="list-item wrap"><span class="grow"><span class="title">${t(PRESS_ROW[p] || p)}</span></span>${actionSelect(d, b, p, targets)}</div>`).join('')}
+    </div>`;
+  }
+  return html + `<p class="hint">${t('The gateway runs these by itself, even when this page is closed.')}</p>`;
+}
+function refreshRemoteActions(force = false) {
+  const box = $('#dev-actions');
+  const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+  if (!box || !d?.remote) return;
+  if (!force && box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
+  box.innerHTML = remoteActionsHtml(d);
+}
+async function onRemoteActionChange(sel) {
+  const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+  if (!d?.remote) return;
+  const button = Number(sel.dataset.button), press = sel.dataset.press;
+  const [ieee, ep, cmd] = sel.value ? sel.value.split('|') : [];
+  const target = sel.value ? { ieee, ep: Number(ep), cmd } : null;
+  const prev = (d.remote.actions || []).find((a) => a.button === button && a.press === press);
+  sel.disabled = true;
+  try {
+    await api('POST', '/api/remote/action', { remote: d.ieee, button, press, target });
+    d.remote.actions = (d.remote.actions || []).filter((a) => !(a.button === button && a.press === press));
+    if (target) d.remote.actions.push({ button, press, target: ieee, ep: target.ep, cmd });
+    toast(target ? t('Saved: {what}', { what: sel.selectedOptions[0].textContent }) : t('Button action removed'));
+  } catch (e) {
+    sel.value = prev ? `${prev.target}|${prev.ep}|${prev.cmd}` : '';
+    toast(t('Could not save the button action: {err}', { err: e.message }), 'err');
+  }
+  sel.disabled = false;
+  sel.focus();
+}
+// A button was just pressed (WebSocket): show it right away and highlight it briefly
+function onButtonEvent(ev) {
+  const d = (S.devices || []).find((x) => x.ieee === ev.ieee);
+  if (d?.remote) d.remote.last = { button: ev.button, press: ev.press, ago_s: 0 };
+  S.flash = { ieee: ev.ieee, button: ev.button };
+  clearTimeout(S.flashTimer);
+  S.flashTimer = setTimeout(() => { S.flash = null; redrawRemote(); }, 1600);
+  redrawRemote();
+}
+function redrawRemote() {
+  if (S.dialog === 'device') { refreshDeviceLive(); refreshRemoteActions(); } else if (!S.dialog) renderApp();
+}
+
 function lastSeen(d) {
   if (d.last_seen_s == null || d.last_seen_s < 0) return t('not seen since this boot');
   return t('seen {ago}', { ago: timeAgo(d.last_seen_s) });
@@ -527,11 +615,13 @@ function deviceRow(d) {
   const eps = onoffEps(d);
   const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>`
     : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
-  const main = `<span class="item-icon${eps.some((e) => e.on) ? ' is-on' : ''}">${ic(devIcon(d))}</span>
+  const flash = S.flash?.ieee === d.ieee;
+  const nAct = d.remote?.actions?.length || 0;
+  const main = `<span class="item-icon${eps.some((e) => e.on) || flash ? ' is-on' : ''}">${ic(devIcon(d))}</span>
     <span class="grow">
       <span class="title">${esc(devName(d))}${status}</span>
-      <span class="sub">${deviceSub(d)}</span>
-      <span class="sub">${lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : ''}</span>
+      <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : deviceSub(d)}</span>
+      <span class="sub">${d.remote ? `<span class="${flash ? 'text-primary' : ''}">${lastPress(d)}</span>` : lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : ''}</span>
     </span>
     ${readingRow(d)}${powerReading(d)}
     ${signalBadge(d.lqi)}`;
@@ -1289,7 +1379,7 @@ function openDialog(name, arg = null) {
   if (!d.open) d.showModal();
   if (name === 'wifi') { S.wifi = newWifiState(); renderWifiPicker(); scanWifi(); }
   if (name === 'ota') { S.ota = { file: null, info: null, error: '', sending: false, sent: 0, total: 0 }; renderOta(); }
-  if (name !== 'ota') d.querySelector('input')?.focus();
+  if (name !== 'ota') d.querySelector('input')?.focus({ preventScroll: true });
 }
 const dlgHead = (title, desc) => `<div class="dlg-head"><div class="grow"><h2 id="dlg-title">${title}</h2>${desc ? `<p>${desc}</p>` : ''}</div>
   <button class="btn btn-ghost btn-icon" data-action="close-dialog" aria-label="${t('Close')}">${ic('x')}</button></div>`;
@@ -1308,6 +1398,11 @@ function deviceLiveHtml(d) {
         return `<div class="list-item"><span class="grow"><span class="title">${multi ? esc(epLabel(d, e)) : st}</span>
         <span class="sub">${multi ? `${st} · ` : ''}endpoint ${e.ep}</span></span>${switchBtn(d, e, false)}</div>`;
       }).join('')}</div></div>`;
+  } else if (d.remote) {
+    const l = d.remote.last, flash = S.flash?.ieee === d.ieee;
+    html += `<div class="card list"><div class="list-item"><span class="item-icon${flash ? ' is-on' : ''}">${ic('circle-dot')}</span>
+      <span class="grow"><span class="title">${l ? esc(pressText(l)) : t('No press yet')}</span>
+      <span class="sub">${l ? timeAgo(l.ago_s) : t('Press a button on the switch to see it here')}</span></span></div></div>`;
   } else if (d.endpoints == null && d.type === 'router') {
     html += `<p class="muted">${t('Asking the device which buttons it has…')}</p>`;
   }
@@ -1388,12 +1483,13 @@ function dialogHtml(name) {
             ${v.humidity != null ? tile('droplet', t('Humidity'), `${nf0.format(v.humidity)} %`) : ''}
             ${v.battery != null || v.voltage != null ? tile(lowBattery(d) ? 'battery-low' : 'battery', t('Battery'), v.battery != null ? `${nf0.format(v.battery)} %` : `${nf1.format(v.voltage)} V`, lowBattery(d) ? `<span class="badge badge-warning">${t('Battery low')}</span>` : v.voltage != null && v.battery != null ? `<span class="muted num">${nf1.format(v.voltage)} V</span>` : '') : ''}
           </div>
-          <p class="hint">${t('Updated {ago}. The sensor reports when readings change, usually every few minutes.', { ago: timeAgo(v.updated_s) })}</p>`
+          <p class="hint">${d.remote ? t('Updated {ago}.', { ago: timeAgo(v.updated_s) }) : t('Updated {ago}. The sensor reports when readings change, usually every few minutes.', { ago: timeAgo(v.updated_s) })}</p>`
           : `<p class="muted">${t('No readings yet. The gateway has subscribed; the sensor will report within a few minutes.')}</p>`}
         </div>` : '';
     return `${dlgHead(esc(devName(d)), d.interviewed ? esc([d.manufacturer, d.model].filter(Boolean).join(' · ')) : t('Could not read the manufacturer and model yet'))}
       <form class="dlg-body" id="device-form" novalidate>
         <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
+        ${d.remote ? `<div id="dev-actions" class="field">${remoteActionsHtml(d)}</div>` : ''}
         ${readings}
         <div class="field">
           <label class="label" for="dev-name">${t('Display name')}</label>
@@ -1908,6 +2004,7 @@ document.addEventListener('submit', (e) => {
 });
 document.addEventListener('change', (e) => {
   if (e.target.id === 'ota-file') onOtaFile(e.target);
+  else if (e.target.matches('[data-remote-action]')) onRemoteActionChange(e.target);
 });
 document.addEventListener('input', (e) => {
   // Field showing an error: clear it as soon as the user types
@@ -1952,6 +2049,8 @@ function connectWs() {
       loadDevices();
     } else if (ev.type === 'channel_move') {
       poll();
+    } else if (ev.type === 'button') {
+      onButtonEvent(ev);
     } else if (ev.type === 'onoff_result') {
       onoffDone(`${ev.ieee}/${ev.ep}`, ev.ok, tServer(ev.error));
     } else if (ev.type === 'traffic') {
@@ -1982,7 +2081,7 @@ async function loadDevices() {
     }
   } catch (e) { S.devicesError = e.message; }
   devLoading = false;
-  if (S.dialog === 'device') { refreshDeviceLive(); return; } // don't redraw the whole dialog while the name is being edited
+  if (S.dialog === 'device') { refreshDeviceLive(); refreshRemoteActions(); return; } // don't redraw the whole dialog while the name is being edited
   if (!S.setupFlow && S.session?.authenticated) renderApp();
 }
 async function loadMap() {

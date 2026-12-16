@@ -8,6 +8,7 @@ use esp_idf_svc::sys;
 use log::{info, warn};
 use serde_json::{json, Map, Value};
 use zgw_core::eui64;
+use zgw_core::remote::{self, Cmd, Press, Rule};
 
 use crate::httpd::{self, Req, GET, POST};
 use crate::util::{ago_s, now_us};
@@ -460,7 +461,7 @@ fn channel_move_json() -> Value {
 }
 
 // ---------- Devices and signal map ----------
-fn device_json(d: &zgw_core::device::Device) -> Value {
+fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
     use zgw_core::device::CL_ONOFF;
     let mut j = Map::new();
     j.insert("ieee".into(), eui64::format(&d.ieee).into());
@@ -546,15 +547,44 @@ fn device_json(d: &zgw_core::device::Device) -> Value {
             Value::Null
         },
     );
+    j.insert("remote".into(), if d.is_remote() { remote_json(d, rules) } else { Value::Null });
     Value::Object(j)
+}
+
+/// Wireless buttons: number of buttons, press kinds to offer, last press, assigned actions.
+fn remote_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
+    let mine: Vec<&Rule> = rules.iter().filter(|r| r.remote == d.ieee).collect();
+    let tuya = remote::model_buttons(&d.model).is_some();
+    // Press kinds: those a Tuya scene switch sends, plus any seen since boot or used by an action
+    let presses: Vec<&str> = remote::PRESS_ALL
+        .into_iter()
+        .filter(|&p| {
+            (tuya && remote::PRESS_TUYA.contains(&p)) || d.press_seen & (1 << p as u8) != 0 || mine.iter().any(|r| r.press == p)
+        })
+        .map(Press::as_str)
+        .collect();
+    let buttons = mine.iter().map(|r| r.button).fold(d.remote_buttons(), u8::max);
+    json!({
+        "buttons": buttons,
+        "presses": presses,
+        "last": d.last_press.map(|(b, p, us)| json!({ "button": b, "press": p.as_str(), "ago_s": ago_s(us) })),
+        "actions": mine.iter().map(|r| json!({
+            "button": r.button,
+            "press": r.press.as_str(),
+            "target": eui64::format(&r.target),
+            "ep": r.target_ep,
+            "cmd": r.cmd.as_str(),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 fn h_devices(r: &mut Req) -> R {
     require_auth!(r);
+    let rules = devices::rules();
     let devs: Vec<Value> = devices::snapshot()
         .iter()
         .filter(|d| d.short_addr != zgw_core::device::NO_ADDR) // left the network / changed address
-        .map(device_json)
+        .map(|d| device_json(d, &rules))
         .collect();
     send_json(r, 200, &json!({ "devices": devs }))
 }
@@ -641,6 +671,37 @@ fn h_device_onoff(r: &mut Req) -> R {
         }
         Err(devices::CmdErr::Busy) => err(r, 503, "Zigbee is busy, try again in a few seconds"),
         Err(devices::CmdErr::Failed) => err(r, 500, "Zigbee could not send the command"),
+    }
+}
+
+/// What a press of a remote button does: {remote, button, press, target: {ieee, ep, cmd}} or target null to clear.
+fn h_remote_action(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let remote_ieee = jstr(&v, "remote").and_then(eui64::parse);
+    let button = v.get("button").and_then(Value::as_u64).filter(|b| (1..=240).contains(b));
+    let press = jstr(&v, "press").and_then(Press::parse);
+    let (Some(remote_ieee), Some(button), Some(press)) = (remote_ieee, button, press) else {
+        return err(r, 400, "Missing remote, button or press kind");
+    };
+    let action = match v.get("target") {
+        None | Some(Value::Null) => None,
+        Some(t) => {
+            let ieee = jstr(t, "ieee").and_then(eui64::parse);
+            let ep = t.get("ep").and_then(Value::as_u64).filter(|e| (1..=240).contains(e));
+            let cmd = jstr(t, "cmd").and_then(Cmd::parse);
+            let (Some(ieee), Some(ep), Some(cmd)) = (ieee, ep, cmd) else {
+                return err(r, 400, "Missing target device, endpoint or command (on, off, toggle)");
+            };
+            Some((ieee, ep as u8, cmd))
+        }
+    };
+    match devices::set_action(&remote_ieee, button as u8, press, action) {
+        Ok(()) => ok(r, 200),
+        Err(devices::ActionErr::RemoteNotFound) => err(r, 404, "Device not found"),
+        Err(devices::ActionErr::TargetNotFound) => err(r, 404, "Target device not found"),
+        Err(devices::ActionErr::NotSwitchable) => err(r, 400, "This endpoint cannot be switched on/off"),
+        Err(devices::ActionErr::Full) => err(r, 409, "Too many button actions (max 32), remove one first"),
     }
 }
 
@@ -821,6 +882,7 @@ pub fn start() {
         (c"/api/devices/name", POST, h_device_name, false),
         (c"/api/devices/rejoin", POST, h_device_rejoin, false),
         (c"/api/devices/onoff", POST, h_device_onoff, false),
+        (c"/api/remote/action", POST, h_remote_action, false),
         (c"/api/zigbee/map", GET, h_map, false),
         (c"/api/zigbee/frames", GET, h_frames, false),
         (c"/api/zigbee/map/scan", POST, h_map_scan, false),

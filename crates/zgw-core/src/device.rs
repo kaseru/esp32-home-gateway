@@ -1,5 +1,6 @@
 //! Zigbee devices in the gateway's list: info stored in flash, in-RAM state, measurements.
 
+use crate::remote::{self, Press};
 use crate::zcl;
 
 pub const DEV_MAX: usize = 40; // number of devices remembered
@@ -188,6 +189,16 @@ pub struct Device {
     pub e_div: u32,
     /// Time of the last electrical measurement, 0 = none yet
     pub meas_us: i64,
+
+    // Wireless buttons (remotes)
+    /// Last press: (button = endpoint, kind, time)
+    pub last_press: Option<(u8, Press, i64)>,
+    /// Bit = Press kind seen since boot
+    pub press_seen: u8,
+    /// Highest button (endpoint) pressed since boot
+    pub press_max_button: u8,
+    /// ZCL sequence number, endpoint and time of the last press, to drop repeated copies of the same frame
+    pub press_tsn: Option<(u8, u8, i64)>,
 }
 
 /// Converted electrical measurements.
@@ -218,6 +229,30 @@ impl Device {
             || self.model.starts_with("SNZB-02")
             || self.model.contains("weather")
             || self.model.contains("sensor_ht")
+    }
+
+    /// Wireless buttons: a known remote model, or it has sent a press since boot.
+    pub fn is_remote(&self) -> bool {
+        remote::model_buttons(&self.model).is_some() || self.last_press.is_some()
+    }
+
+    /// Number of buttons: from the model, or the highest button pressed so far.
+    pub fn remote_buttons(&self) -> u8 {
+        remote::model_buttons(&self.model).unwrap_or(0).max(self.press_max_button)
+    }
+
+    /// Store a press. false if it repeats the previous frame (same sequence number and button within 2 seconds).
+    pub fn apply_press(&mut self, button: u8, tsn: u8, press: Press, now_us: i64) -> bool {
+        if let Some((t, b, at)) = self.press_tsn {
+            if t == tsn && b == button && now_us - at < 2_000_000 {
+                return false;
+            }
+        }
+        self.press_tsn = Some((tsn, button, now_us));
+        self.last_press = Some((button, press, now_us));
+        self.press_seen |= 1 << press as u8;
+        self.press_max_button = self.press_max_button.max(button);
+        true
     }
 
     pub fn ep_index(&self, ep: u8) -> Option<usize> {
@@ -517,6 +552,27 @@ mod tests {
         assert!(!s.is_mains());
         s.power_source = 0x84; // DC, bit 7 = has backup power
         assert!(s.is_mains());
+    }
+
+    #[test]
+    fn remote_presses() {
+        let mut d = sensor();
+        d.model = "TS0043".into();
+        assert!(d.is_remote());
+        assert_eq!(d.remote_buttons(), 3);
+        assert!(d.apply_press(2, 0x41, Press::Double, 1_000_000));
+        assert_eq!(d.last_press, Some((2, Press::Double, 1_000_000)));
+        // Same frame again (retry): dropped; a new sequence number or a later time counts
+        assert!(!d.apply_press(2, 0x41, Press::Double, 1_500_000));
+        assert!(d.apply_press(2, 0x42, Press::Double, 1_600_000));
+        assert!(d.apply_press(2, 0x42, Press::Double, 4_000_000));
+        // Unknown model learns its buttons from presses
+        let mut g = sensor();
+        assert!(!g.is_remote());
+        g.apply_press(4, 1, Press::Toggle, 1);
+        assert!(g.is_remote());
+        assert_eq!(g.remote_buttons(), 4);
+        assert_eq!(g.press_seen, 1 << Press::Toggle as u8);
     }
 
     #[test]

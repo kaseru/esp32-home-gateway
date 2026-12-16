@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use log::{info, warn};
 use zgw_core::device::*;
+use zgw_core::remote::{self, Cmd, Press, Rule};
 use zgw_core::{eui64, gw_lqi, store, zcl};
 
 use crate::nvs::Nvs;
@@ -128,6 +129,8 @@ struct St {
     ms: Ms,
     cmds: [Option<PendingCmd>; CMD_SLOTS],
     cmd_seq: u32,
+    /// Actions assigned to remote buttons (stored in flash)
+    rules: Vec<Rule>,
 }
 
 static ST: Mutex<St> = Mutex::new(St {
@@ -143,6 +146,7 @@ static ST: Mutex<St> = Mutex::new(St {
     ms: Ms { busy: false, addr: 0, phase: 0, step: 0, seq: 0 },
     cmds: [None; CMD_SLOTS],
     cmd_seq: 0,
+    rules: Vec::new(),
 });
 
 fn st() -> std::sync::MutexGuard<'static, St> {
@@ -167,9 +171,9 @@ fn schedule_save() {
 }
 
 fn save() {
-    let (devs, eps) = {
+    let (devs, eps, rules) = {
         let s = st();
-        (store::encode_devs(&s.devs), store::encode_eps(&s.devs))
+        (store::encode_devs(&s.devs), store::encode_eps(&s.devs), remote::encode_rules(&s.rules))
     };
     let Ok(h) = Nvs::open(NS, true) else { return };
     let _ = h.set_u8("ver", store::DEVS_VERSION);
@@ -177,6 +181,10 @@ fn save() {
     let _ = h.set_u8("eps_ver", store::EPS_VERSION);
     if let Err(e) = if eps.is_empty() { h.erase_key("eps") } else { h.set_blob("eps", &eps) } {
         warn!(target: TAG, "Failed to save endpoints: {e}");
+    }
+    let _ = h.set_u8("rules_ver", remote::RULES_VERSION);
+    if let Err(e) = if rules.is_empty() { h.erase_key("rules") } else { h.set_blob("rules", &rules) } {
+        warn!(target: TAG, "Failed to save button actions: {e}");
     }
     match r {
         Ok(()) => {
@@ -210,8 +218,11 @@ pub fn init() {
                 }
             }
         }
+        if h.get_u8("rules_ver") == Some(remote::RULES_VERSION) {
+            s.rules = h.get_blob("rules").and_then(|b| remote::decode_rules(&b)).unwrap_or_default();
+        }
     }
-    info!(target: TAG, "Loaded {} saved devices", s.devs.len());
+    info!(target: TAG, "Loaded {} saved devices, {} button actions", s.devs.len(), s.rules.len());
 }
 
 // ---------- Device table ----------
@@ -295,6 +306,18 @@ const SETUP_STEPS: &[(bool, u16, &[u16])] = &[
     (false, CL_HUMIDITY, &[0x0000]),
     (false, CL_POWER, &[0x0021, 0x0020]),
 ];
+/// Remotes: only the battery level (presses reach the gateway without a bind)
+const REMOTE_STEPS: &[(bool, u16, &[u16])] = &[(true, CL_POWER, &[]), (false, CL_POWER, &[0x0021, 0x0020])];
+
+fn setup_steps(d: &Device) -> &'static [(bool, u16, &'static [u16])] {
+    if d.is_climate() {
+        SETUP_STEPS
+    } else if d.is_remote() {
+        REMOTE_STEPS
+    } else {
+        &[]
+    }
+}
 
 fn bind_rsp_cb(res: Option<u8>, ctx: u32) {
     let addr = (ctx & 0xFFFF) as u16;
@@ -305,7 +328,7 @@ fn bind_rsp_cb(res: Option<u8>, ctx: u32) {
     if d.setup_step != step {
         return;
     }
-    let cluster = SETUP_STEPS[step as usize].1;
+    let Some(&(_, cluster, _)) = setup_steps(d).get(step as usize) else { return };
     match res {
         Some(status) => {
             info!(target: TAG, "Bind cluster 0x{cluster:04x} of 0x{addr:04x}: status 0x{status:02x}");
@@ -321,13 +344,11 @@ fn bind_rsp_cb(res: Option<u8>, ctx: u32) {
 fn setup_next_zb(d: &mut Device) {
     if !d.interviewed
         || d.dev_type != DevType::EndDevice
-        || !d.is_climate()
-        || d.setup_step as usize >= SETUP_STEPS.len()
         || now_us() - d.setup_sent_us < SETUP_GAP_US
     {
         return;
     }
-    let (bind, cluster, attrs) = SETUP_STEPS[d.setup_step as usize];
+    let Some(&(bind, cluster, attrs)) = setup_steps(d).get(d.setup_step as usize) else { return };
     d.setup_sent_us = now_us();
     if bind {
         let ctx = d.short_addr as u32 | (d.setup_step as u32) << 16;
@@ -733,6 +754,8 @@ pub fn on_frame(f: &Frame) {
     let mut result: Option<(PendingCmd, bool, String)> = None; // on/off command that just got an answer
     let mut values = false;
     let ep = f.src_ep;
+    let mut press: Option<([u8; 8], Press)> = None;
+    let mut action: Option<Rule> = None;
 
     let mut s = st();
     let mut idx = s.find_short(src);
@@ -770,6 +793,18 @@ pub fn on_frame(f: &Frame) {
                     f.cluster,
                     f.payload[0]
                 );
+            }
+        }
+        if f.cluster == CL_ONOFF {
+            if let Some(p) = remote::decode_press(f.fc, f.cmd, f.payload) {
+                let d = &mut s.devs[i];
+                if d.apply_press(ep, f.tsn, p, now) {
+                    let ieee = d.ieee;
+                    info!(target: TAG, "0x{src:04x} button {ep}: {}", p.as_str());
+                    press = Some((ieee, p));
+                    action = remote::find_rule(&s.rules, &ieee, ep, p);
+                    values = true;
+                }
             }
         }
         if f.cluster == CL_ONOFF && general {
@@ -818,6 +853,16 @@ pub fn on_frame(f: &Frame) {
     }
     if let Some((c, ok, err)) = result {
         emit_onoff_result(&c.ieee, ep, ok, &err);
+    }
+    if let Some((ieee, p)) = press {
+        zigbee::emit(
+            &serde_json::json!({"type": "button", "ieee": eui64::format(&ieee), "button": ep, "press": p.as_str()})
+                .to_string(),
+        );
+    }
+    if let Some(r) = action {
+        // Runs outside this callback: onoff() takes the Zigbee lock, which this task holds right now
+        sched::after(0, move || run_action(r));
     }
     if added || values {
         emit_simple("devices");
@@ -1156,6 +1201,49 @@ pub fn on_announce(short_addr: u16, ieee: [u8; 8]) {
             }
         })
     });
+}
+
+// ---------- Remote buttons ----------
+fn run_action(r: Rule) {
+    let cmd = match r.cmd {
+        Cmd::Off => OnOff::Off,
+        Cmd::On => OnOff::On,
+        Cmd::Toggle => OnOff::Toggle,
+    };
+    if onoff(&r.target, r.target_ep, cmd).is_err() {
+        warn!(target: TAG, "Button action: could not send {} to {} endpoint {}", cmd.name(), eui64::format(&r.target), r.target_ep);
+    }
+}
+
+pub enum ActionErr {
+    RemoteNotFound,
+    TargetNotFound,
+    NotSwitchable,
+    Full,
+}
+
+/// Assign (Some) or clear (None) what a press of a remote button does.
+pub fn set_action(remote: &[u8; 8], button: u8, press: Press, action: Option<([u8; 8], u8, Cmd)>) -> Result<(), ActionErr> {
+    {
+        let mut s = st();
+        if s.find_ieee(remote).is_none() {
+            return Err(ActionErr::RemoteNotFound);
+        }
+        if let Some((target, ep, _)) = action {
+            let d = s.find_ieee(&target).map(|i| &s.devs[i]).ok_or(ActionErr::TargetNotFound)?;
+            if !d.ep_index(ep).is_some_and(|k| d.eps[k].has_in(CL_ONOFF)) {
+                return Err(ActionErr::NotSwitchable);
+            }
+        }
+        remote::set_rule(&mut s.rules, *remote, button, press, action).map_err(|_| ActionErr::Full)?;
+    }
+    schedule_save();
+    emit_simple("devices");
+    Ok(())
+}
+
+pub fn rules() -> Vec<Rule> {
+    st().rules.clone()
 }
 
 pub fn snapshot() -> Vec<Device> {

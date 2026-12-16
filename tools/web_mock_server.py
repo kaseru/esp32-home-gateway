@@ -75,11 +75,16 @@ def set_scenario(name):
 
 
 def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None,
-         endpoints=None, offline=False, meter=None):
+         endpoints=None, offline=False, meter=None, remote=None):
     return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
             "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
-            "endpoints": endpoints, "offline": offline, "power": meter}
+            "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote}
+
+
+# Wireless buttons (TS004x scene switches): buttons, press kinds offered, last press, actions assigned to them
+def _remote(buttons, last=None, actions=None):
+    return {"buttons": buttons, "presses": ["single", "double", "hold"], "last": last, "actions": actions or []}
 
 
 # Endpoints and clusters as reported by the firmware (Active_EP + Simple_Desc). TS011F: On/Off + metering; TS0003: 3-gang On/Off.
@@ -124,7 +129,14 @@ def mesh_devices(name):
         _dev(0x2206, "a4:c1:38:11:22:33:44:09", "Kitchen ceiling light", "_TZ3210_mja6r5ix", "TS0505B", "router", 1, 133, R2, None, 40),
         _dev(0x2207, "a4:c1:38:11:22:33:44:0a", "Balcony watering valve", "_TZE200_sh1btabb", "TS0601", "end_device", 3, 55, R3, None, 3500),
         _dev(0x2208, "a4:c1:38:11:22:33:44:0b", "", "", "", "end_device", -1, 88, R2, None, 70, False, 3),
-        _dev(0x2209, "a4:c1:38:11:22:33:44:0c", "Bedside button", "_TZ3000_ja5osu5g", "TS0041", "end_device", 3, 118, R3, None, 7200),
+        _dev(0x2209, "a4:c1:38:11:22:33:44:0c", "Bedside button", "_TZ3000_ja5osu5g", "TS0041", "end_device", 3, 118, R3, None, 7200,
+             remote=_remote(1, actions=[{"button": 1, "press": "single", "target": "a4:c1:38:11:22:33:44:03", "ep": 1, "cmd": "toggle"}])),
+        _dev(0x2210, "a4:c1:38:11:22:33:44:12", "Hallway 3-button switch", "_TZ3000_sj7jbgks", "TS0043", "end_device", 3, 205, R1, None, 140,
+             sensor={"battery": 100, "voltage": 3.0, "updated_s": 140},
+             remote=_remote(3, last={"button": 2, "press": "double", "ago_s": 140}, actions=[
+                 {"button": 1, "press": "single", "target": "a4:c1:38:11:22:33:44:01", "ep": 1, "cmd": "toggle"},
+                 {"button": 2, "press": "double", "target": "a4:c1:38:11:22:33:44:02", "ep": 2, "cmd": "on"},
+                 {"button": 3, "press": "hold", "target": "a4:c1:38:11:22:33:44:02", "ep": 3, "cmd": "off"}])),
         # Distant router: not in the gateway's neighbor table, nobody claims it as a child, only heard by other routers
         dict(_dev(0x5E10, "a4:c1:38:11:22:33:44:10", "Garage plug", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 97, None, None, 20,
                   endpoints=_plug_eps(True)), _hear=[(R2, 97), (0x2206, 72)]),
@@ -284,6 +296,17 @@ class Handler(SimpleHTTPRequestHandler):
                                     "routers_failed": 1 if STATE["scenario"] == "mesh" else 0,
                                     "failed": [0x7D02] if STATE["scenario"] == "mesh" else [],
                                     "links": [] if scanning else mesh_links(STATE["devices"])})
+        if url.path == "/api/mock/press":
+            # Mock only: simulate a press on a remote, e.g. /api/mock/press?ieee=...&button=2&press=single
+            q = parse_qs(url.query)
+            dev = next((d for d in STATE["devices"] if d["ieee"] == q.get("ieee", [""])[0] and d.get("remote")), None)
+            if not dev:
+                return self._json(404, {"error": "Device not found"})
+            b, p = int(q.get("button", ["1"])[0]), q.get("press", ["single"])[0]
+            dev["remote"]["last"] = {"button": b, "press": p, "ago_s": 0}
+            push_event({"type": "button", "ieee": dev["ieee"], "button": b, "press": p})
+            push_event({"type": "devices"})
+            return self._json(200)
         if url.path == "/api/wifi/scan":
             time.sleep(1.2)
             return self._json(200, {"networks": NETWORKS})
@@ -456,6 +479,24 @@ class Handler(SimpleHTTPRequestHandler):
 
             threading.Thread(target=answer, daemon=True).start()
             return self._json(202)
+        if url.path == "/api/remote/action":
+            dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("remote")), None)
+            if not dev or not dev.get("remote"):
+                return self._json(404, {"error": "Device not found"})
+            if body.get("press") not in ("single", "double", "hold", "on", "off", "toggle") or not isinstance(body.get("button"), int):
+                return self._json(400, {"error": "Missing remote, button or press kind"})
+            tgt = body.get("target")
+            acts = [a for a in dev["remote"]["actions"] if not (a["button"] == body["button"] and a["press"] == body["press"])]
+            if tgt:
+                td = next((d for d in STATE["devices"] if d["ieee"] == tgt.get("ieee")), None)
+                if not td:
+                    return self._json(404, {"error": "Target device not found"})
+                if not any(e["ep"] == tgt.get("ep") and 0x0006 in e["in"] for e in td.get("endpoints") or []):
+                    return self._json(400, {"error": "This endpoint cannot be switched on/off"})
+                acts.append({"button": body["button"], "press": body["press"], "target": tgt["ieee"], "ep": tgt["ep"], "cmd": tgt.get("cmd")})
+            dev["remote"]["actions"] = acts
+            push_event({"type": "devices"})
+            return self._json(200)
         if url.path == "/api/zigbee/map/scan":
             STATE["map_scanned"] = time.time() + 4  # scanning for 4 seconds
             push_event({"type": "map"})
