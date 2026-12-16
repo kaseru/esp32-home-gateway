@@ -1568,7 +1568,7 @@ const fmtMB = (b) => `${(b / 1048576).toLocaleString(LOCALE(), { maximumFraction
 // Read the start of the .bin file: ESP image header (24 bytes) + segment header (8 bytes) + esp_app_desc_t
 async function readFwInfo(file) {
   const b = new Uint8Array(await file.slice(0, 256).arrayBuffer());
-  if (b.length < 256 || b[0] !== 0xe9) return { error: t('This file is not ESP32 firmware. Choose zigbee_gateway.bin from the firmware/build folder.') };
+  if (b.length < 256 || b[0] !== 0xe9) return { error: t('This file is not ESP32 firmware. Choose zigbee_gateway.bin from the firmware-rs/build folder.') };
   const dv = new DataView(b.buffer);
   if (dv.getUint32(32, true) !== 0xabcd5432) return { error: t('The firmware file has no version information, it may be corrupted.') };
   const str = (off, len) => new TextDecoder().decode(b.subarray(off, off + len)).replace(/\0.*$/s, '');
@@ -1586,7 +1586,7 @@ function renderOta() {
         <span class="file-btn">${ic('upload')}${o.file ? t('Choose another file') : t('Choose file')}</span>
         <span class="file-name${o.file ? '' : ' muted'}">${o.file ? esc(o.file.name) : t('No file chosen')}</span>
       </label>
-      <p class="hint" id="ota-file-hint">${t('The <span class="mono">zigbee_gateway.bin</span> file in the <span class="mono">firmware/build</span> folder, after running <span class="mono">idf.py build</span>.')}</p>
+      <p class="hint" id="ota-file-hint">${t('The <span class="mono">zigbee_gateway.bin</span> file in the <span class="mono">firmware-rs/build</span> folder, after running <span class="mono">tools/build.sh</span>.')}</p>
     </div>`;
   if (o.file && o.info && !o.info.error) {
     html += `<dl class="rows card" style="margin:0">

@@ -8,65 +8,58 @@ Tuya), with a web UI served directly from the board. Detailed plan: [plans/ZIGBE
 | Component | Version |
 |---|---|
 | ESP-IDF | v5.5.1 (installed at `~/esp/esp-idf`) |
-| ESP Zigbee SDK (`espressif/esp-zigbee-lib`) | 2.1.1, pinned in `firmware/dependencies.lock` |
+| ESP Zigbee SDK (`espressif/esp-zigbee-lib`) | 2.1.1, pinned in `firmware-rs/components_esp32c6.lock` |
+| Rust | `esp` toolchain installed with `espup` |
 | Chip | ESP32-C6 QFN40 rev v0.2, 16 MB flash (Boya) |
 
 ## First-time setup
 
 1. Install ESP-IDF v5.5.1 into `~/esp/esp-idf` following Espressif's guide, then run `./install.sh esp32c6`.
-2. Allow your account to open the serial port: `sudo usermod -aG dialout $USER`, then log out and back in.
+2. Install the Rust `esp` toolchain with `espup`.
+3. Allow your account to open the serial port: `sudo usermod -aG dialout $USER`, then log out and back in.
    Until you can log in again, use `sudo chmod 666 /dev/ttyACM0` temporarily (lost when the board is unplugged).
 
 ## Build, flash, view logs
 
+The firmware is written in Rust in `firmware-rs/`. Code calling ESP-IDF and the C Zigbee library lives in
+`firmware-rs/src/`; pure logic (ZCL decoding, NVS storage format, measurements) is in `crates/zgw-core/`, tested on the
+host with `cd crates/zgw-core && cargo test`.
+
 ```bash
-cd firmware
-source ~/esp/esp-idf/export.sh
-idf.py build
-idf.py -p /dev/ttyACM0 flash monitor     # exit monitor: Ctrl+]
+cd firmware-rs
+tools/build.sh          # produces build/zigbee_gateway.bin (also used for OTA)
+tools/flash.sh          # USB flash: bootloader, partition table, otadata, app into ota_0
+tools/flash.sh app      # USB flash: app only
 ```
 
 Plug the board into the **UART** port (CH343 chip, shows up as `/dev/ttyACM0`).
 
-Fully erase flash (loses the Zigbee network, every device must be paired again): `idf.py -p /dev/ttyACM0 erase-flash`.
+Fully erase flash (loses the Zigbee network, every device must be paired again):
+`esptool.py --chip esp32c6 -p /dev/ttyACM0 erase_flash`.
 
-Run commands without opening the monitor (resets the board, reads the log for N seconds, then types each command):
+Read logs and run console commands (resets the board, reads the log for N seconds, then types each command):
 
 ```bash
 ~/.espressif/python_env/idf5.5_py3.14_env/bin/python tools/serial_session.py /dev/ttyACM0 10 version sys
 ```
 
-After the first cable flash of this firmware, later updates can be flashed over WiFi, no cable needed:
+After the first cable flash, later updates can be flashed over WiFi, no cable needed:
 
 ```bash
-idf.py build && python3 ../tools/ota_upload.py            # sends to zgw.local by default, add --host <IP> if needed
+firmware-rs/tools/build.sh && python3 tools/ota_upload.py   # sends to zgw.local by default, add --host <IP> if needed
 ```
 
-Or on the web: **Settings → System → Firmware update**, choose `firmware/build/zigbee_gateway.bin`. The script takes the
-web password from `ZGW_PASSWORD` or asks for it at runtime, and does not store it. The new version must confirm itself
-as healthy after 60 seconds; if it restarts before that (hang, crash), the bootloader rolls back to the old version.
+Or on the web: **Settings → System → Firmware update**, choose `firmware-rs/build/zigbee_gateway.bin`. The script takes
+the web password from `ZGW_PASSWORD` or asks for it at runtime, and does not store it. The new version must confirm
+itself as healthy after 60 seconds; if it restarts before that (hang, crash), the bootloader rolls back to the old version.
 
 Opening the serial port resets the board. When USB is plugged into a computer without the port open, the board may be
-held in reset (no WiFi): in real use, power it from a phone charger; when debugging, keep the port open (monitor). It is
-a good idea to run `stty -F /dev/ttyACM0 -hupcl` after each re-plug.
+held in reset (no WiFi): in real use, power it from a phone charger; when debugging, keep the port open. It is a good
+idea to run `stty -F /dev/ttyACM0 -hupcl` after each re-plug.
 
-### Rust version (port in progress, see `plans/RUST_PORT_PLAN.md`)
-
-`firmware-rs/` is the Rust version, feature-complete with the C version (WiFi, web, OTA, Zigbee, devices, signal map),
-currently in long-term testing. It shares the partition table, NVS and web UI with the C version, so flashing back and
-forth (including via web OTA) keeps settings and the Zigbee network. Code calling ESP-IDF and the C Zigbee library lives
-in `firmware-rs/src/`; pure logic (ZCL decoding, NVS storage format, measurements) is in `crates/zgw-core/`, tested on
-the host with `cd crates/zgw-core && cargo test`. Requires the `esp` toolchain installed with `espup` and ESP-IDF
-v5.5.1 at `~/esp/esp-idf`.
-
-```bash
-cd firmware-rs
-tools/build.sh          # produces build/zigbee_gateway.bin (same project name as the C version, accepted by OTA)
-tools/flash.sh          # USB flash: bootloader, partition table, otadata, app into ota_0
-```
-
-Flash over the web: `python3 tools/ota_upload.py --host zgw.local --file firmware-rs/build/zigbee_gateway.bin`.
-Back to the C version: flash `firmware/build/zigbee_gateway.bin` over the web, or `cd firmware && idf.py -p /dev/ttyACM0 flash`.
+The older C (ESP-IDF) build was removed; it is still in git history before this change. Its NVS format and partition
+table are the same, so a board running it can be moved to the Rust build over web OTA and keeps its settings and
+Zigbee network.
 
 ## Gateway setup (on the web)
 
@@ -82,13 +75,12 @@ If the home WiFi is lost for more than 5 minutes, the gateway restarts back into
 
 The web UI is available in English and Vietnamese, switchable in the UI; it defaults to the browser language.
 
-**Status light** (Rust build only): the RGB LED (WS2812 on GPIO8) blinks green 3 times every time the board starts, so
+**Status light**: the RGB LED (WS2812 on GPIO8) blinks green 3 times every time the board starts, so
 you can tell it has power. **Settings → Status light** picks what it does next: stay dark (default), show the status
 (steady green = normal, blue blinking = pairing open, red blinking = home WiFi lost, yellow blinking = setup WiFi on), or
-stay off entirely, plus brightness and a button that blinks it white for 5 seconds to find the board. The C build does
-not drive the LED.
+stay off entirely, plus brightness and a button that blinks it white for 5 seconds to find the board.
 
-**Wireless buttons** (Rust build only): battery scene switches such as the Tuya TS0041–TS0044 have no relay; each press
+**Wireless buttons**: battery scene switches such as the Tuya TS0041–TS0044 have no relay; each press
 is a command sent to the gateway. The device list shows the last press (button, pressed once / twice / held), and the
 device dialog lets you pick what each press does: turn on, turn off or toggle any plug or switch button. The gateway
 runs these actions by itself (up to 32, saved in flash under `zbdev/rules`), even with no web page open. Standard
@@ -133,15 +125,15 @@ signal, data as hex. Use it to see what a new device sends before writing a deco
 
 ## Layout
 
-- `firmware/`: ESP-IDF project.
-  - `main/zb_gateway.c`: Zigbee Coordinator (forms the network, keeps it across restarts).
-  - `main/wifi_mgr.c`: home WiFi, setup WiFi, mDNS `zgw.local`; `main/captive_dns.c`: DNS so the setup page opens automatically.
-  - `main/web_server.c`: HTTP API, WebSocket, serves the web pages; `main/auth.c`: web password and login sessions.
-  - `main/zb_devices.c`: device list (reads manufacturer/model the way the Tuya gateway does, stored in flash) and signal map (Mgmt_Lqi).
-  - `main/ota_mgr.c`: firmware update over the web (checks the file, writes the other app partition, rolls back to the old version on failure).
-  - `main/app_console.c`: debug console over UART.
+- `firmware-rs/`: firmware (Rust on ESP-IDF).
+  - `src/zigbee.rs`: Zigbee Coordinator (forms the network, keeps it across restarts); `src/chan.rs`: channel moves.
+  - `src/wifi.rs`: home WiFi, setup WiFi, mDNS `zgw.local`; `src/captive_dns.rs`: DNS so the setup page opens automatically.
+  - `src/web.rs`, `src/httpd.rs`: HTTP API, WebSocket, serves the web pages; `src/auth.rs`: web password and login sessions.
+  - `src/devices.rs`: device list (stored in flash) and signal map (Mgmt_Lqi).
+  - `src/ota.rs`: firmware update over the web (checks the file, writes the other app partition, rolls back on failure).
+  - `src/console.rs`: debug console over UART; `src/led.rs`: status light.
   - `partitions.csv`: 128K NVS (also holds Zigbee network data), 2 × 4 MB app partitions for OTA updates, coredump. The web pages are bundled in the firmware. About 7.7 MB at the end of flash is unallocated, kept in reserve.
-  - `components/example_common`: timer helpers taken from the ESP Zigbee SDK examples.
+- `crates/zgw-core/`: pure logic shared by the firmware, tested on the host.
 - `web/`: web UI (Be Vietnam Pro font, OFL license in `web/fonts/OFL.txt`).
 - `tools/`: host helper scripts (`pack_web.py`, `web_mock_server.py`, `serial_session.py`, `ota_upload.py`).
 - `plans/`: plans.

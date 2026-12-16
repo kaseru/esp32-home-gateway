@@ -138,12 +138,16 @@ size of both builds on the same board, and writes the comparison table into the 
 **Verification:** after 3 days, the uptime on the web shows no reset, minimum free RAM does not trend downward, every
 device still reports readings. The comparison table exists.
 
-### 7. Drop the C build
+### 7. Drop the C build (done 2026-12-16, kept the `firmware-rs/` name)
 
 **Work:** delete the C build in `firmware/`, rename `firmware-rs/` to `firmware/`. Update the README, the scripts in
 `tools/` and the plans that point to C files (`SWITCH_SOCKET_PLAN.md`).
 
 **Verification:** a fresh clone of the repo builds and flashes by following the README. `ota_upload.py` still works.
+
+**Result 2026-12-16:** `firmware/` deleted (new features had only been added to the Rust build for a while);
+`partitions.csv` moved into `firmware-rs/`. The folder was not renamed, to keep the existing build cache and scripts.
+README, `tools/ota_upload.py`, `tools/pack_web.py` (C output removed) and the web OTA hints point to `firmware-rs/`.
 
 ## Risks / open questions
 

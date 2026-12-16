@@ -1,4 +1,4 @@
-//! Zigbee Gateway on ESP32-C6, Rust build. Startup order matches the C build (firmware/main/main.c).
+//! Zigbee Gateway on ESP32-C6.
 //!
 //! Pure logic (ZCL decoding, NVS storage format, measurements…) lives in the `zgw-core` crate, tested on the host.
 //! This crate is the part that calls ESP-IDF and the Zigbee C library.

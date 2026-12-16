@@ -515,13 +515,13 @@ const VI = {
 
   /* ----- Firmware update ----- */
   'Zigbee devices and settings are kept, no need to pair again.': 'Thiết bị Zigbee và cài đặt giữ nguyên, không cần ghép lại.',
-  'This file is not ESP32 firmware. Choose zigbee_gateway.bin from the firmware/build folder.': 'File này không phải firmware ESP32. Chọn file zigbee_gateway.bin trong thư mục firmware/build.',
+  'This file is not ESP32 firmware. Choose zigbee_gateway.bin from the firmware-rs/build folder.': 'File này không phải firmware ESP32. Chọn file zigbee_gateway.bin trong thư mục firmware-rs/build.',
   'The firmware file has no version information, it may be corrupted.': 'File firmware thiếu thông tin phiên bản, có thể đã hỏng.',
   'Firmware file': 'File firmware',
   'Choose another file': 'Chọn file khác',
   'Choose file': 'Chọn file',
   'No file chosen': 'Chưa chọn file',
-  'The <span class="mono">zigbee_gateway.bin</span> file in the <span class="mono">firmware/build</span> folder, after running <span class="mono">idf.py build</span>.': 'File <span class="mono">zigbee_gateway.bin</span> trong thư mục <span class="mono">firmware/build</span>, sau khi chạy <span class="mono">idf.py build</span>.',
+  'The <span class="mono">zigbee_gateway.bin</span> file in the <span class="mono">firmware-rs/build</span> folder, after running <span class="mono">tools/build.sh</span>.': 'File <span class="mono">zigbee_gateway.bin</span> trong thư mục <span class="mono">firmware-rs/build</span>, sau khi chạy <span class="mono">tools/build.sh</span>.',
   'New version': 'Bản mới',
   'Size': 'Dung lượng',
   'Uploading {pct}%': 'Đang tải lên {pct}%',

@@ -10,7 +10,7 @@ mkdir -p build
 esptool.py --chip esp32c6 elf2image --flash_mode dio --flash_freq 80m --flash_size 16MB \
   --elf-sha256-offset 0xb0 -o build/zigbee_gateway.bin $T/zigbee_gateway >/dev/null
 cp $T/bootloader.bin build/
-# Share the partition table with the C build
-python "$IDF_PATH/components/partition_table/gen_esp32part.py" -q ../firmware/partitions.csv build/partition-table.bin
+# Partition table
+python "$IDF_PATH/components/partition_table/gen_esp32part.py" -q partitions.csv build/partition-table.bin
 python -c "open('build/ota_data_initial.bin','wb').write(b'\xff'*0x2000)"
 ls -l build/*.bin

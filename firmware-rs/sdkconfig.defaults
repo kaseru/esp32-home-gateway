@@ -1,6 +1,5 @@
-# Keep in sync with firmware/sdkconfig.defaults (C build) so both builds behave the same.
 # The partition table is not set here: esp-idf-sys ignores CONFIG_PARTITION_TABLE_CUSTOM,
-# tools/build.sh generates partition-table.bin from ../firmware/partitions.csv.
+# tools/build.sh generates partition-table.bin from partitions.csv.
 
 # Chip and flash
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y

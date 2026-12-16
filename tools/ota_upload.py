@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Flash firmware to the gateway over WiFi (no USB cable needed).
 
-    python3 tools/ota_upload.py                      # flash firmware/build/zigbee_gateway.bin to zgw.local
+    python3 tools/ota_upload.py                      # flash firmware-rs/build/zigbee_gateway.bin to zgw.local
     python3 tools/ota_upload.py --host 192.168.1.23  # specify the gateway address
     python3 tools/ota_upload.py --file other.bin
 
@@ -17,7 +17,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_BIN = os.path.join(ROOT, "firmware", "build", "zigbee_gateway.bin")
+DEFAULT_BIN = os.path.join(ROOT, "firmware-rs", "build", "zigbee_gateway.bin")
 
 
 def request(host, method, path, body=None, cookie=None, ctype="application/json", timeout=10):
@@ -65,11 +65,11 @@ def upload(host, path, cookie):
 def main():
     ap = argparse.ArgumentParser(description="Flash firmware to the Zigbee Gateway over WiFi")
     ap.add_argument("--host", default="zgw.local", help="gateway address (default zgw.local)")
-    ap.add_argument("--file", default=DEFAULT_BIN, help=".bin file (default firmware/build/zigbee_gateway.bin)")
+    ap.add_argument("--file", default=DEFAULT_BIN, help=".bin file (default firmware-rs/build/zigbee_gateway.bin)")
     a = ap.parse_args()
 
     if not os.path.isfile(a.file):
-        sys.exit(f"File {a.file} not found. Run idf.py build first.")
+        sys.exit(f"File {a.file} not found. Run firmware-rs/tools/build.sh first.")
     with open(a.file, "rb") as f:
         head = f.read(256)
     if len(head) < 256 or head[0] != 0xE9:

@@ -11,7 +11,7 @@ fn main() {
     println!("cargo:rustc-env=FW_VERSION={ver}");
     println!("cargo:rustc-env=FW_BUILD_DATE={date}");
     println!("cargo:rustc-env=FW_BUILD_TIME={time}");
-    // Pack the web/ directory (gzip, ETag) into web_files.rs in OUT_DIR, using the same script as the C build
+    // Pack the web/ directory (gzip, ETag) into web_files.rs in OUT_DIR
     let out = std::env::var("OUT_DIR").unwrap();
     let ok = Command::new("python3")
         .args(["../tools/pack_web.py", "../web", "--rust", &out])
