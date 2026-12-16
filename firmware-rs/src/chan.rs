@@ -9,10 +9,14 @@
 //! - With battery devices, only report the better channel. The user can start a safe move (start_move):
 //!   1. Notify: each battery device is told to switch on its own, right after it is heard (it is awake and polls its
 //!      parent for a few seconds after sending). Heard again on the old channel later = it did not switch: tell it again.
-//!   2. Once every battery device was told (or after NOTIFY_MAX_US), move the whole network.
+//!   2. Once every battery device was told, keep the network where it is for CONFIRM_US: a device still heard on the
+//!      old channel did not switch and is told again; after MAX_TELLS it does not switch on request. If no device
+//!      switched, the move is cancelled with nothing changed (cheap sensors such as the Tuya TS0201 ignore the request).
+//!      Otherwise (or after NOTIFY_MAX_US) move the whole network.
 //!   3. Verify: wait for each battery device to show up on the new channel. If none does within VERIFY_MAX_US, none of
 //!      them switched: take the whole network back.
-//!   The move can be cancelled only while no device has been told yet. The state is kept in flash so a restart in the
+//!   The move can be cancelled only while no device has been told yet. While waiting on the new channel with no
+//!   device back, the user can take the network back right away (go_back). The state is kept in flash so a restart in the
 //!   middle finishes the move instead of leaving devices split over two channels.
 
 use std::sync::Mutex;
@@ -42,8 +46,8 @@ const VERIFY_MAX_US: i64 = 2 * 3600 * 1_000_000;
 /// Heard on the old channel this long after being told = it did not switch
 const RETELL_US: i64 = 20_000_000;
 const MAX_TELLS: u8 = 3;
-/// After the last device was told, let its parent hand the request over before moving everyone
-const LAST_TELL_MS: u64 = 15_000;
+/// After the last device was told, how long it must stay silent on the old channel before everyone moves
+const CONFIRM_US: i64 = 10 * 60 * 1_000_000;
 const TICK_MS: u64 = 60_000;
 /// After a restart, wait for the network to be up before resuming a move
 const RESUME_MS: u64 = 60_000;
@@ -160,6 +164,15 @@ impl Move {
     fn told_any(&self) -> bool {
         self.devs.iter().any(|d| d.told_us != 0 && !d.ignored)
     }
+
+    /// Every device was told (or ignores us): seconds left before the network moves, None = still telling.
+    pub fn move_in_s(&self) -> Option<i64> {
+        if self.phase != Phase::Notify || !self.devs.iter().all(|d| d.told_us != 0 || d.ignored) {
+            return None;
+        }
+        let last = self.devs.iter().map(|d| d.told_us).max().unwrap_or(0);
+        Some(((last + CONFIRM_US - now_us()) / 1_000_000).max(0))
+    }
 }
 
 static MOVE: Mutex<Option<Move>> = Mutex::new(None);
@@ -220,6 +233,27 @@ pub fn start_move(to: u8) -> Result<(), StartErr> {
     } else {
         sched::after(TICK_MS, tick);
     }
+    Ok(())
+}
+
+pub enum BackErr {
+    NotWaiting,
+    SomeBack,
+}
+
+/// Waiting on the new channel and no battery device back yet: take the whole network back to the old channel now.
+pub fn go_back() -> Result<(), BackErr> {
+    let mut g = MOVE.lock().unwrap();
+    let m = g.as_mut().filter(|m| m.phase == Phase::Verify).ok_or(BackErr::NotWaiting)?;
+    if m.devs.iter().any(|d| d.back) {
+        return Err(BackErr::SomeBack);
+    }
+    m.note = Some("Moved back to the old channel on request");
+    m.set_phase(Phase::RolledBack);
+    let (from, to) = (m.to, m.from);
+    drop(g);
+    warn!(target: TAG, "Going back to channel {to} on request");
+    move_network(from, to);
     Ok(())
 }
 
@@ -298,8 +332,7 @@ fn notify_progress(m: &mut Move) {
         warn!(target: TAG, "No battery device accepted the switch, move cancelled");
         return;
     }
-    m.set_phase(Phase::Moving);
-    sched::after(LAST_TELL_MS, do_move);
+    save(m); // tick moves the network once no told device was heard for CONFIRM_US
 }
 
 /// Move the whole network (scheduler task, no lock held).
@@ -332,6 +365,13 @@ fn tick() {
     let now = now_us();
     let mut back_to = None;
     match m.phase {
+        Phase::Notify if m.move_in_s() == Some(0) && m.told_any() => {
+            info!(target: TAG, "No told device was heard on channel {} since; moving the network", m.from);
+            m.set_phase(Phase::Moving);
+            drop(g);
+            do_move();
+            return;
+        }
         Phase::Notify if now - m.started_us > NOTIFY_MAX_US => {
             if m.told_any() {
                 info!(target: TAG, "Not every battery device woke up in time; moving the network anyway");
@@ -393,14 +433,23 @@ fn resume() {
         }
         let _ = start_move(to);
     } else if cur == from {
-        // Some devices were already told: they are on `to`, so the rest of the network has to follow
-        info!(target: TAG, "Resuming the move to channel {to}: moving the network");
+        // Some devices were told (which ones is not saved): count everyone as told once and confirm again, so a
+        // device that stayed on this channel is heard and told again before the network moves
         for d in &mut m.devs {
-            d.told_us = 1;
+            d.told_us = now;
+            d.tells = 1;
         }
-        m.set_phase(Phase::Moving);
-        *MOVE.lock().unwrap() = Some(m);
-        do_move();
+        if phase == 2 {
+            info!(target: TAG, "Resuming the move to channel {to}: moving the network");
+            m.set_phase(Phase::Moving);
+            *MOVE.lock().unwrap() = Some(m);
+            do_move();
+        } else {
+            info!(target: TAG, "Resuming the move to channel {to}: confirming the devices switched");
+            m.set_phase(Phase::Notify);
+            *MOVE.lock().unwrap() = Some(m);
+            sched::after(TICK_MS, tick);
+        }
     } else if let Ok(h) = Nvs::open(NS, true) {
         let _ = h.erase_key("move").and_then(|_| h.commit());
     }

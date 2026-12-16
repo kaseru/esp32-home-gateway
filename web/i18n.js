@@ -586,4 +586,12 @@ const VI = {
   'Not back yet': 'Chưa quay lại',
   'Did not come back': 'Không quay lại',
   'Moved to channel {ch}. Every battery device is back.': 'Đã chuyển sang kênh {ch}. Mọi thiết bị chạy pin đã quay lại.',
+  'Every battery device was told. The network moves in {n} min unless one of them still answers on channel {ch}; press a button now to check.': 'Đã báo hết thiết bị chạy pin. Mạng sẽ chuyển sau {n} phút nếu không thiết bị nào còn trả lời ở kênh {ch}; bấm nút trên thiết bị ngay để kiểm tra.',
+  'Go back to channel {ch}': 'Quay về kênh {ch}',
+  'Going back…': 'Đang quay về…',
+  'Going back to the old channel': 'Đang đưa mạng về kênh cũ',
+  'Could not go back: {err}': 'Chưa quay về được: {err}',
+  'Moved back to the old channel on request': 'Đã đưa mạng về kênh cũ theo yêu cầu',
+  'No channel move is waiting for devices': 'Không có lần chuyển kênh nào đang chờ thiết bị',
+  'Some devices are already on the new channel; going back would lose them': 'Đã có thiết bị ở kênh mới; quay về sẽ làm mất các thiết bị đó',
 };

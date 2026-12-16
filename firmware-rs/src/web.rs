@@ -395,6 +395,15 @@ fn h_channel(r: &mut Req) -> R {
             }
         };
     }
+    if v.get("back").and_then(Value::as_bool) == Some(true) {
+        return match crate::chan::go_back() {
+            Ok(()) => send_json(r, 202, &json!({ "channel_move": channel_move_json() })),
+            Err(crate::chan::BackErr::NotWaiting) => err(r, 409, "No channel move is waiting for devices"),
+            Err(crate::chan::BackErr::SomeBack) => {
+                err(r, 409, "Some devices are already on the new channel; going back would lose them")
+            }
+        };
+    }
     let ch = v.get("channel").and_then(Value::as_u64).unwrap_or(0);
     if !(11..=26).contains(&ch) {
         return err(r, 400, "Channel must be 11 to 26");
@@ -434,6 +443,7 @@ fn channel_move_json() -> Value {
         "started_s": ago_s(m.started_us),
         "phase_s": ago_s(m.phase_us),
         "devices": devs,
+        "move_in_s": m.move_in_s(),
         "note": m.note,
     })
 }

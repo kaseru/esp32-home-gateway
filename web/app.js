@@ -640,11 +640,17 @@ function moveProgress(m) {
     verify: t('The network is on channel {ch}. Waiting for battery devices to check in.', { ch: m.to }),
   }[m.phase];
   const canCancel = m.phase === 'notify' && m.devices.every((x) => x.state === 'waiting');
+  const canBack = m.phase === 'verify' && !m.devices.some((x) => x.state === 'back');
+  const confirm = m.move_in_s != null
+    ? t('Every battery device was told. The network moves in {n} min unless one of them still answers on channel {ch}; press a button now to check.', { n: Math.max(1, Math.ceil(m.move_in_s / 60)), ch: m.from })
+    : '';
   return `<div class="move-box">
       <p class="move-head">${ic('loader', 'spin')}<span>${head}</span></p>
       ${m.devices.length ? `<dl class="rows" style="margin:0">${moveDevRows(m)}</dl>` : ''}
+      ${confirm ? `<p>${confirm}</p>` : ''}
       ${m.phase !== 'moving' ? `<p class="hint">${t('A battery device only listens right after it sends a reading. Press its button briefly (do not hold it) to wake it now; otherwise it can take up to 2 hours.')}</p>` : ''}
       ${canCancel ? `<div><button class="btn btn-outline btn-sm" data-action="cancel-move">${t('Stop the move')}</button></div>` : ''}
+      ${canBack ? `<div><button class="btn btn-outline btn-sm" data-action="move-back">${t('Go back to channel {ch}', { ch: m.from })}</button></div>` : ''}
     </div>`;
 }
 function moveResult(m) {
@@ -1611,6 +1617,17 @@ const actions = {
       setBusy(btn, false);
       toast(t('Could not start the move: {err}', { err: e.message }), 'err');
     }
+  },
+  async 'move-back'(btn) {
+    setBusy(btn, true, t('Going back…'));
+    try {
+      await api('POST', '/api/zigbee/channel', { back: true });
+      toast(t('Going back to the old channel'));
+    } catch (e) {
+      setBusy(btn, false);
+      toast(t('Could not go back: {err}', { err: e.message }), 'err');
+    }
+    poll();
   },
   async 'cancel-move'(btn) {
     setBusy(btn, true, t('Stopping…'));

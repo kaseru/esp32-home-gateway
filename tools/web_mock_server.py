@@ -176,12 +176,15 @@ def move_json(s):
         return None
     ago = int(time.time() - m["t"])
     return {"phase": m["phase"], "from": m["from"], "to": m["to"], "started_s": ago, "phase_s": ago,
-            "devices": m["devices"], "note": m.get("note")}
+            "devices": m["devices"], "note": m.get("note"),
+            "move_in_s": 420 if m["phase"] == "notify" and all(d["state"] != "waiting" for d in m["devices"]) else None}
 
 
 # ?move=<phase> previews each state of the channel move card
 MOVE_PREVIEW = {
     "notify": ("notify", ["told", "waiting", "ignored"], None),
+    "confirm": ("notify", ["told", "told", "ignored"], None),
+    "stuck": ("verify", ["waiting"], None),
     "verify": ("verify", ["back", "waiting", "waiting"], None),
     "done": ("done", ["back", "back", "back"], None),
     "missing": ("done", ["back", "missing", "back"], "Some battery devices did not come back; pair them again"),
@@ -377,6 +380,13 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/api/zigbee/channel":
             m = STATE.get("move")
             active = m and m["phase"] in ("notify", "moving", "verify")
+            if body.get("back"):
+                if not m or m["phase"] != "verify":
+                    return self._json(409, {"error": "No channel move is waiting for devices"})
+                if any(d["state"] == "back" for d in m["devices"]):
+                    return self._json(409, {"error": "Some devices are already on the new channel; going back would lose them"})
+                m.update(phase="rolled_back", note="Moved back to the old channel on request")
+                return self._json(202, {"channel_move": move_json(STATE)})
             if body.get("cancel"):
                 if not active:
                     return self._json(409, {"error": "No channel move in progress"})
