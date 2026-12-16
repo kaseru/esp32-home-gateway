@@ -911,6 +911,9 @@ function mapSection() {
   const m = S.map;
   const scanning = m?.scanning;
   const btn = `<button class="btn btn-outline btn-sm" data-action="scan-map" ${scanning ? 'disabled' : ''}>${scanning ? spinnerLabel(t('Scanning…')) : `${ic('refresh')}${t('Rescan')}`}</button>`;
+  const view = `<div class="seg map-view" role="group" aria-label="${t('Map view')}">
+    <button type="button" data-action="map-view" data-list="0" aria-pressed="${!S.mapList}">${t('Map')}</button>
+    <button type="button" data-action="map-view" data-list="1" aria-pressed="${!!S.mapList}">${t('List')}</button></div>`;
   let body, tools = btn;
   if (S.mapError && !m) body = `<div style="padding:16px 20px">${alertBox('error', t('Could not load the map: {err}', { err: esc(S.mapError) }))}</div>`;
   else if (!m || !S.devices) body = '<div style="padding:20px"><span class="skeleton" style="display:block;height:360px"></span></div>';
@@ -925,6 +928,7 @@ function mapSection() {
         <button type="button" data-action="map-mode" data-all="0" aria-pressed="${!S.mapAll}">${t('Main routes')}</button>
         <button type="button" data-action="map-mode" data-all="1" aria-pressed="${!!S.mapAll}">${t('All links')}</button></div>${btn}`;
     }
+    tools = view + tools;
     const bad = issues.filter((x) => x.rank < 60), mid = issues.filter((x) => x.rank >= 60 && x.rank < 500), info = issues.filter((x) => x.rank >= 500);
     const kinds = new Set((S.devices || []).map((d) => tree.kindOf(d)));
     const issueRow = (x) => `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(x.d.ieee)}">
@@ -1052,6 +1056,9 @@ function mapTreeList() {
   return `<ul class="map-tree" aria-label="${t('Devices by route to the gateway')}"><li style="--depth:0" data-sa="0"><div class="tree-row"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></div></li>${rows.join('')}</ul>`;
 }
 let measureCtx = null;
+let lastMap = null; // { key, el, scroll, scrolled }: last drawing, reused by drawMap when its inputs did not change
+const MAP_MIN_W = 640; // narrower boxes (phones) scroll the drawing sideways
+const phoneMq = matchMedia('(max-width: 640px)');
 function textWidth(t, weight = 400) {
   measureCtx = measureCtx || document.createElement('canvas').getContext('2d');
   measureCtx.font = `${weight} 12px ${getComputedStyle(document.body).fontFamily}`;
@@ -1104,11 +1111,20 @@ function placeLabels(items, segs, w, h) {
 function drawMap() {
   const box = $('#map-canvas');
   if (!box) return;
-  const narrow = box.clientWidth < 560;
+  // Phones: the user picks the drawing or an indented list. The drawing keeps a minimum width and scrolls sideways.
+  const narrow = S.mapList && phoneMq.matches;
   box.parentElement.classList.toggle('as-tree', narrow);
-  if (narrow) { mapGeo = null; box.innerHTML = mapTreeList(); return; }
+  const scroll = !narrow && box.clientWidth < MAP_MIN_W;
+  box.classList.toggle('scroll', scroll);
+  box.addEventListener('scroll', () => { if (lastMap) lastMap.scroll = box.scrollLeft; }, { passive: true });
   const devs = S.devices || [];
-  const w = Math.max(box.clientWidth, 280);
+  const w = scroll ? MAP_MIN_W : Math.max(box.clientWidth, 280);
+  // renderApp rebuilds the whole page every few seconds (status poll). If nothing the drawing depends on changed,
+  // put the previous drawing back instead of redrawing, so it does not flicker and keeps hover highlight and traffic.
+  const key = JSON.stringify([narrow, w, S.mapAll, LANG, S.map?.links, S.map?.failed,
+    devs.map((d) => [d.short_addr, d.ieee, d.type, d.offline, d.lqi, d.parent, devName(d), devIcon(d)])]);
+  if (lastMap?.key === key) { box.replaceChildren(lastMap.el); box.scrollLeft = lastMap.scroll; return; }
+  if (narrow) { mapGeo = null; box.innerHTML = mapTreeList(); lastMap = { key, el: box.firstElementChild, scroll: 0 }; return; }
   const h = Math.round(Math.min(Math.max(w * 0.7, 460), 640));
   const { pos, tree, maxDepth, cx, cy, rx, ry } = layoutMap(w, h, 110, 36);
   const { parentOf, kindOf } = tree;
@@ -1176,6 +1192,9 @@ function drawMap() {
   box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="group" aria-label="${t('Signal map: {n} devices, {weak} need attention', { n: devs.length, weak })}">
     <g class="rings" aria-hidden="true">${rings}</g><g class="links">${lines}</g><g class="traffic" aria-hidden="true"></g><g class="nodes">${nodes}</g></svg>`;
   const svg = box.firstElementChild;
+  // Scrolling drawing: start with the gateway in the middle, or where the user had scrolled to
+  if (scroll) box.scrollLeft = lastMap?.scrolled ? lastMap.scroll : (w - box.clientWidth) / 2;
+  lastMap = { key, el: svg, scroll: box.scrollLeft, scrolled: scroll };
   mapGeo = { svg, pos, radius: new Map(items.map((it) => [it.sa, it.r])), up: (sa) => { const d = devByShort(sa); return d ? parentOf(d) : 0; } };
   // Hover / focus on a node: highlight its route to the gateway, dim everything else
   const focusNode = (g) => {
@@ -2013,6 +2032,7 @@ const actions = {
   'open-pair'() { openDialog('pair'); },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
   'map-mode'(btn) { S.mapAll = btn.dataset.all === '1'; renderApp(); },
+  'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
   cover(btn) { coverCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.act); },
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },

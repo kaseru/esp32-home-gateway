@@ -313,8 +313,11 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
   .group-head:has(.map-tools) { flex-wrap: wrap; }
   .group-head:has(.map-tools) .grow { flex-basis: calc(100% - 52px); }
   .map-tools { width: 100%; justify-content: flex-start; }
-  .map-mode { display: none; } /* narrow screens draw a tree, no secondary links to toggle */
 }
+.seg.map-view { display: none; } /* Map / List switch: phones only */
+@media (max-width: 640px) { .seg.map-view { display: inline-flex; } }
+.map-canvas.scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.map-canvas svg:focus { outline: none; }
 .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--muted); border-radius: var(--r-md); }
 .seg button { font: inherit; font-size: 13px; font-weight: 500; color: var(--muted-foreground); background: none; border: 0; border-radius: var(--r-sm); min-height: 28px; padding: 0 10px; cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
 .seg button:hover { color: var(--foreground); }
