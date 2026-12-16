@@ -395,6 +395,12 @@ fn h_channel(r: &mut Req) -> R {
             }
         };
     }
+    if v.get("now").and_then(Value::as_bool) == Some(true) {
+        if !crate::chan::move_now() {
+            return err(r, 409, "No channel move is waiting for battery devices");
+        }
+        return send_json(r, 202, &json!({ "channel_move": channel_move_json() }));
+    }
     if v.get("back").and_then(Value::as_bool) == Some(true) {
         return match crate::chan::go_back() {
             Ok(()) => send_json(r, 202, &json!({ "channel_move": channel_move_json() })),
@@ -444,6 +450,7 @@ fn channel_move_json() -> Value {
         "phase_s": ago_s(m.phase_us),
         "devices": devs,
         "move_in_s": m.move_in_s(),
+        "repair": m.repair,
         "note": m.note,
     })
 }

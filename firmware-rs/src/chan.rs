@@ -151,6 +151,8 @@ pub struct Move {
     pub devs: Vec<Sleeper>,
     /// Why it ended the way it did (English, shown in the web UI)
     pub note: Option<&'static str>,
+    /// Moved without waiting: battery devices are paired again (pairing opens on the new channel)
+    pub repair: bool,
 }
 
 impl Move {
@@ -224,7 +226,7 @@ pub fn start_move(to: u8) -> Result<(), StartErr> {
     let devs = sleepers();
     let now = now_us();
     let phase = if devs.is_empty() { Phase::Moving } else { Phase::Notify };
-    let mut m = Move { phase, from, to, started_us: now, phase_us: now, devs, note: None };
+    let mut m = Move { phase, from, to, started_us: now, phase_us: now, devs, note: None, repair: false };
     info!(target: TAG, "Safe move {from} -> {to}: {} battery devices to tell first", m.devs.len());
     m.set_phase(phase);
     *MOVE.lock().unwrap() = Some(m);
@@ -256,6 +258,22 @@ pub fn go_back() -> Result<(), BackErr> {
     move_network(from, to);
     Ok(())
 }
+
+/// While telling battery devices: move the network now. For devices that ignore the request (Tuya TS0201): the user
+/// pairs them again, so pairing opens as soon as the network is on the new channel.
+pub fn move_now() -> bool {
+    let mut g = MOVE.lock().unwrap();
+    let Some(m) = g.as_mut().filter(|m| m.phase == Phase::Notify) else { return false };
+    m.repair = true;
+    m.set_phase(Phase::Moving);
+    drop(g);
+    info!(target: TAG, "Moving now; battery devices will be paired again");
+    do_move();
+    true
+}
+
+/// Pairing window opened after a move with re-pairing
+const REPAIR_PERMIT_S: u8 = 240;
 
 pub enum CancelErr {
     NotActive,
@@ -353,7 +371,11 @@ fn on_network_moved(ch: u8) {
     let mut g = MOVE.lock().unwrap();
     if let Some(m) = g.as_mut().filter(|m| m.phase == Phase::Moving && m.to == ch) {
         m.set_phase(Phase::Verify);
+        let repair = m.repair && !m.devs.is_empty();
         drop(g);
+        if repair && zigbee::permit_join(REPAIR_PERMIT_S, None).is_err() {
+            warn!(target: TAG, "Could not open pairing after the move");
+        }
         sched::after(TICK_MS, tick);
     }
 }
@@ -420,7 +442,7 @@ fn resume() {
         return;
     };
     let now = now_us();
-    let mut m = Move { phase: Phase::Moving, from, to, started_us: now, phase_us: now, devs: sleepers(), note: None };
+    let mut m = Move { phase: Phase::Moving, from, to, started_us: now, phase_us: now, devs: sleepers(), note: None, repair: false };
     if cur == to {
         info!(target: TAG, "Resuming the move to channel {to}: waiting for battery devices");
         m.set_phase(Phase::Verify);

@@ -599,3 +599,4 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .move-box .rows { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-sm); }
 .move-head { display: flex; align-items: center; gap: 8px; font-weight: 500; }
 .move-head .icon { color: var(--info); flex: none; }
+.move-now { display: grid; gap: 8px; justify-items: start; padding-top: 12px; border-top: 1px solid var(--border); }

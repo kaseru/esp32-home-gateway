@@ -176,7 +176,7 @@ def move_json(s):
         return None
     ago = int(time.time() - m["t"])
     return {"phase": m["phase"], "from": m["from"], "to": m["to"], "started_s": ago, "phase_s": ago,
-            "devices": m["devices"], "note": m.get("note"),
+            "devices": m["devices"], "note": m.get("note"), "repair": m.get("repair", False),
             "move_in_s": 420 if m["phase"] == "notify" and all(d["state"] != "waiting" for d in m["devices"]) else None}
 
 
@@ -380,6 +380,13 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/api/zigbee/channel":
             m = STATE.get("move")
             active = m and m["phase"] in ("notify", "moving", "verify")
+            if body.get("now"):
+                if not m or m["phase"] != "notify":
+                    return self._json(409, {"error": "No channel move is waiting for battery devices"})
+                m.update(phase="verify", repair=True)
+                for d in m["devices"]:
+                    d["state"] = "waiting"
+                return self._json(202, {"channel_move": move_json(STATE)})
             if body.get("back"):
                 if not m or m["phase"] != "verify":
                     return self._json(409, {"error": "No channel move is waiting for devices"})

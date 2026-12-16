@@ -648,7 +648,10 @@ function moveProgress(m) {
       <p class="move-head">${ic('loader', 'spin')}<span>${head}</span></p>
       ${m.devices.length ? `<dl class="rows" style="margin:0">${moveDevRows(m)}</dl>` : ''}
       ${confirm ? `<p>${confirm}</p>` : ''}
-      ${m.phase !== 'moving' ? `<p class="hint">${t('A battery device only listens right after it sends a reading. Press its button briefly (do not hold it) to wake it now; otherwise it can take up to 2 hours.')}</p>` : ''}
+      ${m.phase !== 'moving' && !m.repair ? `<p class="hint">${t('A battery device only listens right after it sends a reading. Press its button briefly (do not hold it) to wake it now; otherwise it can take up to 2 hours.')}</p>` : ''}
+      ${m.phase === 'verify' && m.repair ? `<p>${t('Pairing is open on channel {ch}: hold the button of each battery device for about 5 seconds to pair it again. Names are kept.', { ch: m.to })}</p>` : ''}
+      ${m.phase === 'notify' ? `<div class="move-now"><p class="hint">${t('Some battery devices (for example Tuya TS0201 sensors) ignore the request. To move now instead, pair them again afterwards: pairing opens on the new channel.')}</p>
+        <button class="btn btn-outline btn-sm" data-action="move-now">${t('Move now, pair again')}</button></div>` : ''}
       ${canCancel ? `<div><button class="btn btn-outline btn-sm" data-action="cancel-move">${t('Stop the move')}</button></div>` : ''}
       ${canBack ? `<div><button class="btn btn-outline btn-sm" data-action="move-back">${t('Go back to channel {ch}', { ch: m.from })}</button></div>` : ''}
     </div>`;
@@ -1617,6 +1620,17 @@ const actions = {
       setBusy(btn, false);
       toast(t('Could not start the move: {err}', { err: e.message }), 'err');
     }
+  },
+  async 'move-now'(btn) {
+    setBusy(btn, true, t('Moving…'));
+    try {
+      await api('POST', '/api/zigbee/channel', { now: true });
+      toast(t('Moving now. Pairing opens on the new channel in about a minute.'));
+    } catch (e) {
+      setBusy(btn, false);
+      toast(t('Could not move now: {err}', { err: e.message }), 'err');
+    }
+    poll();
   },
   async 'move-back'(btn) {
     setBusy(btn, true, t('Going back…'));
