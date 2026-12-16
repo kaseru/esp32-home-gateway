@@ -8,7 +8,10 @@
 //!
 //! Actions ("when button 2 is pressed twice, toggle the living room plug") are stored in NVS, namespace "zbdev", key
 //! "rules" (version "rules_ver" = 1): array of 20-byte records: remote ieee[8], button u8, press u8, target ieee[8],
-//! target endpoint u8, command u8 (0 off, 1 on, 2 toggle, 3 open, 4 close, 5 stop). The C build does not know this key and leaves it alone.
+//! target endpoint u8, command u8 (0 off, 1 on, 2 toggle, 3 open, 4 close, 5 stop).
+//!
+//! Alarm sensors (door contact, water leak, smoke…) reuse the same rules: "remote" is the sensor, button 1, press
+//! `Alarm` (door opened, water / smoke detected) or `Clear` (back to rest).
 
 /// What the user did on a button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -20,9 +23,16 @@ pub enum Press {
     On = 3,
     Off = 4,
     Toggle = 5,
+    /// Alarm sensor triggered (door opened, water / smoke detected…)
+    Alarm = 6,
+    /// Alarm sensor back to rest (door closed, dry…)
+    Clear = 7,
 }
 
-pub const PRESS_ALL: [Press; 6] = [Press::Single, Press::Double, Press::Hold, Press::On, Press::Off, Press::Toggle];
+pub const PRESS_ALL: [Press; 8] =
+    [Press::Single, Press::Double, Press::Hold, Press::On, Press::Off, Press::Toggle, Press::Alarm, Press::Clear];
+/// Kinds a wireless button can send (not the alarm sensor ones)
+pub const PRESS_BUTTON: [Press; 6] = [Press::Single, Press::Double, Press::Hold, Press::On, Press::Off, Press::Toggle];
 /// Press kinds of Tuya scene switches
 pub const PRESS_TUYA: [Press; 3] = [Press::Single, Press::Double, Press::Hold];
 
@@ -39,6 +49,8 @@ impl Press {
             Self::On => "on",
             Self::Off => "off",
             Self::Toggle => "toggle",
+            Self::Alarm => "alarm",
+            Self::Clear => "clear",
         }
     }
 
@@ -104,6 +116,17 @@ pub fn decode_press(fc: u8, cmd: u8, payload: &[u8]) -> Option<Press> {
         0x01 => Some(Press::On),
         0x02 => Some(Press::Toggle),
         _ => None,
+    }
+}
+
+/// Rule trigger for an alarm sensor whose alarm bit is now `now` (`before`: previous bit, None if not known yet).
+/// None when nothing changed. With no previous state (first report after a restart) only an alarm counts, so a
+/// "door closed" action does not fire every time the gateway restarts.
+pub fn zone_press(before: Option<bool>, now: bool) -> Option<Press> {
+    match before {
+        Some(b) if b == now => None,
+        None if !now => None,
+        _ => Some(if now { Press::Alarm } else { Press::Clear }),
     }
 }
 
@@ -205,6 +228,17 @@ pub fn decode_rules(b: &[u8]) -> Option<Vec<Rule>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_presses() {
+        assert_eq!(zone_press(Some(false), true), Some(Press::Alarm));
+        assert_eq!(zone_press(Some(true), false), Some(Press::Clear));
+        assert_eq!(zone_press(Some(true), true), None);
+        assert_eq!(zone_press(None, true), Some(Press::Alarm));
+        assert_eq!(zone_press(None, false), None);
+        assert_eq!(Press::parse("clear"), Some(Press::Clear));
+        assert_eq!(Press::from_u8(6), Some(Press::Alarm));
+    }
 
     #[test]
     fn tuya_presses() {

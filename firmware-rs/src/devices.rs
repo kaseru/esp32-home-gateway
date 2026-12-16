@@ -849,14 +849,20 @@ pub fn on_frame(f: &Frame) {
             if let Some(b) = ias::decode_notification(f.fc, f.cmd, f.payload) {
                 d.set_zone_status(b, now);
             }
+            let mut trigger = None; // alarm turned on or off: run the action set for it
             if let Some(b) = d.zone_status.filter(|&b| zone_before != Some(b)) {
                 info!(target: TAG, "0x{src:04x} alarm sensor status 0x{b:04x}");
                 zone = Some((d.ieee, d.ias_kind(), b));
                 values = true;
+                let was = zone_before.map(|x| ias::decode_status(x).alarm);
+                trigger = remote::zone_press(was, ias::decode_status(b).alarm).map(|p| (d.ieee, p));
             }
             if d.zone_type != type_before {
                 changed = true; // learned what the sensor is: save it
                 values = true;
+            }
+            if let Some((ieee, p)) = trigger {
+                action = remote::find_rule(&s.rules, &ieee, 1, p);
             }
         }
         if f.cluster == CL_ONOFF {

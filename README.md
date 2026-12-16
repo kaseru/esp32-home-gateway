@@ -102,6 +102,11 @@ red alert at the top of the Devices page. Each change is pushed on the WebSocket
 `{"type": "zone", ieee, kind, alarm, tamper, battery_low}`; the zone type is saved in flash under `zbdev/ias`. In the
 mock server, `GET /api/mock/zone?ieee=…&alarm=1` flips a sensor.
 
+An alarm sensor can also drive other devices, like a wireless button ("door opens → turn on the hall light", "water
+detected → turn off the pump plug"). The dialog offers one action when it triggers and one when it is back to rest; they
+use the same rule store and API as the buttons, with `button: 1` and `press: "alarm"` or `"clear"`. After a restart,
+only an alarm runs its action on the first report, so a "door closed" action does not fire on every boot.
+
 ## API for other controllers
 
 Another device on the home network (a wall panel, another smart home hub) can list the Zigbee devices, receive their

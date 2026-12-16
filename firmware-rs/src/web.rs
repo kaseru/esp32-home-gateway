@@ -570,6 +570,7 @@ fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
                     "battery_low": st.is_some_and(|x| x.battery_low),
                     "trouble": st.is_some_and(|x| x.trouble),
                     "changed_s": if d.zone_us != 0 { ago_s(d.zone_us) } else { -1 },
+                    "actions": rule_json(rules.iter().filter(|r| r.remote == d.ieee)),
                 })
             }
             None => Value::Null,
@@ -595,7 +596,7 @@ fn remote_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
     let mine: Vec<&Rule> = rules.iter().filter(|r| r.remote == d.ieee).collect();
     let tuya = remote::model_buttons(&d.model).is_some();
     // Press kinds: those a Tuya scene switch sends, plus any seen since boot or used by an action
-    let presses: Vec<&str> = remote::PRESS_ALL
+    let presses: Vec<&str> = remote::PRESS_BUTTON
         .into_iter()
         .filter(|&p| {
             (tuya && remote::PRESS_TUYA.contains(&p)) || d.press_seen & (1 << p as u8) != 0 || mine.iter().any(|r| r.press == p)
@@ -607,14 +608,23 @@ fn remote_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
         "buttons": buttons,
         "presses": presses,
         "last": d.last_press.map(|(b, p, us)| json!({ "button": b, "press": p.as_str(), "ago_s": ago_s(us) })),
-        "actions": mine.iter().map(|r| json!({
-            "button": r.button,
-            "press": r.press.as_str(),
-            "target": eui64::format(&r.target),
-            "ep": r.target_ep,
-            "cmd": r.cmd.as_str(),
-        })).collect::<Vec<_>>(),
+        "actions": rule_json(mine.into_iter()),
     })
+}
+
+/// Actions of one remote or alarm sensor, for the web.
+fn rule_json<'a>(rules: impl Iterator<Item = &'a Rule>) -> Vec<Value> {
+    rules
+        .map(|r| {
+            json!({
+                "button": r.button,
+                "press": r.press.as_str(),
+                "target": eui64::format(&r.target),
+                "ep": r.target_ep,
+                "cmd": r.cmd.as_str(),
+            })
+        })
+        .collect()
 }
 
 fn h_devices(r: &mut Req) -> R {

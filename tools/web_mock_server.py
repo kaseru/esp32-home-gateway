@@ -180,9 +180,9 @@ def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=
 HAZARDS = ("water", "smoke", "gas", "co")
 
 
-def _alarm(kind, active=None, changed=-1, tamper=False, battery_low=False):
+def _alarm(kind, active=None, changed=-1, tamper=False, battery_low=False, actions=None):
     return {"kind": kind, "hazard": kind in HAZARDS, "known": active is not None, "active": active, "tamper": tamper,
-            "battery_low": battery_low, "trouble": False, "changed_s": changed}
+            "battery_low": battery_low, "trouble": False, "changed_s": changed, "actions": actions or []}
 
 
 # Wireless buttons (TS004x scene switches): buttons, press kinds offered, last press, actions assigned to them
@@ -225,7 +225,7 @@ def mesh_devices(name):
         _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Hallway motion", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95,
              alarm=_alarm("motion", False, 95, battery_low=True)),
         _dev(0x2211, "a4:c1:38:11:22:33:44:13", "Kitchen sink leak sensor", "_TZ3000_k4ej3ww2", "TS0207", "end_device", 3, 150, R2, None, 25,
-             alarm=_alarm("water", True, 25)),
+             alarm=_alarm("water", True, 25, actions=[{"button": 1, "press": "alarm", "target": "a4:c1:38:11:22:33:44:01", "ep": 1, "cmd": "off"}])),
         _dev(0x2212, "a4:c1:38:11:22:33:44:14", "Bathroom leak sensor", "_TZ3000_upgcbody", "TS0207", "end_device", 3, 140, R1, None, 600,
              alarm=_alarm("water", False, 86000, tamper=True)),
         _dev(0x2213, "a4:c1:38:11:22:33:44:15", "Garage roller door", "_TZ3000_vd43bbfq", "TS130F", "router", 1, 170, 0, -55, 10,
@@ -654,12 +654,13 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(202)
         if url.path == "/api/remote/action":
             dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("remote")), None)
-            if not dev or not dev.get("remote"):
+            owner = dev and (dev.get("remote") or dev.get("alarm"))  # remotes and alarm sensors can trigger actions
+            if not owner:
                 return self._json(404, {"error": "Device not found"})
-            if body.get("press") not in ("single", "double", "hold", "on", "off", "toggle") or not isinstance(body.get("button"), int):
+            if body.get("press") not in ("single", "double", "hold", "on", "off", "toggle", "alarm", "clear") or not isinstance(body.get("button"), int):
                 return self._json(400, {"error": "Missing remote, button or press kind"})
             tgt = body.get("target")
-            acts = [a for a in dev["remote"]["actions"] if not (a["button"] == body["button"] and a["press"] == body["press"])]
+            acts = [a for a in owner["actions"] if not (a["button"] == body["button"] and a["press"] == body["press"])]
             if tgt:
                 td = next((d for d in STATE["devices"] if d["ieee"] == tgt.get("ieee")), None)
                 if not td:
@@ -668,7 +669,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not any(e["ep"] == tgt.get("ep") and cl in e["in"] for e in td.get("endpoints") or []):
                     return self._json(400, {"error": "This endpoint cannot do that command"})
                 acts.append({"button": body["button"], "press": body["press"], "target": tgt["ieee"], "ep": tgt["ep"], "cmd": tgt.get("cmd")})
-            dev["remote"]["actions"] = acts
+            owner["actions"] = acts
             push_event({"type": "devices"})
             return self._json(200)
         if url.path == "/api/zigbee/map/scan":

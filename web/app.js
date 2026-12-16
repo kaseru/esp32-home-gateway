@@ -288,12 +288,12 @@ function actionTargets(self) {
     ...(x.cover ? [{ d: x, ep: x.cover.ep, cmds: ['open', 'close', 'stop'], label: devName(x) }] : []),
   ]).sort((a, b) => a.label.localeCompare(b.label, LOCALE()));
 }
-function actionSelect(d, button, press, targets) {
-  const cur = (d.remote.actions || []).find((a) => a.button === button && a.press === press);
+const ruleOwner = (d) => d.remote || d.alarm; // devices whose events can trigger actions
+function actionSelect(d, button, press, targets, label = `${t('Button {n}', { n: button })}, ${t(PRESS_ROW[press] || press).toLowerCase()}`) {
+  const cur = (ruleOwner(d).actions || []).find((a) => a.button === button && a.press === press);
   const val = cur ? `${cur.target}|${cur.ep}|${cur.cmd}` : '';
   const opts = targets.flatMap((x) => x.cmds.map((c) => [`${x.d.ieee}|${x.ep}|${c}`, t(CMD_TEXT[c], { name: x.label })]));
   if (val && !opts.some(([v]) => v === val)) opts.unshift([val, t('Device no longer available')]);
-  const label = `${t('Button {n}', { n: button })}, ${t(PRESS_ROW[press] || press).toLowerCase()}`;
   return `<select class="input select" data-remote-action data-button="${button}" data-press="${press}" aria-label="${esc(label)}">
     <option value="">${t('Do nothing')}</option>
     ${opts.map(([v, text]) => `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(text)}</option>`).join('')}
@@ -318,29 +318,49 @@ function remoteActionsHtml(d) {
   }
   return html + `<p class="hint">${t('The gateway runs these by itself, even when this page is closed.')}</p>`;
 }
+// Alarm sensor: what to do when it triggers and when it is back to rest
+const ALARM_WHEN = {
+  contact: ['When the door opens', 'When the door closes'],
+  water: ['When water is detected', 'When it is dry again'],
+  smoke: ['When smoke is detected', 'When the smoke is gone'],
+  gas: ['When gas is detected', 'When the gas is gone'],
+  co: ['When CO is detected', 'When the CO is gone'],
+  motion: ['When motion is detected', 'When motion stops'],
+};
+function alarmActionsHtml(d) {
+  const targets = actionTargets(d);
+  const when = ALARM_WHEN[d.alarm.kind] || ['When the sensor triggers', 'When it is back to normal'];
+  let html = `<span class="section-label">${t('What happens automatically')}</span>`;
+  if (!targets.length) return html + alertBox('info', t('Pair a plug, switch or roller shutter first; the sensor can then control it.'));
+  html += `<div class="card list">${['alarm', 'clear'].map((p, i) => `<div class="list-item wrap"><span class="grow"><span class="title">${t(when[i])}</span></span>
+    ${actionSelect(d, 1, p, targets, t(when[i]))}</div>`).join('')}</div>`;
+  return html + `<p class="hint">${t('The gateway runs these by itself, even when this page is closed.')}</p>`;
+}
+const actionsHtml = (d) => (d.remote ? remoteActionsHtml(d) : alarmActionsHtml(d));
 function refreshRemoteActions(force = false) {
   const box = $('#dev-actions');
   const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
-  if (!box || !d?.remote) return;
+  if (!box || !d || !ruleOwner(d)) return;
   if (!force && box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT') return;
-  box.innerHTML = remoteActionsHtml(d);
+  box.innerHTML = actionsHtml(d);
 }
 async function onRemoteActionChange(sel) {
   const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
-  if (!d?.remote) return;
+  const owner = d && ruleOwner(d);
+  if (!owner) return;
   const button = Number(sel.dataset.button), press = sel.dataset.press;
   const [ieee, ep, cmd] = sel.value ? sel.value.split('|') : [];
   const target = sel.value ? { ieee, ep: Number(ep), cmd } : null;
-  const prev = (d.remote.actions || []).find((a) => a.button === button && a.press === press);
+  const prev = (owner.actions || []).find((a) => a.button === button && a.press === press);
   sel.disabled = true;
   try {
     await api('POST', '/api/remote/action', { remote: d.ieee, button, press, target });
-    d.remote.actions = (d.remote.actions || []).filter((a) => !(a.button === button && a.press === press));
-    if (target) d.remote.actions.push({ button, press, target: ieee, ep: target.ep, cmd });
-    toast(target ? t('Saved: {what}', { what: sel.selectedOptions[0].textContent }) : t('Button action removed'));
+    owner.actions = (owner.actions || []).filter((a) => !(a.button === button && a.press === press));
+    if (target) owner.actions.push({ button, press, target: ieee, ep: target.ep, cmd });
+    toast(target ? t('Saved: {what}', { what: sel.selectedOptions[0].textContent }) : d.remote ? t('Button action removed') : t('Action removed'));
   } catch (e) {
     sel.value = prev ? `${prev.target}|${prev.ep}|${prev.cmd}` : '';
-    toast(t('Could not save the button action: {err}', { err: e.message }), 'err');
+    toast(t(d.remote ? 'Could not save the button action: {err}' : 'Could not save the action: {err}', { err: e.message }), 'err');
   }
   sel.disabled = false;
   sel.focus();
@@ -691,11 +711,11 @@ function deviceRow(d) {
   const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>`
     : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
   const flash = S.flash?.ieee === d.ieee;
-  const nAct = d.remote?.actions?.length || 0;
+  const nAct = ruleOwner(d)?.actions?.length || 0;
   const main = `<span class="item-icon${hazardOn(d) ? ' is-alarm' : eps.some((e) => e.on) || flash || d.alarm?.active ? ' is-on' : ''}">${ic(devIcon(d))}</span>
     <span class="grow">
       <span class="title">${esc(devName(d))}${status}</span>
-      <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.alarm ? esc(devKind(d)) : d.cover ? `${esc(devKind(d))} · ${coverText(d)}` : deviceSub(d)}</span>
+      <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.alarm ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.cover ? `${esc(devKind(d))} · ${coverText(d)}` : deviceSub(d)}</span>
       <span class="sub">${d.remote ? `<span class="${flash ? 'text-primary' : ''}">${lastPress(d)}</span>` : d.alarm ? alarmWhen(d) : lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : ''}</span>
     </span>
     ${readingRow(d)}${powerReading(d)}${alarmBadge(d)}
@@ -1630,7 +1650,7 @@ function dialogHtml(name) {
     return `${dlgHead(esc(devName(d)), d.interviewed ? esc([d.manufacturer, d.model].filter(Boolean).join(' · ')) : t('Could not read the manufacturer and model yet'))}
       <form class="dlg-body" id="device-form" novalidate>
         <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
-        ${d.remote ? `<div id="dev-actions" class="field">${remoteActionsHtml(d)}</div>` : ''}
+        ${ruleOwner(d) ? `<div id="dev-actions" class="field">${actionsHtml(d)}</div>` : ''}
         ${readings}
         <div class="field">
           <label class="label" for="dev-name">${t('Display name')}</label>
