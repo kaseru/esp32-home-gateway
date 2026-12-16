@@ -679,7 +679,7 @@ fn zigbee_task() {
 /// Khởi động Zigbee stack ở vai trò Coordinator trong một task riêng.
 pub fn start() {
     INFO.lock().unwrap().info.state = State::Starting;
-    crate::util::spawn(c"zigbee_main", 8192, 5, zigbee_task);
+    crate::util::spawn(c"zigbee_main", 6144, 5, zigbee_task);
 }
 
 pub enum PermitErr {

@@ -15,7 +15,7 @@ pub fn start() {
     if ALIVE.swap(true, Ordering::SeqCst) {
         return;
     }
-    crate::util::spawn(c"captive_dns", 4096, 4, || {
+    crate::util::spawn(c"captive_dns", 3072, 4, || {
         match UdpSocket::bind("0.0.0.0:53") {
             Ok(sock) => {
                 let _ = sock.set_read_timeout(Some(Duration::from_secs(1)));

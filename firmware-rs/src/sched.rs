@@ -41,7 +41,7 @@ static START: Once = Once::new();
 
 /// Tạo task "sched" (gọi lúc khởi động, trước các task khác).
 pub fn start() {
-    START.call_once(|| crate::util::spawn(c"sched", 8192, 5, run));
+    START.call_once(|| crate::util::spawn(c"sched", 4096, 5, run));
 }
 
 /// Chạy `f` sau `ms` mili giây trong task "sched".

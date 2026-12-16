@@ -44,7 +44,7 @@ pub fn start() {
         h = std::ptr::null_mut();
     }
     let ts = Tsens(h);
-    crate::util::spawn(c"hw_mon", 4096, 2, move || {
+    crate::util::spawn(c"hw_mon", 3072, 2, move || {
         let ts = ts;
         let mut prev: Vec<(sys::TaskHandle_t, u32)> = Vec::new();
         loop {

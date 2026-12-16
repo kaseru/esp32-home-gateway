@@ -380,7 +380,7 @@ pub fn start(modem: Modem) {
         sys::esp!(sys::esp_wifi_set_mode(sys::wifi_mode_t_WIFI_MODE_STA)).unwrap();
         sys::esp!(sys::esp_wifi_start()).unwrap();
     }
-    crate::util::spawn(c"wifi_roam", 4096, 3, roam_task);
+    crate::util::spawn(c"wifi_roam", 3072, 3, roam_task);
     unsafe {
         sys::esp_coex_wifi_i154_enable();
         sys::esp!(sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM)).unwrap();

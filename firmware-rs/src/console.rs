@@ -225,7 +225,7 @@ pub fn start() {
         let repl_cfg = sys::esp_console_repl_config_t {
             max_history_len: 32,
             history_save_path: std::ptr::null(),
-            task_stack_size: 6144,
+            task_stack_size: 4096,
             task_priority: 2,
             task_core_id: i32::MAX,
             prompt: c"zgw>".as_ptr(),
