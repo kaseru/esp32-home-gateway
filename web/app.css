@@ -282,6 +282,8 @@ a:hover { text-decoration: underline; }
 .list-item { display: flex; align-items: center; gap: 12px; padding: 12px 20px; min-height: 56px; }
 .list-item + .list-item { border-top: 1px solid var(--border); }
 .list-item .grow { flex: 1; min-width: 0; }
+.list-item.wrap { flex-wrap: wrap; row-gap: 12px; padding-block: 16px; }
+.list-item.wrap .grow { flex: 1 1 240px; }
 .list-item .title { font-weight: 500; overflow-wrap: anywhere; }
 .list-item .sub { font-size: 12px; line-height: 16px; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .item-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center; background: var(--muted); color: var(--muted-foreground); }
@@ -441,6 +443,12 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .wifi-opt .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .wifi-check { visibility: hidden; color: var(--primary); }
 .wifi-opt .muted { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
+.wifi-opt .opt-sub { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted-foreground); }
+.wifi-opt:focus-visible { outline-offset: -2px; }
+.wifi-opt:disabled { cursor: default; }
+.wifi-opt:disabled:hover { background: transparent; }
+.wifi-opt:disabled[aria-checked="true"]:hover { background: var(--primary-soft); }
+.wifi-opt:disabled:not([aria-checked="true"]) { color: var(--muted-foreground); }
 
 /* ---------- Dialog ---------- */
 dialog.dlg {

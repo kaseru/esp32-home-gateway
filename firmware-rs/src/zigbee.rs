@@ -63,6 +63,8 @@ pub struct Info {
     pub short_addr: u16,
     pub permit_left_s: u16,
     pub permit_total_s: u16,
+    /// Pairing opened only through this device (0x0000 = the gateway itself); None = through the whole network
+    pub permit_via: Option<u16>,
     /// Newest first
     pub joins: Vec<Join>,
 }
@@ -81,6 +83,7 @@ static INFO: Mutex<InfoState> = Mutex::new(InfoState {
         short_addr: 0,
         permit_left_s: 0,
         permit_total_s: 180,
+        permit_via: None,
         joins: Vec::new(),
     },
     permit_deadline_us: 0,
@@ -103,6 +106,9 @@ pub fn info() -> Info {
     let mut i = g.info.clone();
     let left = g.permit_deadline_us - now_us();
     i.permit_left_s = if left > 0 { ((left + 500_000) / 1_000_000) as u16 } else { 0 };
+    if i.permit_left_s == 0 {
+        i.permit_via = None;
+    }
     i
 }
 
@@ -198,6 +204,67 @@ pub fn change_channel(channel: u8) -> bool {
 /// Move only the gateway (used to go back if no device followed a channel change).
 pub fn move_self(channel: u8) -> bool {
     running() && (11..=26).contains(&channel) && locked(|| send_nwk_update(0x0000, channel))
+}
+
+/// A beacon heard during an active scan: a router (or the gateway of another network) on some channel.
+#[derive(Clone, Copy)]
+pub struct Beacon {
+    pub short_addr: u16,
+    pub pan_id: u16,
+    pub ext_pan_id: [u8; 8],
+    pub channel: u8,
+    pub rssi: i8,
+    pub permit_join: bool,
+}
+
+/// Active scan: every router in range answers with a beacon. Takes the gateway off its own channel for ~0.15 s per
+/// channel scanned, so only for diagnostics (is pairing really open on that router, which routers are on which channel).
+pub fn beacons(channels: u32) -> Option<Vec<Beacon>> {
+    use std::sync::mpsc;
+    unsafe extern "C" fn cb(r: *mut z::ezb_nwk_active_scan_result_t, user: *mut c_void) {
+        let tx = &*(user as *const mpsc::Sender<Option<Beacon>>);
+        let b = r.as_ref().map(|r| Beacon {
+            short_addr: r.shortaddr,
+            pan_id: r.panid,
+            ext_pan_id: eui(&r.extpanid),
+            channel: r.channel_number,
+            rssi: r.rssi,
+            permit_join: r.permit_join(),
+        });
+        let _ = tx.send(b); // None = scan finished
+    }
+    if !running() {
+        return None;
+    }
+    let (tx, rx) = mpsc::channel::<Option<Beacon>>();
+    let tx = Box::into_raw(Box::new(tx));
+    let mut req = z::ezb_nwk_scan_req_t::default();
+    req.scan_type = z::ezb_nwk_scan_type_e_EZB_NWK_SCAN_TYPE_ACTIVE as _;
+    req.scan_duration = 3; // (2^3 + 1) × 15.36 ms per channel
+    req.scan_channels = channels & 0x07FF_F800;
+    req.__bindgen_anon_1.active_scan_cb = Some(cb);
+    req.user_ctx = tx as *mut c_void;
+    let err = match lock(Some(2000)) {
+        Some(_g) => unsafe { z::ezb_nwk_scan(&req) },
+        None => -1,
+    };
+    if err != z::EZB_ERR_NONE as i32 {
+        drop(unsafe { Box::from_raw(tx) });
+        return None;
+    }
+    let mut out = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(Some(b)) => out.push(b),
+            Ok(None) => break,
+            // The stack never reported the end: keep the sender alive (it may still be called), leak it
+            Err(_) => return Some(out),
+        }
+    }
+    drop(unsafe { Box::from_raw(tx) });
+    Some(out)
 }
 
 // ---------- Addresses, network ----------
@@ -573,18 +640,30 @@ fn record_join(short_addr: u16, ieee: [u8; 8]) {
     emit(&format!("{{\"type\":\"device_joined\",\"short_addr\":{short_addr},\"ieee\":\"{}\"}}", eui64::format(&ieee)));
 }
 
+fn emit_permit(seconds: u8) {
+    let i = info();
+    let via = i.permit_via.map_or("null".to_string(), |v| v.to_string());
+    emit(&format!(
+        "{{\"type\":\"permit_join\",\"seconds\":{seconds},\"total\":{},\"via\":{via}}}",
+        i.permit_total_s
+    ));
+}
+
 fn record_permit(duration: u8) {
-    let total = {
+    {
         let mut g = INFO.lock().unwrap();
+        let via_router = g.info.permit_via.is_some_and(|v| v != 0x0000) && g.permit_deadline_us > now_us();
+        if duration == 0 && via_router {
+            return; // the gateway itself is closed on purpose; the chosen router is still open
+        }
         if duration > 0 {
             g.permit_deadline_us = now_us() + duration as i64 * 1_000_000;
             g.info.permit_total_s = duration as u16;
         } else {
             g.permit_deadline_us = 0;
         }
-        g.info.permit_total_s
-    };
-    emit(&format!("{{\"type\":\"permit_join\",\"seconds\":{duration},\"total\":{total}}}"));
+    }
+    emit_permit(duration);
 }
 
 /// Called in the Zigbee task: copy the network parameters.
@@ -619,6 +698,19 @@ fn on_network_ready() {
     });
 }
 
+/// New network: pick the channel with the least WiFi on it before forming. The WiFi scan blocks for a few seconds,
+/// so it runs in its own task; this is the only time a channel can be chosen without devices having to follow.
+fn form_on_quiet_channel(mode: u8) {
+    crate::util::spawn(c"zb_form", 4096, 4, move || {
+        let ch = crate::wifi::scan_channels().map(|aps| zgw_core::channel::best(&aps)).unwrap_or(15);
+        info!(target: TAG, "Forming the network on channel {ch} (least WiFi)");
+        locked(|| unsafe {
+            z::ezb_bdb_set_primary_channel_set(1 << ch);
+            z::ezb_bdb_start_top_level_commissioning(mode);
+        });
+    });
+}
+
 fn commissioning_retry(mode: u8) {
     crate::sched::after(1000, move || {
         locked(|| unsafe { z::ezb_bdb_start_top_level_commissioning(mode) });
@@ -646,7 +738,7 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
                 commissioning_retry(INIT);
             } else if z::ezb_bdb_is_factory_new() {
                 info!(target: TAG, "No network yet, forming a new network");
-                z::ezb_bdb_start_top_level_commissioning(FORM);
+                form_on_quiet_channel(FORM);
             } else {
                 // Do not open pairing automatically on restart: only when the user asks
                 update_network_info("Reusing existing network");
@@ -728,6 +820,9 @@ fn zigbee_task() {
     }
     unsafe {
         z::ezb_aps_secur_enable_distributed_security(false);
+        // Devices that lost the network (missed a channel change, parent gone) come back with a Trust Center rejoin.
+        // Most Tuya devices hold only the well-known link key, so without this they could only come back by re-pairing.
+        z::ezb_secur_tcpol_set_allow_rejoins_with_well_known_key(true);
         assert_eq!(z::ezb_bdb_set_primary_channel_set(PRIMARY_CHANNEL_MASK), 0);
         assert_eq!(z::ezb_bdb_set_secondary_channel_set(SECONDARY_CHANNEL_MASK), 0);
         assert_eq!(z::ezb_app_signal_add_handler(Some(app_signal_handler)), 0);
@@ -756,25 +851,83 @@ pub enum PermitErr {
     Failed,
 }
 
-/// Open pairing for `seconds` seconds (max 254), 0 to close.
-pub fn permit_join(seconds: u8) -> Result<(), PermitErr> {
+/// Open pairing for `seconds` seconds (max 254), 0 to close. `via`: open only on this device (a router, or 0x0000 for
+/// the gateway itself) so a new device has no choice but to take it as its parent; None = open on every device.
+pub fn permit_join(seconds: u8, via: Option<u16>) -> Result<(), PermitErr> {
     if !running() {
         return Err(PermitErr::NotRunning);
     }
     let g = lock(Some(2000)).ok_or(PermitErr::Busy)?;
-    let err = unsafe { if seconds > 0 { z::ezb_bdb_open_network(seconds) } else { z::ezb_bdb_close_network() } };
+    let err = unsafe {
+        match (seconds, via) {
+            // With `via`: close everywhere first (broadcast), then open on that one device only. Wait for the broadcast
+            // to spread, or the "close" could reach the chosen router after its "open".
+            (0, _) | (_, Some(_)) => z::ezb_bdb_close_network(),
+            (_, None) => z::ezb_bdb_open_network(seconds),
+        }
+    };
     drop(g);
+    if let Some(dst) = via.filter(|_| seconds > 0 && err == z::EZB_ERR_NONE as i32) {
+        crate::sched::after(1500, move || {
+            let e = locked(|| unsafe { send_permit(dst, seconds) });
+            if e != z::EZB_ERR_NONE as i32 {
+                error!(target: TAG, "Opening pairing through 0x{dst:04x} failed (0x{e:04x})");
+            }
+        });
+    }
     if err != z::EZB_ERR_NONE as i32 {
         error!(target: TAG, "{} pairing failed (0x{err:04x})", if seconds > 0 { "Opening" } else { "Closing" });
         return Err(PermitErr::Failed);
     }
+    if let Some(v) = via.filter(|_| seconds > 0) {
+        info!(target: TAG, "Pairing open for {seconds} seconds only through 0x{v:04x}");
+    }
     // Update immediately, without waiting for the stack signal, so the API returns the correct state
     let mut g = INFO.lock().unwrap();
     g.permit_deadline_us = if seconds > 0 { now_us() + seconds as i64 * 1_000_000 } else { 0 };
+    g.info.permit_via = via.filter(|_| seconds > 0);
     if seconds > 0 {
         g.info.permit_total_s = seconds as u16;
     }
+    drop(g);
+    if via.is_some_and(|v| v != 0x0000) {
+        emit_permit(seconds);
+    }
     Ok(())
+}
+
+/// Mgmt_Permit_Joining_req to one device (Zigbee lock held).
+unsafe fn send_permit(dst: u16, seconds: u8) -> z::ezb_err_t {
+    let mut req = z::ezb_zdo_nwk_mgmt_permit_joining_req_t::default();
+    req.dst_nwk_addr = dst;
+    req.field.permit_duration = seconds;
+    req.field.tc_significance = 1;
+    req.cb = None;
+    req.user_ctx = std::ptr::null_mut();
+    z::ezb_zdo_nwk_mgmt_permit_joining_req(&req)
+}
+
+/// Ask a device to leave and immediately rejoin: it scans again and takes the best parent it hears now.
+/// A sleepy device gets the request from its parent the next time it wakes up.
+pub fn leave_rejoin(short_addr: u16, ieee: [u8; 8]) -> bool {
+    if !running() {
+        return false;
+    }
+    let Some(_g) = lock(Some(2000)) else { return false };
+    let mut req = z::ezb_zdo_nwk_mgmt_leave_req_t::default();
+    req.dst_nwk_addr = short_addr;
+    req.field.device_addr.__bindgen_anon_1.u8_ = ieee;
+    req.field.remove_children = false;
+    req.field.rejoin = true;
+    req.cb = None;
+    req.user_ctx = std::ptr::null_mut();
+    let err = unsafe { z::ezb_zdo_nwk_mgmt_leave_req(&req) };
+    if err != z::EZB_ERR_NONE as i32 {
+        error!(target: TAG, "Leave-and-rejoin request to 0x{short_addr:04x} failed (0x{err:04x})");
+        return false;
+    }
+    info!(target: TAG, "Asked 0x{short_addr:04x} to leave and rejoin (pick a new parent)");
+    true
 }
 
 pub fn version() -> &'static str {

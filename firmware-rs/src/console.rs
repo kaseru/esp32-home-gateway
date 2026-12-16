@@ -189,7 +189,7 @@ unsafe extern "C" fn cmd_zb_permit(argc: c_int, argv: *mut *mut c_char) -> c_int
         println!("Usage: zb_permit [seconds 0-254], 0 to close pairing");
         return 1;
     }
-    match zigbee::permit_join(sec as u8) {
+    match zigbee::permit_join(sec as u8, None) {
         Ok(()) => {
             println!("OK");
             0

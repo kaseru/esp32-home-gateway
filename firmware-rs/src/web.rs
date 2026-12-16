@@ -168,6 +168,7 @@ fn zigbee_json() -> Value {
         "short_addr": z.short_addr,
         "permit_join_s": z.permit_left_s,
         "permit_total_s": z.permit_total_s,
+        "permit_via": z.permit_via,
         "recent_joins": joins,
         "tx_power_dbm": zigbee::tx_power(),
         "channel_check": channel_check_json(),
@@ -185,6 +186,7 @@ fn channel_check_json() -> Value {
         "wifi_networks": c.networks,
         "wifi_dbm": c.load_dbm.iter().map(|(ch, l)| json!({ "channel": ch, "dbm": l })).collect::<Vec<_>>(),
         "moved_to": c.moved_to,
+        "suggested": c.suggested,
     })
 }
 
@@ -327,14 +329,56 @@ fn h_permit(r: &mut Req) -> R {
     if !(0..=254).contains(&sec) {
         return err(r, 400, "Pairing time must be 0 to 254 seconds");
     }
-    match zigbee::permit_join(sec as u8) {
+    // "via": short address of the device to pair through (0 = the gateway itself); missing or null = whole network
+    let via = match v.get("via") {
+        None | Some(Value::Null) => None,
+        Some(x) => match x.as_u64().filter(|&a| a <= 0xFFF7) {
+            Some(a) => Some(a as u16),
+            None => return err(r, 400, "Invalid device to pair through"),
+        },
+    };
+    if let Some(a) = via.filter(|&a| a != 0) {
+        let ok = devices::snapshot().iter().any(|d| d.short_addr == a && d.dev_type == zgw_core::device::DevType::Router);
+        if !ok {
+            return err(r, 400, "Only the gateway or a mains-powered device can accept new devices");
+        }
+    }
+    match zigbee::permit_join(sec as u8, via) {
         Err(zigbee::PermitErr::NotRunning) => err(r, 503, "Zigbee is not ready"),
         Err(_) => err(r, 500, "Zigbee did not accept the command"),
         Ok(()) => {
             let z = zigbee::info();
-            send_json(r, 200, &json!({ "permit_join_s": z.permit_left_s, "permit_total_s": z.permit_total_s }))
+            send_json(
+                r,
+                200,
+                &json!({ "permit_join_s": z.permit_left_s, "permit_total_s": z.permit_total_s, "permit_via": z.permit_via }),
+            )
         }
     }
+}
+
+/// Diagnostics: routers heard by an active scan. ?all=1 scans channels 11–26 (~2.5 s off the network), otherwise only
+/// the current channel.
+fn h_beacons(r: &mut Req) -> R {
+    require_auth!(r);
+    let all = r.uri().contains("all=1");
+    let mask = if all { 0x07FF_F800 } else { 1u32 << zigbee::info().channel };
+    let Some(list) = zigbee::beacons(mask) else { return err(r, 503, "Zigbee is busy, try again") };
+    let ours = zigbee::ext_pan_id();
+    let items: Vec<Value> = list
+        .iter()
+        .map(|b| {
+            json!({
+                "short_addr": b.short_addr,
+                "pan_id": b.pan_id,
+                "ours": b.ext_pan_id == ours,
+                "channel": b.channel,
+                "rssi": b.rssi,
+                "permit_join": b.permit_join,
+            })
+        })
+        .collect();
+    send_json(r, 200, &json!({ "beacons": items }))
 }
 
 /// Move the network to another channel by hand: {"channel": 11..26}.
@@ -489,6 +533,21 @@ fn h_device_name(r: &mut Req) -> R {
         Ok(()) => ok(r, 200),
         Err(devices::RenameErr::NotFound) => err(r, 404, "Device not found"),
         Err(devices::RenameErr::TooLong) => err(r, 400, "Invalid name"),
+    }
+}
+
+/// Ask a battery device to pick its parent again (leave and rejoin straight away). It acts on it the next time it wakes.
+fn h_device_rejoin(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let Some(ieee) = jstr(&v, "ieee").and_then(eui64::parse) else { return err(r, 400, "Missing device") };
+    match devices::rechoose_parent(&ieee) {
+        Ok(()) => ok(r, 202),
+        Err(devices::RejoinErr::NotFound) => err(r, 404, "Device not found"),
+        Err(devices::RejoinErr::NotEndDevice) => {
+            err(r, 400, "Only battery devices have a parent; mains-powered devices already talk to every neighbor")
+        }
+        Err(devices::RejoinErr::Failed) => err(r, 500, "Zigbee did not accept the command"),
     }
 }
 
@@ -663,10 +722,12 @@ pub fn start() {
         (c"/api/wifi", POST, h_wifi_set, false),
         (c"/api/zigbee/permit", POST, h_permit, false),
         (c"/api/zigbee/channel", POST, h_channel, false),
+        (c"/api/zigbee/beacons", GET, h_beacons, false),
         (c"/api/reboot", POST, h_reboot, false),
         (c"/api/ota", POST, h_ota, false),
         (c"/api/devices", GET, h_devices, false),
         (c"/api/devices/name", POST, h_device_name, false),
+        (c"/api/devices/rejoin", POST, h_device_rejoin, false),
         (c"/api/devices/onoff", POST, h_device_onoff, false),
         (c"/api/zigbee/map", GET, h_map, false),
         (c"/api/zigbee/frames", GET, h_frames, false),

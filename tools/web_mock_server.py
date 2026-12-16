@@ -59,6 +59,7 @@ def set_scenario(name):
                 "ap": {"active": name in ("setup", "wififail"), "ssid": "ZGW-5B74", "ip": "192.168.4.1"},
             },
             permit_until=time.time() + 151 if name == "joined" else 0,
+            permit_via=None,
             joins=[
                 {"short_addr": 0x6A1F, "ieee": "a4:c1:38:9e:12:4b:7f:01", "t": time.time() - 40},
                 {"short_addr": 0x3C02, "ieee": "a4:c1:38:0d:77:e2:10:9c", "t": time.time() - 380},
@@ -173,6 +174,7 @@ def status():
         "zigbee": {"state": "off" if s["wifi"]["ap"]["active"] else "running",  # setup mode: Zigbee paused
                    "channel": 15, "pan_id": 0x327A, "ext_pan_id": "ac:eb:e6:ff:fe:da:5b:74",
                    "short_addr": 0, "permit_join_s": left, "permit_total_s": 180,
+                   "permit_via": s["permit_via"] if left else None,
                    "recent_joins": [{"short_addr": j["short_addr"], "ieee": j["ieee"], "ago_s": int(time.time() - j["t"])}
                                     for j in s["joins"]]},
     }
@@ -312,8 +314,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(202)
         if url.path == "/api/zigbee/permit":
             sec = int(body.get("seconds", 0))
+            via = body.get("via") if sec else None
+            if via not in (None, 0) and not any(d["short_addr"] == via and d["type"] == "router" for d in STATE["devices"]):
+                return self._json(400, {"error": "Only the gateway or a mains-powered device can accept new devices"})
             STATE["permit_until"] = time.time() + sec if sec else 0
-            push_event({"type": "permit_join", "seconds": sec, "total": sec or 180})
+            STATE["permit_via"] = via
+            push_event({"type": "permit_join", "seconds": sec, "total": sec or 180, "via": via})
             if sec:
                 def join_later():
                     time.sleep(6)
@@ -322,7 +328,14 @@ class Handler(SimpleHTTPRequestHandler):
                         STATE["joins"].insert(0, j)
                         push_event({"type": "device_joined", "short_addr": j["short_addr"], "ieee": j["ieee"]})
                 threading.Thread(target=join_later, daemon=True).start()
-            return self._json(200, {"permit_join_s": sec, "permit_total_s": sec or 180})
+            return self._json(200, {"permit_join_s": sec, "permit_total_s": sec or 180, "permit_via": via})
+        if url.path == "/api/devices/rejoin":
+            for d in STATE["devices"]:
+                if d["ieee"] == body.get("ieee"):
+                    if d["type"] != "end_device":
+                        return self._json(400, {"error": "Only battery devices have a parent; mains-powered devices already talk to every neighbor"})
+                    return self._json(202)
+            return self._json(404, {"error": "Device not found"})
         if url.path == "/api/devices/name":
             name = body.get("name", "").strip()
             if len(name.encode()) > 31:

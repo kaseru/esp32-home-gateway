@@ -1,8 +1,12 @@
 //! Keep the Zigbee network off busy WiFi channels.
 //!
-//! A few minutes after start and then every 6 hours: scan WiFi, score the Zigbee candidate channels (zgw_core::channel)
-//! and move the network when a strong WiFi network sits right on the current channel and another one is clearly quieter.
-//! At most one move per day, so a WiFi router that keeps hopping channels cannot make the network hop too.
+//! The channel is chosen from a WiFi scan when the network is first formed (zigbee::form_on_quiet_channel); that is the
+//! only free choice. Moving later has a cost: mains-powered devices follow at once, but battery devices sleep and can
+//! miss the move, and some cheap ones never find the network again without re-pairing. So:
+//! - A few minutes after start and then every 6 hours, scan WiFi and score the candidate channels (zgw_core::channel).
+//! - Move automatically only if the network has no battery devices, the same better channel came out of two checks
+//!   in a row (a WiFi router briefly hopping channels does not count), and there was no move in the last 24 hours.
+//! - With battery devices, only report the better channel; moving is left to the user (web, with a warning).
 
 use std::sync::Mutex;
 
@@ -33,6 +37,8 @@ pub struct Check {
     pub load_dbm: Vec<(u8, Option<f32>)>,
     /// Channel the network was moved to by this check
     pub moved_to: Option<u8>,
+    /// Quieter channel found but not used because battery devices could get lost
+    pub suggested: Option<u8>,
 }
 
 static LAST: Mutex<Check> = Mutex::new(Check {
@@ -41,7 +47,10 @@ static LAST: Mutex<Check> = Mutex::new(Check {
     networks: 0,
     load_dbm: Vec::new(),
     moved_to: None,
+    suggested: None,
 });
+/// Better channel found by the previous check (must repeat before moving)
+static PENDING: Mutex<Option<u8>> = Mutex::new(None);
 static LAST_MOVE_US: Mutex<Option<i64>> = Mutex::new(None);
 
 pub fn last() -> Check {
@@ -112,14 +121,26 @@ fn check() {
         aps.len(),
         load_dbm.iter().map(|(c, l)| format!("{c}: {}", fmt(l))).collect::<Vec<_>>().join(", ")
     );
-    let mut moved_to = None;
-    if let Some(to) = channel::should_move(cur, &aps) {
+    let (mut moved_to, mut suggested) = (None, None);
+    let target = channel::should_move(cur, &aps);
+    let confirmed = target.is_some() && std::mem::replace(&mut *PENDING.lock().unwrap(), target) == target;
+    if let Some(to) = target {
+        let battery = devices::snapshot()
+            .iter()
+            .filter(|d| d.dev_type == zgw_core::device::DevType::EndDevice)
+            .count();
         let recent = LAST_MOVE_US.lock().unwrap().is_some_and(|t| now_us() - t < MIN_GAP_US);
-        if recent {
-            info!(target: TAG, "Channel {to} would be quieter, but the network already moved in the last 24 h");
+        if battery > 0 {
+            suggested = Some(to);
+            info!(target: TAG, "Channel {to} is quieter; not moving on our own: {battery} battery devices could get lost");
+        } else if !confirmed {
+            info!(target: TAG, "Channel {to} is quieter; moving if the next check agrees");
+        } else if recent {
+            info!(target: TAG, "Channel {to} is quieter, but the network already moved in the last 24 h");
         } else if move_to(to) {
             moved_to = Some(to);
+            *PENDING.lock().unwrap() = None;
         }
     }
-    *LAST.lock().unwrap() = Check { at_us: now_us(), channel: cur, networks: aps.len(), load_dbm, moved_to };
+    *LAST.lock().unwrap() = Check { at_us: now_us(), channel: cur, networks: aps.len(), load_dbm, moved_to, suggested };
 }

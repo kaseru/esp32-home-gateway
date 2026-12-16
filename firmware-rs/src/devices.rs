@@ -1171,6 +1171,25 @@ pub fn rename(ieee: &[u8; 8], name: &str) -> Result<(), RenameErr> {
     Ok(())
 }
 
+pub enum RejoinErr {
+    NotFound,
+    NotEndDevice,
+    Failed,
+}
+
+/// Make a battery device pick its parent again (see zigbee::leave_rejoin).
+pub fn rechoose_parent(ieee: &[u8; 8]) -> Result<(), RejoinErr> {
+    let (short, typ) = {
+        let s = st();
+        let d = s.find_ieee(ieee).map(|i| &s.devs[i]).filter(|d| d.short_addr != NO_ADDR).ok_or(RejoinErr::NotFound)?;
+        (d.short_addr, d.dev_type)
+    };
+    if typ != DevType::EndDevice {
+        return Err(RejoinErr::NotEndDevice);
+    }
+    if zigbee::leave_rejoin(short, *ieee) { Ok(()) } else { Err(RejoinErr::Failed) }
+}
+
 /// Start a signal map scan (runs in the background for a few to a few dozen seconds). Err if Zigbee is busy.
 pub fn scan_map() -> Result<(), ()> {
     let _g = zigbee::lock(Some(2000)).ok_or(())?;
