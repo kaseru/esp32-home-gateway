@@ -83,6 +83,35 @@ Errors (`{"error": "…"}`):
 | 500 | Zigbee could not send the command |
 | 503 | Zigbee not ready, busy, or still waiting for this device to answer earlier commands: retry after 1–2 s |
 
+## Gateway status: `GET /api/v1/system`
+
+Read only, for showing the gateway's health on a dashboard. Ask it when the user looks at it (for example every
+5–10 s while that screen is open), not continuously.
+
+```json
+{"firmware": {"version": "0.4.2", "build": "Dec 16 2026 17:54:43", "idf": "v5.5.1", "zigbee": "v2.1.1-…",
+              "partition": "ota_0", "pending_verify": false, "project": "zigbee_gateway", "build_id": "3f9a1c0e7b2d4a61"},
+ "system": {"chip": "ESP32-C6 rev v0.2", "mac": "ac:eb:e6:da:5b:74", "uptime_s": 93784, "reset_reason": "Power on",
+            "heap_free": 198700, "heap_min": 186396, "heap_total": 354872, "heap_largest": 180224,
+            "cpu_pct": 3.4, "temp_c": 41.5, "tasks": [{"name": "wifi", "pct": 1.9}],
+            "flash_size": 16777216, "app_size": 1549296, "app_partition_size": 4194304, "nvs_used": 118, "nvs_total": 4032},
+ "wifi": {"state": "connected", "ssid": "Home", "ip": "192.168.1.23", "rssi": -52, "bssid": "…", "channel": 6,
+          "roams": 0, "connected_s": 93700, "hostname": "zgw"},
+ "zigbee": {"state": "running", "channel": 25, "pan_id": 12922, "ext_pan_id": "…", "short_addr": 0,
+            "permit_join_s": 0, "tx_power_dbm": 20, "devices": 3, "devices_offline": 0}}
+```
+
+| Field | Meaning |
+|---|---|
+| `system.heap_*` | Free RAM now / lowest since boot / total / largest free block, in bytes |
+| `system.cpu_pct`, `temp_c` | CPU load (%) and chip temperature (°C) over the last few seconds; `null` until measured |
+| `system.tasks` | Busiest tasks, CPU % each |
+| `wifi.rssi`, `connected_s` | Signal (dBm) and seconds since the WiFi connected (`-1` = not connected) |
+| `zigbee.permit_join_s` | Seconds left while pairing is open, `0` = closed |
+| `zigbee.devices`, `devices_offline` | Paired devices, and how many stopped answering |
+
+Fields may be added later; ignore the ones you do not know.
+
 ## Live events: `GET /api/v1/events` (WebSocket)
 
 Open a WebSocket to `ws://zgw.local/api/v1/events` with the same `Authorization` header, or with `?key=`. The gateway

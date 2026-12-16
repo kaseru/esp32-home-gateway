@@ -350,6 +350,20 @@ def status():
     }
 
 
+def system():
+    """GET /api/v1/system: status() minus the parts only the Status page uses (same as api.rs h_system)."""
+    v = status()
+    v.pop("led", None)
+    for k in ("ap", "error"):
+        v["wifi"].pop(k, None)
+    z = v["zigbee"]
+    for k in ("recent_joins", "channel_check", "channel_move", "permit_via", "permit_total_s"):
+        z.pop(k, None)
+    z["devices"] = len(STATE["devices"])
+    z["devices_offline"] = sum(1 for d in STATE["devices"] if d.get("offline"))
+    return v
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=WEB_DIR, **kw)
@@ -417,6 +431,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._ws(api=True)
             if url.path == "/api/v1/things":
                 return self._json(200, {"things": all_things()})
+            if url.path == "/api/v1/system":
+                return self._json(200, system())
             if url.path.startswith("/api/v1/things/"):
                 t = next((t for t in all_things() if t["id"] == url.path.split("/")[4]), None)
                 return self._json(200, t) if t else self._json(404, {"error": "Thing not found"})

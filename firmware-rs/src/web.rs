@@ -269,6 +269,11 @@ fn h_password(r: &mut Req) -> R {
 
 fn h_status(r: &mut Req) -> R {
     require_auth!(r);
+    send_json(r, 200, &status_value())
+}
+
+/// Everything the Status page shows (also the base of the API's `GET /api/v1/system`).
+pub fn status_value() -> Value {
     let app = crate::util::app_info();
     let fw = json!({
         "version": app.version,
@@ -306,11 +311,7 @@ fn h_status(r: &mut Req) -> R {
         m.insert("nvs_used".into(), used.into());
         m.insert("nvs_total".into(), total.into());
     }
-    send_json(
-        r,
-        200,
-        &json!({ "firmware": fw, "system": sys_o, "wifi": wifi_json(), "zigbee": zigbee_json(), "led": led_json() }),
-    )
+    json!({ "firmware": fw, "system": sys_o, "wifi": wifi_json(), "zigbee": zigbee_json(), "led": led_json() })
 }
 
 fn h_wifi_scan(r: &mut Req) -> R {

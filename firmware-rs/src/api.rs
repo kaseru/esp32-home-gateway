@@ -4,6 +4,7 @@
 //! - Auth: `Authorization: Bearer <key>` (or `?key=<key>` in the URL) with a key created in Settings → API keys.
 //!   A logged-in browser is accepted too, for trying the API out; it still needs the X-Requested-With header on POST.
 //! - `GET /api/v1/things`, `GET /api/v1/things/<id>`, `POST /api/v1/things/<id>/command`.
+//! - `GET /api/v1/system`: firmware, chip resources (RAM, CPU, temperature), WiFi and Zigbee network, read only.
 //! - `GET /api/v1/events` (WebSocket): a snapshot, then state / added / removed / command_result / button messages.
 //!   The gateway pings every 30 s and drops a client silent for 90 s.
 //! - Key management (`/api/keys`) is for the logged-in browser only.
@@ -129,6 +130,33 @@ fn device_things(d: &Device) -> Vec<Value> {
 
 fn all_things() -> Vec<Value> {
     devices::snapshot().iter().filter(|d| d.short_addr != NO_ADDR).flat_map(device_things).collect()
+}
+
+// ---------- System ----------
+/// Status for dashboards: the Status page's data minus what only matters there (LED, join history,
+/// channel tools, access-point details). Read only, nothing secret.
+fn h_system(r: &mut Req) -> R {
+    let _ = require_caller!(r);
+    let mut v = crate::web::status_value();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("led");
+        if let Some(w) = o.get_mut("wifi").and_then(Value::as_object_mut) {
+            for k in ["ap", "error"] {
+                w.remove(k);
+            }
+        }
+        if let Some(z) = o.get_mut("zigbee").and_then(Value::as_object_mut) {
+            for k in ["recent_joins", "channel_check", "channel_move", "permit_via", "permit_total_s"] {
+                z.remove(k);
+            }
+            let devs = devices::snapshot();
+            let joined = devs.iter().filter(|d| d.short_addr != NO_ADDR);
+            let (n, off) = joined.fold((0, 0), |(n, off), d| (n + 1, off + d.offline as u32));
+            z.insert("devices".into(), n.into());
+            z.insert("devices_offline".into(), off.into());
+        }
+    }
+    send_json(r, 200, &v)
 }
 
 fn h_things(r: &mut Req) -> R {
@@ -474,6 +502,7 @@ pub fn start() {
     httpd::register(c"/api/keys", httpd::GET, h_keys, false);
     httpd::register(c"/api/keys", httpd::POST, h_key_create, false);
     httpd::register(c"/api/keys/delete", httpd::POST, h_key_delete, false);
+    httpd::register(c"/api/v1/system", httpd::GET, h_system, false);
     httpd::register(c"/api/v1/things", httpd::GET, h_things, false);
     httpd::register(c"/api/v1/things/*", httpd::GET, h_thing, false);
     httpd::register(c"/api/v1/things/*", httpd::POST, h_command, false);
