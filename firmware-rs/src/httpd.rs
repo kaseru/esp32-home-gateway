@@ -1,5 +1,5 @@
-//! Lớp mỏng quanh esp_http_server: đăng ký handler là hàm Rust, đọc/gửi request, WebSocket đẩy sự kiện.
-//! Server chạy một task; handler nên trả lời nhanh.
+//! Thin wrapper around esp_http_server: register Rust functions as handlers, read/send requests, WebSocket event push.
+//! The server runs in a single task; handlers should respond quickly.
 
 use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -12,7 +12,7 @@ static SERVER: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 pub struct Req {
     r: *mut sys::httpd_req_t,
-    /// Chuỗi header/trạng thái phải sống tới khi gửi xong phản hồi
+    /// Header/status strings must live until the response has been sent
     keep: Vec<CString>,
 }
 
@@ -69,7 +69,7 @@ impl Req {
         String::from_utf8(buf[..end].to_vec()).ok()
     }
 
-    /// Đọc một phần thân request. Trả về số byte (> 0), hoặc mã lỗi HTTPD_SOCK_ERR_* (≤ 0).
+    /// Read part of the request body. Returns the byte count (> 0), or an HTTPD_SOCK_ERR_* error code (≤ 0).
     pub fn recv(&mut self, buf: &mut [u8]) -> i32 {
         unsafe { sys::httpd_req_recv(self.r, buf.as_mut_ptr() as *mut _, buf.len()) }
     }
@@ -99,7 +99,7 @@ impl Req {
         sys::ESP_OK
     }
 
-    /// Đọc và bỏ khung WebSocket trình duyệt gửi lên.
+    /// Read and discard a WebSocket frame sent by the browser.
     pub fn ws_drain(&mut self) -> sys::esp_err_t {
         let mut f = sys::httpd_ws_frame_t::default();
         if unsafe { sys::httpd_ws_recv_frame(self.r, &mut f, 0) } != sys::ESP_OK {
@@ -135,7 +135,7 @@ pub fn start() -> Result<(), sys::EspError> {
         max_resp_headers: 8,
         backlog_conn: 5,
         lru_purge_enable: true,
-        // Tải firmware: flash xoá chậm có lúc làm chậm việc đọc socket
+        // Firmware upload: slow flash erases sometimes delay socket reads
         recv_wait_timeout: 15,
         send_wait_timeout: 5,
         uri_match_fn: Some(sys::httpd_uri_match_wildcard),
@@ -156,7 +156,7 @@ pub fn register(uri: &'static CStr, method: u32, handler: Handler, websocket: bo
         is_websocket: websocket,
         ..Default::default()
     };
-    sys::esp!(unsafe { sys::httpd_register_uri_handler(SERVER.load(Ordering::SeqCst), &u) }).expect("đăng ký URI");
+    sys::esp!(unsafe { sys::httpd_register_uri_handler(SERVER.load(Ordering::SeqCst), &u) }).expect("register URI");
 }
 
 unsafe extern "C" fn broadcast_work(arg: *mut c_void) {
@@ -180,7 +180,7 @@ unsafe extern "C" fn broadcast_work(arg: *mut c_void) {
     }
 }
 
-/// Gửi tin cho mọi trình duyệt đang mở WebSocket (gọi được từ task bất kỳ).
+/// Send a message to every browser with an open WebSocket (callable from any task).
 pub fn broadcast(msg: &str) {
     let server = SERVER.load(Ordering::SeqCst);
     if server.is_null() {

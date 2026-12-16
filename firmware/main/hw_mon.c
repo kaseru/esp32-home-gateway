@@ -1,8 +1,8 @@
 /*
- * Đo % CPU và nhiệt độ chip mỗi 5 giây.
- * - CPU: FreeRTOS ghi thời gian chạy của từng task (CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS). Phần thời gian task IDLE
- *   chạy trong 5 giây là lúc CPU rảnh; CPU bận = 100 % trừ phần đó.
- * - Nhiệt độ: cảm biến nhiệt bên trong ESP32-C6 (đo nhiệt độ lõi chip, thường cao hơn nhiệt độ phòng 10–20 °C).
+ * Measure CPU % and chip temperature every 5 seconds.
+ * - CPU: FreeRTOS records the run time of each task (CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS). The share of the 5 seconds
+ *   spent in the IDLE task is CPU idle time; CPU busy = 100 % minus that share.
+ * - Temperature: the ESP32-C6 internal temperature sensor (measures the chip die, usually 10–20 °C above room temperature).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -53,7 +53,7 @@ static void sample(void)
     }
     n = uxTaskGetSystemState(tasks, n + 4, NULL);
 
-    /* Thời gian từng task chạy trong khoảng vừa qua */
+    /* Run time of each task during the last interval */
     uint32_t delta[MAX_TASKS] = {0};
     uint64_t total = 0, idle = 0;
     bool     have_prev = s_prev_n > 0;
@@ -70,7 +70,7 @@ static void sample(void)
     hw_mon_stats_t st = {.cpu_pct = -1, .temp_c = -273};
     if (have_prev && total) {
         st.cpu_pct = 100.0f * (float)(total - idle) / (float)total;
-        /* Các task ăn CPU nhiều nhất (bỏ IDLE) */
+        /* Tasks using the most CPU (excluding IDLE) */
         for (int k = 0; k < HW_MON_TOP_TASKS; k++) {
             int best = -1;
             for (UBaseType_t i = 0; i < n && i < MAX_TASKS; i++) {
@@ -99,7 +99,7 @@ static void sample(void)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (st.cpu_pct < 0) {
-        st.cpu_pct = s_stats.cpu_pct; /* lần đầu chưa có số trước để so */
+        st.cpu_pct = s_stats.cpu_pct; /* first run: no previous sample to compare against */
     }
     s_stats = st;
     xSemaphoreGive(s_lock);
@@ -116,10 +116,10 @@ static void hw_mon_task(void *arg)
 esp_err_t hw_mon_start(void)
 {
     s_lock = xSemaphoreCreateMutex();
-    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Không tạo được mutex");
+    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Could not create mutex");
     temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(-10, 80);
     if (temperature_sensor_install(&cfg, &s_tsens) != ESP_OK || temperature_sensor_enable(s_tsens) != ESP_OK) {
-        ESP_LOGW(TAG, "Không bật được cảm biến nhiệt độ chip");
+        ESP_LOGW(TAG, "Could not enable the chip temperature sensor");
         s_tsens = NULL;
     }
     BaseType_t ok = xTaskCreate(hw_mon_task, "hw_mon", 3072, NULL, 2, NULL);

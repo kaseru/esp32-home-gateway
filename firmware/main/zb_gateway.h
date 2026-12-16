@@ -6,23 +6,23 @@
 
 #include "esp_err.h"
 
-/* Endpoint của gateway. Dùng endpoint 1 vì thiết bị Tuya và phần lớn thiết bị khác mặc định báo cáo về endpoint 1 của coordinator. */
+/* Gateway endpoint. Endpoint 1 is used because Tuya and most other devices report to the coordinator's endpoint 1 by default. */
 #define ZB_GATEWAY_EP_ID (1)
 
-/* Số thiết bị con kết nối trực tiếp tối đa (không tính thiết bị nối qua router khác). */
+/* Maximum number of directly connected child devices (not counting devices connected through other routers). */
 #define ZB_GATEWAY_MAX_CHILDREN (32)
 
-/* Zigbee lưu dữ liệu mạng trong phân vùng NVS này. */
+/* Zigbee stores network data in this NVS partition. */
 #define ZB_GATEWAY_STORAGE_PARTITION "nvs"
 
 #define ZB_GATEWAY_MANUFACTURER_NAME "\x05" "DG-lx"
 #define ZB_GATEWAY_MODEL_IDENTIFIER  "\x0b" "C6-ZGW-0001"
 
-/* Số thiết bị vừa vào mạng được nhớ (trong RAM, mất khi khởi động lại). */
+/* Number of recently joined devices remembered (in RAM, lost on restart). */
 #define ZB_GATEWAY_RECENT_JOINS (16)
 
 typedef enum {
-    ZB_GATEWAY_OFF = 0, /* chưa bật (đang ở chế độ cài WiFi) */
+    ZB_GATEWAY_OFF = 0, /* not started (in WiFi setup mode) */
     ZB_GATEWAY_STARTING,
     ZB_GATEWAY_RUNNING,
     ZB_GATEWAY_ERROR,
@@ -30,8 +30,8 @@ typedef enum {
 
 typedef struct {
     uint16_t short_addr;
-    uint8_t  ieee[8]; /* little-endian, toàn 0 nếu chưa biết */
-    int64_t  time_us; /* esp_timer_get_time() lúc vào mạng */
+    uint8_t  ieee[8]; /* little-endian, all zeros if unknown */
+    int64_t  time_us; /* esp_timer_get_time() at join time */
 } zb_gateway_join_t;
 
 typedef struct {
@@ -43,22 +43,22 @@ typedef struct {
     uint16_t           permit_left_s;
     uint16_t           permit_total_s;
     size_t             join_count;
-    zb_gateway_join_t  joins[ZB_GATEWAY_RECENT_JOINS]; /* mới nhất trước */
+    zb_gateway_join_t  joins[ZB_GATEWAY_RECENT_JOINS]; /* newest first */
 } zb_gateway_info_t;
 
-/* Hàm nhận sự kiện dạng JSON (gọi từ task Zigbee, phải xử lý nhanh). */
+/* Callback receiving JSON events (called from the Zigbee task, must return quickly). */
 typedef void (*zb_gateway_event_cb_t)(const char *json);
 
-/* Khởi động Zigbee stack ở vai trò Coordinator trong một task riêng. */
+/* Start the Zigbee stack as Coordinator in its own task. */
 esp_err_t zb_gateway_start(void);
 
-/* Đọc thông tin mạng hiện tại (an toàn khi gọi từ task khác, kể cả trước khi start). */
+/* Read the current network info (safe from other tasks, even before start). */
 void zb_gateway_get_info(zb_gateway_info_t *out);
 
-/* Mở ghép thiết bị trong `seconds` giây (tối đa 254), 0 để đóng. */
+/* Open device pairing for `seconds` seconds (max 254), 0 to close. */
 esp_err_t zb_gateway_permit_join(uint8_t seconds);
 
 void zb_gateway_set_event_cb(zb_gateway_event_cb_t cb);
 
-/* Gửi sự kiện JSON tới web (dùng nội bộ cho các module Zigbee). */
+/* Send a JSON event to the web (internal use by the Zigbee modules). */
 void zb_gateway_emit(const char *json);

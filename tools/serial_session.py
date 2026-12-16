@@ -2,7 +2,7 @@ import sys, time, serial
 port, wait_boot = sys.argv[1], float(sys.argv[2])
 cmds = sys.argv[3:]
 s = serial.Serial(port, 115200, timeout=0.2)
-# Reset chip: EN thấp qua RTS rồi thả ra, giữ IO9 (DTR) ở mức cao để chạy app
+# Reset the chip: pull EN low via RTS then release, keep IO9 (DTR) high to run the app
 s.dtr = False; s.rts = True; time.sleep(0.2); s.rts = False
 def read_for(sec):
     end = time.time() + sec; buf = b""

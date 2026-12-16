@@ -4,5 +4,5 @@
 
 esp_err_t web_server_start(void);
 
-/* Gửi một sự kiện JSON tới mọi trình duyệt đang mở (gọi được từ task bất kỳ). */
+/* Send a JSON event to every open browser (callable from any task). */
 void web_server_broadcast(const char *json);

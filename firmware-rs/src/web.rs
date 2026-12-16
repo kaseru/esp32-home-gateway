@@ -1,8 +1,8 @@
-//! Web server: giao diện nhúng (web/), API JSON và WebSocket đẩy sự kiện. API và JSON giữ nguyên như bản C.
+//! Web server: embedded UI (web/), JSON API and WebSocket event push. API and JSON are unchanged from the C build.
 //!
-//! Bảo mật:
-//!  - Mọi API trừ /api/session, /api/setup (chỉ khi chưa có mật khẩu), /api/login cần cookie phiên.
-//!  - Mọi POST bắt buộc header X-Requested-With: trang web lạ không tự gửi được (chặn CSRF).
+//! Security:
+//!  - Every API except /api/session, /api/setup (only while no password is set) and /api/login requires a session cookie.
+//!  - Every POST requires the X-Requested-With header: foreign web pages cannot send it on their own (blocks CSRF).
 
 use esp_idf_svc::sys;
 use log::{info, warn};
@@ -30,7 +30,7 @@ include!(concat!(env!("OUT_DIR"), "/web_files.rs"));
 
 type R = sys::esp_err_t;
 
-// ---------- Tiện ích ----------
+// ---------- Helpers ----------
 fn status_line(status: u16) -> &'static str {
     match status {
         200 => "200 OK",
@@ -70,28 +70,28 @@ fn authed(r: &mut Req) -> bool {
     token(r).is_some_and(|t| auth::session_valid(&t))
 }
 
-/// Đọc thân JSON (≤ MAX_BODY byte). Err: đã gửi lỗi.
+/// Read a JSON body (≤ MAX_BODY bytes). Err: the error response has already been sent.
 fn read_json(r: &mut Req) -> Result<Value, R> {
     if !r.has_header("X-Requested-With") {
-        return Err(err(r, 403, "Thiếu header X-Requested-With"));
+        return Err(err(r, 403, "Missing X-Requested-With header"));
     }
     let len = r.content_len();
     if len > MAX_BODY {
-        return Err(err(r, 400, "Dữ liệu quá lớn"));
+        return Err(err(r, 400, "Request body too large"));
     }
     let mut buf = vec![0u8; len];
     let mut got = 0;
     while got < len {
         let n = r.recv(&mut buf[got..]);
         if n <= 0 {
-            return Err(err(r, 400, "Không đọc được dữ liệu"));
+            return Err(err(r, 400, "Could not read request body"));
         }
         got += n as usize;
     }
     if len == 0 {
         return Ok(json!({}));
     }
-    serde_json::from_slice(&buf).map_err(|_| err(r, 400, "Dữ liệu không phải JSON"))
+    serde_json::from_slice(&buf).map_err(|_| err(r, 400, "Request body is not JSON"))
 }
 
 fn jstr<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -109,7 +109,7 @@ fn set_session_cookie(r: &mut Req, token: Option<&str>) {
 macro_rules! require_auth {
     ($r:expr) => {
         if !authed($r) {
-            return err($r, 401, "Chưa đăng nhập");
+            return err($r, 401, "Not logged in");
         }
     };
 }
@@ -123,12 +123,12 @@ macro_rules! body {
     };
 }
 
-/// Làm tròn 1 chữ số thập phân như bản C.
+/// Round to 1 decimal place like the C build.
 fn r1(x: f64) -> f64 {
     (x * 10.0 + if x < 0.0 { -0.5 } else { 0.5 }).trunc() / 10.0
 }
 
-// ---------- JSON trạng thái ----------
+// ---------- Status JSON ----------
 pub fn wifi_json() -> Value {
     let w = wifi::status();
     let connected = w.state == wifi::State::Connected;
@@ -191,13 +191,13 @@ fn login_ok(r: &mut Req) -> R {
 fn h_setup(r: &mut Req) -> R {
     let v = body!(r);
     if auth::has_password() {
-        return err(r, 409, "Gateway đã có mật khẩu, hãy đăng nhập");
+        return err(r, 409, "Gateway already has a password, please log in");
     }
     let Some(pw) = jstr(&v, "password").filter(|p| auth::valid_len(p)) else {
-        return err(r, 400, "Mật khẩu cần 8–64 ký tự");
+        return err(r, 400, "Password must be 8–64 characters");
     };
     if auth::set_password(pw).is_err() {
-        return err(r, 500, "Không lưu được mật khẩu");
+        return err(r, 500, "Could not save the password");
     }
     login_ok(r)
 }
@@ -207,9 +207,9 @@ fn h_login(r: &mut Req) -> R {
     match auth::check_password(jstr(&v, "password")) {
         Ok(()) => login_ok(r),
         Err(auth::CheckErr::Locked(s)) => {
-            send_json(r, 429, &json!({ "error": "Nhập sai nhiều lần, chờ một lát rồi thử lại", "retry_after": s }))
+            send_json(r, 429, &json!({ "error": "Too many wrong attempts, wait a moment and try again", "retry_after": s }))
         }
-        Err(auth::CheckErr::Wrong) => err(r, 401, "Mật khẩu chưa đúng"),
+        Err(auth::CheckErr::Wrong) => err(r, 401, "Wrong password"),
     }
 }
 
@@ -226,18 +226,18 @@ fn h_password(r: &mut Req) -> R {
     require_auth!(r);
     let v = body!(r);
     match auth::check_password(jstr(&v, "current")) {
-        Err(auth::CheckErr::Locked(_)) => return err(r, 429, "Nhập sai nhiều lần, chờ một lát rồi thử lại"),
-        Err(auth::CheckErr::Wrong) => return err(r, 401, "Mật khẩu hiện tại chưa đúng"),
+        Err(auth::CheckErr::Locked(_)) => return err(r, 429, "Too many wrong attempts, wait a moment and try again"),
+        Err(auth::CheckErr::Wrong) => return err(r, 401, "Current password is wrong"),
         Ok(()) => {}
     }
     let Some(pw) = jstr(&v, "new").filter(|p| auth::valid_len(p)) else {
-        return err(r, 400, "Mật khẩu mới cần 8–64 ký tự");
+        return err(r, 400, "New password must be 8–64 characters");
     };
     if auth::set_password(pw).is_err() {
-        // xoá mọi phiên cũ
-        return err(r, 500, "Không lưu được mật khẩu");
+        // removes all old sessions
+        return err(r, 500, "Could not save the password");
     }
-    login_ok(r) // giữ đăng nhập cho trình duyệt đang đổi
+    login_ok(r) // keep the changing browser logged in
 }
 
 fn h_status(r: &mut Req) -> R {
@@ -284,7 +284,7 @@ fn h_status(r: &mut Req) -> R {
 
 fn h_wifi_scan(r: &mut Req) -> R {
     require_auth!(r);
-    let Some(list) = wifi::scan() else { return err(r, 503, "WiFi đang bận, thử lại sau vài giây") };
+    let Some(list) = wifi::scan() else { return err(r, 503, "WiFi is busy, try again in a few seconds") };
     let nets: Vec<Value> =
         list.iter().map(|a| json!({ "ssid": a.ssid, "rssi": a.rssi, "secure": a.secure })).collect();
     send_json(r, 200, &json!({ "networks": nets }))
@@ -299,8 +299,8 @@ fn h_wifi_set(r: &mut Req) -> R {
     };
     match res {
         Ok(()) => ok(r, 202),
-        Err(wifi::SetErr::Invalid) => err(r, 400, "Tên mạng hoặc mật khẩu WiFi không hợp lệ"),
-        Err(wifi::SetErr::Save) => err(r, 500, "Không lưu được thông tin WiFi"),
+        Err(wifi::SetErr::Invalid) => err(r, 400, "Invalid WiFi network name or password"),
+        Err(wifi::SetErr::Save) => err(r, 500, "Could not save WiFi settings"),
     }
 }
 
@@ -309,11 +309,11 @@ fn h_permit(r: &mut Req) -> R {
     let v = body!(r);
     let sec = v.get("seconds").and_then(Value::as_f64).map(|s| s as i64).unwrap_or(-1);
     if !(0..=254).contains(&sec) {
-        return err(r, 400, "Thời gian ghép phải từ 0 đến 254 giây");
+        return err(r, 400, "Pairing time must be 0 to 254 seconds");
     }
     match zigbee::permit_join(sec as u8) {
-        Err(zigbee::PermitErr::NotRunning) => err(r, 503, "Zigbee chưa sẵn sàng"),
-        Err(_) => err(r, 500, "Zigbee không nhận lệnh"),
+        Err(zigbee::PermitErr::NotRunning) => err(r, 503, "Zigbee is not ready"),
+        Err(_) => err(r, 500, "Zigbee did not accept the command"),
         Ok(()) => {
             let z = zigbee::info();
             send_json(r, 200, &json!({ "permit_join_s": z.permit_left_s, "permit_total_s": z.permit_total_s }))
@@ -321,7 +321,7 @@ fn h_permit(r: &mut Req) -> R {
     }
 }
 
-// ---------- Thiết bị và bản đồ sóng ----------
+// ---------- Devices and signal map ----------
 fn device_json(d: &zgw_core::device::Device) -> Value {
     use zgw_core::device::CL_ONOFF;
     let mut j = Map::new();
@@ -360,7 +360,7 @@ fn device_json(d: &zgw_core::device::Device) -> Value {
             Value::Null
         },
     );
-    // Endpoint, cluster và trạng thái bật/tắt (công tắc, ổ cắm)
+    // Endpoints, clusters and on/off state (switches, plugs)
     j.insert(
         "endpoints".into(),
         if d.eps_done {
@@ -415,13 +415,13 @@ fn h_devices(r: &mut Req) -> R {
     require_auth!(r);
     let devs: Vec<Value> = devices::snapshot()
         .iter()
-        .filter(|d| d.short_addr != zgw_core::device::NO_ADDR) // đã rời mạng / đổi địa chỉ
+        .filter(|d| d.short_addr != zgw_core::device::NO_ADDR) // left the network / changed address
         .map(device_json)
         .collect();
     send_json(r, 200, &json!({ "devices": devs }))
 }
 
-/// Gói ZCL nhận gần đây, để gỡ lỗi thiết bị lạ qua WiFi
+/// Recently received ZCL packets, for debugging unknown devices over WiFi
 fn h_frames(r: &mut Req) -> R {
     require_auth!(r);
     let frames: Vec<Value> = devices::get_frames()
@@ -448,19 +448,20 @@ fn h_device_name(r: &mut Req) -> R {
     require_auth!(r);
     let v = body!(r);
     let ieee = jstr(&v, "ieee").and_then(eui64::parse);
-    let (Some(ieee), Some(name)) = (ieee, jstr(&v, "name")) else { return err(r, 400, "Thiếu thiết bị hoặc tên") };
+    let (Some(ieee), Some(name)) = (ieee, jstr(&v, "name")) else { return err(r, 400, "Missing device or name") };
     if name.len() >= 32 {
-        return err(r, 400, "Tên quá dài, tối đa khoảng 15 chữ có dấu");
+        return err(r, 400, "Name too long (max 31 bytes)");
     }
     match devices::rename(&ieee, name.trim_matches(' ')) {
         Ok(()) => ok(r, 200),
-        Err(devices::RenameErr::NotFound) => err(r, 404, "Không tìm thấy thiết bị này"),
-        Err(devices::RenameErr::TooLong) => err(r, 400, "Tên không hợp lệ"),
+        Err(devices::RenameErr::NotFound) => err(r, 404, "Device not found"),
+        Err(devices::RenameErr::TooLong) => err(r, 400, "Invalid name"),
     }
 }
 
-/// Bật / tắt / đảo một endpoint. Trả về ngay; kết quả (hoặc lỗi "Thiết bị không trả lời" sau 3 giây) đẩy qua
-/// WebSocket sự kiện onoff_result, vì web server chỉ có một task, chờ ở đây sẽ treo mọi trang đang mở.
+/// Turn on / off / toggle an endpoint. Returns immediately; the result (or the "Device did not respond" error after
+/// 3 seconds) is pushed via the WebSocket onoff_result event, since the web server has a single task and waiting here
+/// would hang every open page.
 fn h_device_onoff(r: &mut Req) -> R {
     require_auth!(r);
     let v = body!(r);
@@ -473,20 +474,20 @@ fn h_device_onoff(r: &mut Req) -> R {
     let ep = v.get("ep").and_then(Value::as_f64).map(|e| e as i64).filter(|e| (1..=240).contains(e));
     let ieee = jstr(&v, "ieee").and_then(eui64::parse);
     let (Some(ieee), Some(ep), Some(cmd)) = (ieee, ep, cmd) else {
-        return err(r, 400, "Thiếu thiết bị, endpoint hoặc lệnh (on, off, toggle)");
+        return err(r, 400, "Missing device, endpoint or command (on, off, toggle)");
     };
     if !zigbee::running() {
-        return err(r, 503, "Zigbee chưa sẵn sàng");
+        return err(r, 503, "Zigbee is not ready");
     }
     match devices::onoff(&ieee, ep as u8, cmd) {
         Ok(()) => ok(r, 202),
-        Err(devices::CmdErr::NotFound) => err(r, 404, "Không tìm thấy thiết bị này"),
-        Err(devices::CmdErr::NotSupported) => err(r, 400, "Nút này không bật/tắt được"),
+        Err(devices::CmdErr::NotFound) => err(r, 404, "Device not found"),
+        Err(devices::CmdErr::NotSupported) => err(r, 400, "This endpoint cannot be switched on/off"),
         Err(devices::CmdErr::Full) => {
-            err(r, 503, "Đang chờ thiết bị trả lời các lệnh trước, thử lại sau vài giây")
+            err(r, 503, "Waiting for the device to answer earlier commands, try again in a few seconds")
         }
-        Err(devices::CmdErr::Busy) => err(r, 503, "Zigbee đang bận, thử lại sau vài giây"),
-        Err(devices::CmdErr::Failed) => err(r, 500, "Zigbee không gửi được lệnh"),
+        Err(devices::CmdErr::Busy) => err(r, 503, "Zigbee is busy, try again in a few seconds"),
+        Err(devices::CmdErr::Failed) => err(r, 500, "Zigbee could not send the command"),
     }
 }
 
@@ -505,6 +506,7 @@ fn h_map(r: &mut Req) -> R {
             "scanned_ago_s": if info.scanned_us != 0 { ago_s(info.scanned_us) } else { -1 },
             "routers_total": info.routers_total,
             "routers_failed": info.routers_failed,
+            "failed": devices::failed_routers(),
             "links": links,
         }),
     )
@@ -513,19 +515,19 @@ fn h_map(r: &mut Req) -> R {
 fn h_map_scan(r: &mut Req) -> R {
     require_auth!(r);
     if !zigbee::running() {
-        return err(r, 503, "Zigbee chưa sẵn sàng");
+        return err(r, 503, "Zigbee is not ready");
     }
     match devices::scan_map() {
         Ok(()) => ok(r, 202),
-        Err(()) => err(r, 503, "Zigbee đang bận, thử lại sau vài giây"),
+        Err(()) => err(r, 503, "Zigbee is busy, try again in a few seconds"),
     }
 }
 
-/// Nhận file firmware (thân request là nội dung file .bin), ghi vào phân vùng OTA còn lại rồi khởi động lại.
+/// Receive a firmware file (the request body is the .bin file content), write it to the other OTA partition, then restart.
 fn h_ota(r: &mut Req) -> R {
     require_auth!(r);
     if !r.has_header("X-Requested-With") {
-        return err(r, 403, "Thiếu header X-Requested-With");
+        return err(r, 403, "Missing X-Requested-With header");
     }
     if let Err(e) = ota::begin(r.content_len()) {
         return err(r, 400, &e);
@@ -537,7 +539,7 @@ fn h_ota(r: &mut Req) -> R {
     while left > 0 {
         let n = left.min(buf.len());
         let got = r.recv(&mut buf[..n]);
-        // Mạng chậm thì chờ thêm, nhưng máy gửi bỏ đi giữa chừng thì phải thôi, không là kẹt cả web server
+        // Wait longer on a slow network, but give up if the sender disappears midway, otherwise the whole web server gets stuck
         if got == sys::HTTPD_SOCK_ERR_TIMEOUT {
             timeouts += 1;
             if timeouts < 3 {
@@ -546,13 +548,13 @@ fn h_ota(r: &mut Req) -> R {
         }
         if got <= 0 {
             ota::abort();
-            warn!(target: TAG, "Mất kết nối khi đang nhận firmware");
+            warn!(target: TAG, "Connection lost while receiving firmware");
             return sys::ESP_FAIL;
         }
         timeouts = 0;
         if let Err(e) = ota::write(&buf[..got as usize]) {
             ota::abort();
-            // Bỏ phần còn lại để trình duyệt nhận được thông báo lỗi
+            // Drop the rest so the browser receives the error message
             r.set_header("Connection", "close");
             return err(r, 400, &e);
         }
@@ -561,7 +563,7 @@ fn h_ota(r: &mut Req) -> R {
     if let Err(e) = ota::end() {
         return err(r, 400, &e);
     }
-    warn!(target: TAG, "Nhận firmware xong sau {} ms, khởi động lại để chạy bản mới", (now_us() - t0) / 1000);
+    warn!(target: TAG, "Firmware received in {} ms, restarting to run the new firmware", (now_us() - t0) / 1000);
     crate::util::restart_after(1000);
     ok(r, 200)
 }
@@ -569,7 +571,7 @@ fn h_ota(r: &mut Req) -> R {
 fn h_reboot(r: &mut Req) -> R {
     require_auth!(r);
     let _ = body!(r);
-    warn!(target: TAG, "Khởi động lại theo yêu cầu từ web");
+    warn!(target: TAG, "Restarting on request from the web");
     crate::util::restart_after(800);
     ok(r, 202)
 }
@@ -577,29 +579,29 @@ fn h_reboot(r: &mut Req) -> R {
 // ---------- WebSocket ----------
 fn h_ws(r: &mut Req) -> R {
     if r.method() == GET {
-        // Bắt tay: chỉ nhận trình duyệt đã đăng nhập
+        // Handshake: only accept logged-in browsers
         return if authed(r) { sys::ESP_OK } else { sys::ESP_FAIL };
     }
-    r.ws_drain() // khung trình duyệt gửi lên: không dùng
+    r.ws_drain() // frames sent by the browser: unused
 }
 
 fn on_wifi_change() {
     httpd::broadcast(&json!({ "type": "wifi", "wifi": wifi_json() }).to_string());
 }
 
-// ---------- File giao diện ----------
+// ---------- UI files ----------
 fn h_static(r: &mut Req) -> R {
     let uri = r.uri().to_string();
     let path = uri.split(['?', '#']).next().unwrap_or("/");
     let path = if path == "/" { "/index.html" } else { path };
     let Some(f) = WEB_FILES.iter().find(|f| f.path == path) else {
         if wifi::status().ap_active {
-            // WiFi cài đặt: mọi đường dẫn lạ (điện thoại kiểm tra captive portal) chuyển về trang chính
+            // Setup WiFi: redirect every unknown path (phones probing for a captive portal) to the main page
             r.set_status("302 Found");
             r.set_header("Location", "http://192.168.4.1/");
             return r.send(&[]);
         }
-        return r.send_404("Không có trang này");
+        return r.send_404("Page not found");
     };
     if r.header("If-None-Match").as_deref() == Some(f.etag) {
         r.set_status("304 Not Modified");
@@ -614,9 +616,9 @@ fn h_static(r: &mut Req) -> R {
     r.send(f.data)
 }
 
-// ---------- Khởi động ----------
+// ---------- Startup ----------
 pub fn start() {
-    httpd::start().expect("Không mở được web server");
+    httpd::start().expect("Could not start the web server");
     let routes: &[(&'static std::ffi::CStr, u32, httpd::Handler, bool)] = &[
         (c"/api/session", GET, h_session, false),
         (c"/api/setup", POST, h_setup, false),
@@ -643,5 +645,5 @@ pub fn start() {
     }
     zigbee::set_event_cb(httpd::broadcast);
     wifi::set_change_cb(on_wifi_change);
-    info!(target: TAG, "Web server chạy ở cổng 80 ({} file giao diện)", WEB_FILES.len());
+    info!(target: TAG, "Web server running on port 80 ({} UI files)", WEB_FILES.len());
 }

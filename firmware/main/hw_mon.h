@@ -4,13 +4,13 @@
 
 #include "esp_err.h"
 
-/* Theo dõi phần cứng của hub: % CPU (đo theo thời gian task IDLE), nhiệt độ chip, task ăn CPU nhiều nhất. */
+/* Hub hardware monitoring: CPU % (measured from IDLE task time), chip temperature, top CPU-consuming tasks. */
 
 #define HW_MON_TOP_TASKS 6
 
 typedef struct {
-    float cpu_pct; /* trung bình 5 giây gần nhất, < 0 nếu chưa đo */
-    float temp_c;  /* nhiệt độ bên trong chip, < -100 nếu không đọc được */
+    float cpu_pct; /* average over the last 5 seconds, < 0 if not measured yet */
+    float temp_c;  /* internal chip temperature, < -100 if it could not be read */
     struct {
         char  name[16];
         float pct;

@@ -2,5 +2,5 @@
 
 #include "esp_err.h"
 
-/* Mở console qua UART và đăng ký các lệnh gỡ lỗi. */
+/* Start the UART console and register the debug commands. */
 esp_err_t app_console_start(void);

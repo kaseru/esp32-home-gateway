@@ -1,12 +1,12 @@
-//! Thiết bị Zigbee trong danh sách của gateway: thông tin lưu flash, trạng thái trong RAM, số đo.
+//! Zigbee devices in the gateway's list: info stored in flash, in-RAM state, measurements.
 
 use crate::zcl;
 
-pub const DEV_MAX: usize = 40; // số thiết bị nhớ được
-pub const LINK_MAX: usize = 200; // số liên kết trong bản đồ sóng
-pub const EP_MAX: usize = 4; // số endpoint nhớ cho mỗi thiết bị (công tắc 3 nút dùng 3)
-pub const EP_CL_MAX: usize = 12; // số cluster nhớ cho mỗi endpoint (vào trước, ra sau)
-pub const NAME_MAX: usize = 31; // byte, không tính ký tự kết thúc
+pub const DEV_MAX: usize = 40; // number of devices remembered
+pub const LINK_MAX: usize = 200; // number of links in the signal map
+pub const EP_MAX: usize = 4; // endpoints remembered per device (a 3-gang switch uses 3)
+pub const EP_CL_MAX: usize = 12; // clusters remembered per endpoint (inputs first, then outputs)
+pub const NAME_MAX: usize = 31; // bytes, excluding the terminator
 pub const NO_ADDR: u16 = 0xFFFF;
 
 pub const CL_BASIC: u16 = 0x0000;
@@ -21,9 +21,9 @@ pub const CL_ELEC: u16 = 0x0B04;
 pub enum DevType {
     #[default]
     Unknown = 0,
-    /// Cắm điện, chuyển tiếp sóng cho thiết bị khác
+    /// Mains powered, relays traffic for other devices
     Router = 1,
-    /// Thường chạy pin, chỉ nói chuyện qua router cha
+    /// Usually battery powered, talks only through its parent router
     EndDevice = 2,
 }
 
@@ -45,14 +45,14 @@ impl DevType {
     }
 }
 
-/// Endpoint của thiết bị và các cluster của nó (hỏi bằng Active_EP_req + Simple_Desc_req).
-/// Bố cục giống bản C để đọc được dữ liệu đã lưu.
+/// A device endpoint and its clusters (queried with Active_EP_req + Simple_Desc_req).
+/// Same layout as the C version so stored data can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Ep {
     pub ep: u8,
-    /// Số cluster vào (server) trong `cl`, đứng đầu
+    /// Number of input (server) clusters in `cl`, stored first
     pub n_in: u8,
-    /// Số cluster ra (client) trong `cl`, đứng sau
+    /// Number of output (client) clusters in `cl`, stored after
     pub n_out: u8,
     pub cl: [u16; EP_CL_MAX],
 }
@@ -62,7 +62,7 @@ impl Ep {
         Self { ep, ..Default::default() }
     }
 
-    /// Endpoint có cluster vào (server) này không.
+    /// Whether the endpoint has this input (server) cluster.
     pub fn has_in(&self, cluster: u16) -> bool {
         self.inputs().contains(&cluster)
     }
@@ -77,8 +77,8 @@ impl Ep {
         &self.cl[a..b]
     }
 
-    /// Ghi danh sách cluster từ Simple Descriptor. Không đủ chỗ thì cắt bớt, nhưng cluster quan trọng (On/Off, đo
-    /// điện) nằm ngoài phần nhớ được vẫn giữ lại, thay vào cuối phần cluster vào.
+    /// Store the cluster list from a Simple Descriptor. Truncates if there is not enough room, but important clusters
+    /// (On/Off, metering) beyond the stored part are kept, replacing the end of the input clusters.
     pub fn set_clusters(&mut self, inputs: &[u16], outputs: &[u16]) {
         let n_in = inputs.len().min(EP_CL_MAX);
         let n_out = outputs.len().min(EP_CL_MAX - n_in);
@@ -100,80 +100,80 @@ impl Ep {
     }
 }
 
-/// Bước thiết lập thiết bị cắm điện (hỏi endpoint, bind, cài báo cáo).
+/// Setup step for mains-powered devices (query endpoints, bind, configure reporting).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MsState {
-    /// Cần làm
+    /// To do
     #[default]
     Idle,
     Running,
     Done,
-    /// Lỗi, thử lại sau
+    /// Failed, retry later
     Failed,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Device {
-    // Lưu trong flash
+    // Stored in flash
     /// Little-endian
     pub ieee: [u8; 8],
     pub short_addr: u16,
-    /// Tên anh đặt, rỗng nếu chưa đặt
+    /// User-assigned name, empty if not set
     pub name: String,
-    /// vd "_TZ3000_xxxx"
+    /// e.g. "_TZ3000_xxxx"
     pub manufacturer: String,
-    /// vd "TS011F"
+    /// e.g. "TS011F"
     pub model: String,
-    /// Thuộc tính Basic 0x0007, 0xFF = chưa biết
+    /// Basic attribute 0x0007, 0xFF = unknown
     pub power_source: u8,
     pub dev_type: DevType,
-    /// Đã đọc được hãng + model
+    /// Manufacturer + model have been read
     pub interviewed: bool,
-    /// Endpoint và cluster (lưu flash, key riêng). Chỉ hỏi với thiết bị cắm điện.
+    /// Endpoints and clusters (stored in flash under a separate key). Only queried for mains-powered devices.
     pub eps_done: bool,
     pub eps: Vec<Ep>,
 
-    // Chỉ trong RAM
-    /// 0 = chưa nghe thấy từ lúc khởi động
+    // RAM only
+    /// 0 = not heard since boot
     pub last_seen_us: i64,
-    /// Chất lượng sóng (0–255) của liên kết từ thiết bị vào mạng: tới gateway nếu nối thẳng, tới router cha nếu không
+    /// Link quality (0–255) from the device into the network: to the gateway if direct, otherwise to its parent router
     pub lqi: Option<u8>,
-    /// Chỉ có khi thiết bị nối thẳng vào gateway
+    /// Only present when the device is directly connected to the gateway
     pub rssi: Option<i8>,
-    /// Địa chỉ router cha, NO_ADDR = không biết
+    /// Parent router address, NO_ADDR = unknown
     pub parent: u16,
     pub interview_tries: u8,
     pub interview_sent_us: i64,
 
-    // Số đo cảm biến, cập nhật khi thiết bị báo về
-    /// Nhiệt độ x100 (°C)
+    // Sensor measurements, updated when the device reports
+    /// Temperature x100 (°C)
     pub temp_c100: Option<i16>,
-    /// Độ ẩm x100 (%)
+    /// Humidity x100 (%)
     pub hum_c100: Option<u16>,
-    /// Pin còn lại, đơn vị 0,5 % (thuộc tính 0x0021)
+    /// Remaining battery, in 0.5 % units (attribute 0x0021)
     pub batt_pct2: Option<u8>,
-    /// Điện áp pin, đơn vị 100 mV (thuộc tính 0x0020)
+    /// Battery voltage, in 100 mV units (attribute 0x0020)
     pub batt_mv100: Option<u8>,
-    /// Lúc nhận số đo gần nhất, 0 = chưa có
+    /// Time of the last measurement, 0 = none yet
     pub sensor_us: i64,
-    /// Các bước bind/đọc cho cảm biến chạy pin, làm dần mỗi lần nó thức
+    /// Bind/read steps for battery sensors, done gradually each time it wakes
     pub setup_step: u8,
     pub setup_sent_us: i64,
 
-    // Thiết bị cắm điện: thiết lập và trạng thái
+    // Mains-powered devices: setup and state
     pub ms_state: MsState,
     pub ms_us: i64,
-    /// Bit i = đã biết trạng thái của eps[i]
+    /// Bit i = state of eps[i] is known
     pub onoff_known: u8,
-    /// Bit i = eps[i] đang bật
+    /// Bit i = eps[i] is on
     pub onoff_on: u8,
-    /// Không trả lời 3 lần đọc liên tiếp
+    /// No answer to 3 consecutive reads
     pub offline: bool,
     pub miss: u8,
     pub read_pending: bool,
     pub read_sent_us: i64,
 
-    // Số đo điện (ổ cắm có 0x0B04 / 0x0702), giá trị thô và hệ số thiết bị báo (0 = chưa báo)
+    // Electrical measurements (plugs with 0x0B04 / 0x0702), raw values and device-reported factors (0 = not reported)
     pub power_raw: Option<i16>,
     pub voltage_raw: Option<u16>,
     pub current_raw: Option<u16>,
@@ -186,11 +186,11 @@ pub struct Device {
     pub i_div: u16,
     pub e_mul: u32,
     pub e_div: u32,
-    /// Lúc nhận số đo điện gần nhất, 0 = chưa có
+    /// Time of the last electrical measurement, 0 = none yet
     pub meas_us: i64,
 }
 
-/// Số đo điện đã quy đổi.
+/// Converted electrical measurements.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Meas {
     pub power_w: Option<f64>,
@@ -204,13 +204,13 @@ impl Device {
         Self { ieee, short_addr, power_source: 0xFF, parent: NO_ADDR, ..Default::default() }
     }
 
-    /// Thiết bị cắm điện (router hoặc nguồn điện lưới/DC).
+    /// Mains-powered device (router, or mains/DC power source).
     pub fn is_mains(&self) -> bool {
         let p = self.power_source & 0x7f;
         self.dev_type == DevType::Router || p == 1 || p == 2 || p == 4
     }
 
-    /// Cảm biến nhiệt độ/độ ẩm: model đã biết, hoặc đã từng báo nhiệt độ/độ ẩm.
+    /// Temperature/humidity sensor: known model, or has reported temperature/humidity before.
     pub fn is_climate(&self) -> bool {
         self.temp_c100.is_some()
             || self.hum_c100.is_some()
@@ -228,12 +228,12 @@ impl Device {
         self.eps.iter().any(|e| e.has_in(cluster))
     }
 
-    /// Endpoint đầu tiên có cluster vào này.
+    /// First endpoint with this input cluster.
     pub fn first_ep_with(&self, cluster: u16) -> Option<u8> {
         self.eps.iter().find(|e| e.has_in(cluster)).map(|e| e.ep)
     }
 
-    /// Các (endpoint, cluster) cần bind về gateway: mọi endpoint có On/Off, và endpoint đầu tiên có đo điện.
+    /// (endpoint, cluster) pairs to bind to the gateway: every endpoint with On/Off, and the first endpoint with metering.
     pub fn bind_targets(&self) -> Vec<(u8, u16)> {
         let mut out: Vec<(u8, u16)> =
             self.eps.iter().filter(|e| e.has_in(CL_ONOFF)).map(|e| (e.ep, CL_ONOFF)).collect();
@@ -245,7 +245,7 @@ impl Device {
         out
     }
 
-    /// Trạng thái bật/tắt của endpoint thứ i (None = chưa biết).
+    /// On/off state of the i-th endpoint (None = unknown).
     pub fn onoff(&self, i: usize) -> Option<bool> {
         let bit = 1u8 << i;
         (self.onoff_known & bit != 0).then_some(self.onoff_on & bit != 0)
@@ -261,12 +261,12 @@ impl Device {
         }
     }
 
-    /// Đang có tải: một endpoint đang bật, hoặc công suất chưa về 0.
+    /// Has a load: an endpoint is on, or power is not back to 0.
     pub fn has_load(&self) -> bool {
         self.onoff_on & self.onoff_known != 0 || self.power_raw.is_some_and(|p| p != 0)
     }
 
-    /// Ghi một giá trị nhận được vào thiết bị. Trả về true nếu là số đo mình hiểu.
+    /// Store a received value in the device. Returns true if it is a measurement we understand.
     pub fn apply_value(&mut self, src_ep: u8, cluster: u16, attr: u16, v: &[u8], now_us: i64) -> bool {
         if matches!(cluster, CL_ONOFF | CL_ELEC | CL_METER) {
             return self.apply_mains_value(src_ep, cluster, attr, v, now_us);
@@ -304,7 +304,7 @@ impl Device {
         true
     }
 
-    /// Trạng thái On/Off và số đo điện.
+    /// On/Off state and electrical measurements.
     fn apply_mains_value(&mut self, src_ep: u8, cluster: u16, attr: u16, v: &[u8], now_us: i64) -> bool {
         if cluster == CL_ONOFF {
             let Some(i) = self.ep_index(src_ep) else { return false };
@@ -390,7 +390,7 @@ impl Device {
         false
     }
 
-    /// Giải mã Report Attributes / Read Attributes Response và ghi các số đo hiểu được.
+    /// Decode Report Attributes / Read Attributes Response and store the measurements we understand.
     pub fn apply_frame(&mut self, fc: u8, cmd_id: u8, src_ep: u8, cluster: u16, payload: &[u8], now_us: i64) -> bool {
         let mut any = false;
         for a in zcl::parse_attrs(fc, cmd_id, payload) {
@@ -399,9 +399,9 @@ impl Device {
         any
     }
 
-    /// Số đo điện đã quy đổi theo hệ số thiết bị báo. Thiết bị không báo hệ số thì dùng hệ số của ổ cắm TS011F.
-    /// Nguồn: zigbee-herdsman-converters, src/devices/tuya.ts, model TS011F_plug_1 (configure: acCurrentDivisor 1000,
-    /// seMetering divisor 100; công suất W và điện áp V không chia).
+    /// Electrical measurements converted with the device-reported factors. Devices that do not report factors use the
+    /// TS011F plug factors. Source: zigbee-herdsman-converters, src/devices/tuya.ts, model TS011F_plug_1 (configure:
+    /// acCurrentDivisor 1000, seMetering divisor 100; power in W and voltage in V are not divided).
     pub fn meas(&self) -> Meas {
         let f = |x: u32, d: f64| if x != 0 { x as f64 } else { d };
         Meas {
@@ -412,7 +412,7 @@ impl Device {
         }
     }
 
-    /// Pin còn lại theo %.
+    /// Remaining battery in %.
     pub fn battery_pct(&self) -> Option<u8> {
         self.batt_pct2.map(|p| if p > 200 { 100 } else { p / 2 })
     }
@@ -437,7 +437,7 @@ mod tests {
         assert!(d.apply_frame(0x18, 0x0A, 1, CL_POWER, &[0x21, 0x00, 0x20, 0xc8], 7));
         assert_eq!(d.battery_pct(), Some(100));
         assert!(d.is_climate());
-        // Giá trị "không đo được" bị bỏ
+        // "Not measured" values are dropped
         assert!(!d.apply_frame(0x18, 0x0A, 1, CL_TEMP, &[0x00, 0x00, 0x29, 0x00, 0x80], 8));
         assert_eq!(d.temp_c100, Some(2428));
         assert!(!d.apply_frame(0x18, 0x0A, 1, CL_POWER, &[0x20, 0x00, 0x20, 0x00], 9));
@@ -470,7 +470,7 @@ mod tests {
         assert!(d.has_load());
         assert!(d.apply_value(1, CL_ONOFF, 0, &[0], 2));
         assert_eq!(d.onoff(0), Some(false));
-        // Endpoint lạ
+        // Unknown endpoint
         assert!(!d.apply_value(2, CL_ONOFF, 0, &[1], 3));
     }
 
@@ -499,7 +499,7 @@ mod tests {
         assert!(d.apply_value(1, CL_METER, 0x0302, &[0xe8, 0x03, 0x00], 1));
         assert!(d.apply_value(1, CL_METER, 0x0000, &[0xd0, 0x07, 0, 0, 0, 0], 1));
         assert_eq!(d.meas().energy_kwh, Some(2.0));
-        // Hệ số 0 bị bỏ qua
+        // A factor of 0 is ignored
         assert!(d.apply_value(1, CL_ELEC, 0x0605, &0u16.to_le_bytes(), 1));
         assert_eq!(d.p_div, 10);
     }
@@ -513,16 +513,16 @@ mod tests {
         assert_eq!(d.bind_targets(), vec![(1, CL_ONOFF), (2, CL_ONOFF), (1, CL_ELEC), (1, CL_METER)]);
         assert!(d.is_mains());
         let mut s = sensor();
-        s.power_source = 3; // pin
+        s.power_source = 3; // battery
         assert!(!s.is_mains());
-        s.power_source = 0x84; // DC, bit 7 = có nguồn dự phòng
+        s.power_source = 0x84; // DC, bit 7 = has backup power
         assert!(s.is_mains());
     }
 
     #[test]
     fn ep_keeps_important_clusters() {
         let mut e = Ep::new(1);
-        let inputs: Vec<u16> = (0x0100..0x010e).chain([CL_ONOFF, CL_ELEC]).collect(); // 16 cluster vào
+        let inputs: Vec<u16> = (0x0100..0x010e).chain([CL_ONOFF, CL_ELEC]).collect(); // 16 input clusters
         e.set_clusters(&inputs, &[0x000a]);
         assert_eq!(e.n_in as usize, EP_CL_MAX);
         assert_eq!(e.n_out, 0);

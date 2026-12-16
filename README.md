@@ -1,128 +1,132 @@
-# Zigbee Gateway trên ESP32-C6
+# Zigbee Gateway on ESP32-C6
 
-Gateway Zigbee chạy độc lập trên một bo ESP32-C6: tự lập mạng, ghép và điều khiển thiết bị (chủ yếu Tuya), có giao
-diện web ngay trên mạch. Kế hoạch chi tiết: [plans/ZIGBEE_GATEWAY_PLAN.md](plans/ZIGBEE_GATEWAY_PLAN.md).
+A standalone Zigbee gateway running on an ESP32-C6 board: forms its own network, pairs and controls devices (mostly
+Tuya), with a web UI served directly from the board. Detailed plan: [plans/ZIGBEE_GATEWAY_PLAN.md](plans/ZIGBEE_GATEWAY_PLAN.md).
 
-## Phiên bản đang dùng
+## Versions in use
 
-| Thành phần | Phiên bản |
+| Component | Version |
 |---|---|
-| ESP-IDF | v5.5.1 (cài ở `~/esp/esp-idf`) |
-| ESP Zigbee SDK (`espressif/esp-zigbee-lib`) | 2.1.1, chốt trong `firmware/dependencies.lock` |
-| Chip | ESP32-C6 QFN40 rev v0.2, flash 16 MB (Boya) |
+| ESP-IDF | v5.5.1 (installed at `~/esp/esp-idf`) |
+| ESP Zigbee SDK (`espressif/esp-zigbee-lib`) | 2.1.1, pinned in `firmware/dependencies.lock` |
+| Chip | ESP32-C6 QFN40 rev v0.2, 16 MB flash (Boya) |
 
-## Cài đặt lần đầu
+## First-time setup
 
-1. Cài ESP-IDF v5.5.1 theo hướng dẫn của Espressif vào `~/esp/esp-idf`, chạy `./install.sh esp32c6`.
-2. Cho tài khoản mở được cổng serial: `sudo usermod -aG dialout $USER`, rồi đăng xuất và đăng nhập lại.
-   Chưa đăng nhập lại được thì tạm dùng `sudo chmod 666 /dev/ttyACM0` (mất khi rút mạch).
+1. Install ESP-IDF v5.5.1 into `~/esp/esp-idf` following Espressif's guide, then run `./install.sh esp32c6`.
+2. Allow your account to open the serial port: `sudo usermod -aG dialout $USER`, then log out and back in.
+   Until you can log in again, use `sudo chmod 666 /dev/ttyACM0` temporarily (lost when the board is unplugged).
 
-## Build, nạp, xem log
+## Build, flash, view logs
 
 ```bash
 cd firmware
 source ~/esp/esp-idf/export.sh
 idf.py build
-idf.py -p /dev/ttyACM0 flash monitor     # thoát monitor: Ctrl+]
+idf.py -p /dev/ttyACM0 flash monitor     # exit monitor: Ctrl+]
 ```
 
-Cắm mạch vào cổng **UART** (chip CH343, máy nhận là `/dev/ttyACM0`).
+Plug the board into the **UART** port (CH343 chip, shows up as `/dev/ttyACM0`).
 
-Xóa sạch flash (mất mạng Zigbee, phải ghép lại mọi thiết bị): `idf.py -p /dev/ttyACM0 erase-flash`.
+Fully erase flash (loses the Zigbee network, every device must be paired again): `idf.py -p /dev/ttyACM0 erase-flash`.
 
-Chạy lệnh không cần mở monitor (reset mạch, đợi N giây đọc log, rồi gõ từng lệnh):
+Run commands without opening the monitor (resets the board, reads the log for N seconds, then types each command):
 
 ```bash
 ~/.espressif/python_env/idf5.5_py3.14_env/bin/python tools/serial_session.py /dev/ttyACM0 10 version sys
 ```
 
-Sau lần nạp qua cáp đầu tiên có bản firmware này, các lần sau nạp qua WiFi được, không cần cắm cáp:
+After the first cable flash of this firmware, later updates can be flashed over WiFi, no cable needed:
 
 ```bash
-idf.py build && python3 ../tools/ota_upload.py            # mặc định gửi lên zgw.local, thêm --host <IP> nếu cần
+idf.py build && python3 ../tools/ota_upload.py            # sends to zgw.local by default, add --host <IP> if needed
 ```
 
-Hoặc trên web: **Cài đặt → Hệ thống → Cập nhật firmware**, chọn `firmware/build/zigbee_gateway.bin`. Mật khẩu web lấy
-từ biến `ZGW_PASSWORD` hoặc hỏi khi chạy, script không lưu lại. Bản mới phải tự xác nhận chạy ổn sau 60 giây; nếu nó
-khởi động lại trước đó (treo, lỗi), bootloader quay về bản cũ.
+Or on the web: **Settings → System → Firmware update**, choose `firmware/build/zigbee_gateway.bin`. The script takes the
+web password from `ZGW_PASSWORD` or asks for it at runtime, and does not store it. The new version must confirm itself
+as healthy after 60 seconds; if it restarts before that (hang, crash), the bootloader rolls back to the old version.
 
-Mở cổng serial sẽ reset mạch. Khi cắm USB vào máy tính mà không mở cổng, mạch có thể bị giữ reset (không phát WiFi):
-khi dùng thật thì cắm sạc điện thoại; khi gỡ lỗi thì giữ cổng mở (monitor). Nên chạy thêm `stty -F /dev/ttyACM0 -hupcl`
-sau mỗi lần cắm lại.
+Opening the serial port resets the board. When USB is plugged into a computer without the port open, the board may be
+held in reset (no WiFi): in real use, power it from a phone charger; when debugging, keep the port open (monitor). It is
+a good idea to run `stty -F /dev/ttyACM0 -hupcl` after each re-plug.
 
-### Bản Rust (đang chuyển, xem `plans/RUST_PORT_PLAN.md`)
+### Rust version (port in progress, see `plans/RUST_PORT_PLAN.md`)
 
-`firmware-rs/` là bản Rust, đủ chức năng như bản C (WiFi, web, OTA, Zigbee, thiết bị, bản đồ sóng), đang chạy thử
-dài ngày. Dùng chung bảng phân vùng, NVS và giao diện web với bản C, nên nạp qua lại (kể cả qua web OTA) không mất cài
-đặt hay mạng Zigbee. Phần gọi ESP-IDF và thư viện Zigbee C nằm ở `firmware-rs/src/`; logic thuần (giải mã ZCL, định
-dạng lưu NVS, số đo) ở `crates/zgw-core/`, test trên máy bằng `cd crates/zgw-core && cargo test`. Cần toolchain `esp`
-cài bằng `espup` và ESP-IDF v5.5.1 ở `~/esp/esp-idf`.
+`firmware-rs/` is the Rust version, feature-complete with the C version (WiFi, web, OTA, Zigbee, devices, signal map),
+currently in long-term testing. It shares the partition table, NVS and web UI with the C version, so flashing back and
+forth (including via web OTA) keeps settings and the Zigbee network. Code calling ESP-IDF and the C Zigbee library lives
+in `firmware-rs/src/`; pure logic (ZCL decoding, NVS storage format, measurements) is in `crates/zgw-core/`, tested on
+the host with `cd crates/zgw-core && cargo test`. Requires the `esp` toolchain installed with `espup` and ESP-IDF
+v5.5.1 at `~/esp/esp-idf`.
 
 ```bash
 cd firmware-rs
-tools/build.sh          # ra build/zigbee_gateway.bin (tên project giống bản C, OTA nhận được)
-tools/flash.sh          # nạp USB: bootloader, bảng phân vùng, otadata, app vào ota_0
+tools/build.sh          # produces build/zigbee_gateway.bin (same project name as the C version, accepted by OTA)
+tools/flash.sh          # USB flash: bootloader, partition table, otadata, app into ota_0
 ```
 
-Nạp qua web: `python3 tools/ota_upload.py --host zgw.local --file firmware-rs/build/zigbee_gateway.bin`.
-Quay lại bản C: nạp `firmware/build/zigbee_gateway.bin` qua web, hoặc `cd firmware && idf.py -p /dev/ttyACM0 flash`.
+Flash over the web: `python3 tools/ota_upload.py --host zgw.local --file firmware-rs/build/zigbee_gateway.bin`.
+Back to the C version: flash `firmware/build/zigbee_gateway.bin` over the web, or `cd firmware && idf.py -p /dev/ttyACM0 flash`.
 
-## Cài đặt gateway (trên web)
+## Gateway setup (on the web)
 
-1. Cấp điện cho mạch. Mạch chưa có WiFi nhà thì phát WiFi mở `ZGW-xxxx` (4 ký tự cuối địa chỉ MAC). Lúc này Zigbee tạm
-   tắt, vì WiFi phát riêng và Zigbee không chạy cùng lúc được trên chip này.
-2. Điện thoại nối vào `ZGW-xxxx`, trang cài đặt tự bật (không tự bật thì mở `http://192.168.4.1`).
-3. Đặt mật khẩu quản trị (8–64 ký tự), chọn WiFi nhà (chỉ WiFi 2,4 GHz), nhập mật khẩu WiFi.
-4. Điện thoại về WiFi nhà, mở `http://zgw.local` (hoặc IP hiện ở bước cuối). 2 phút sau `ZGW-xxxx` tắt và Zigbee bật.
+1. Power the board. If it has no home WiFi yet, it broadcasts an open WiFi `ZGW-xxxx` (last 4 characters of the MAC
+   address). Zigbee is paused meanwhile, because the setup access point and Zigbee cannot run at the same time on this chip.
+2. Connect your phone to `ZGW-xxxx`; the setup page opens automatically (if not, open `http://192.168.4.1`).
+3. Set the admin password (8–64 characters), choose the home WiFi (2.4 GHz WiFi only), enter the WiFi password.
+4. Switch the phone back to the home WiFi and open `http://zgw.local` (or the IP shown in the last step). 2 minutes
+   later `ZGW-xxxx` turns off and Zigbee starts.
 
-Mất WiFi nhà quá 5 phút thì gateway tự khởi động lại về bước 1. Quên mật khẩu web: gõ `web_reset` trên console.
+If the home WiFi is lost for more than 5 minutes, the gateway restarts back into step 1. Forgot the web password: type
+`web_reset` on the console.
 
-## Làm giao diện web không cần mạch
+The web UI is available in English and Vietnamese, switchable in the UI; it defaults to the browser language.
 
-Trang web nằm ở `web/` (HTML/CSS/JS thuần). Khi build, `tools/pack_web.py` nén lại và nhúng vào firmware. Thử giao
-diện với API giả:
+## Working on the web UI without the board
+
+The web pages live in `web/` (plain HTML/CSS/JS). At build time, `tools/pack_web.py` compresses them and embeds them in
+the firmware. Try the UI against a mock API:
 
 ```bash
-python3 tools/web_mock_server.py --port 8080 --scenario fresh   # mở http://127.0.0.1:8080
+python3 tools/web_mock_server.py --port 8080 --scenario fresh   # open http://127.0.0.1:8080
 ```
 
-Kịch bản: `setup` (chưa cài), `login`, `fresh` (đã cài, chưa có thiết bị), `joined` (3 thiết bị), `mesh` (12 thiết bị,
-có bản đồ sóng), `wififail`
-(sai mật khẩu WiFi). Đổi bằng `?scenario=...` trên URL. Mật khẩu giả: `12345678`.
+Scenarios: `setup` (not set up), `login`, `fresh` (set up, no devices), `joined` (3 devices), `mesh` (12 devices,
+with signal map), `wififail` (wrong WiFi password). Switch with `?scenario=...` in the URL. Mock password: `12345678`.
 
-## Gỡ lỗi thiết bị lạ qua WiFi
+## Debugging unknown devices over WiFi
 
-`GET /api/zigbee/frames` (đã đăng nhập) trả về 32 gói ZCL gateway nhận gần nhất: thiết bị gửi, cluster, lệnh, sóng,
-dữ liệu dạng hex. Dùng để xem thiết bị mới gửi gì trước khi viết phần giải mã cho nó.
+`GET /api/zigbee/frames` (logged in) returns the last 32 ZCL frames received by the gateway: sender, cluster, command,
+signal, data as hex. Use it to see what a new device sends before writing a decoder for it.
 
-## Lệnh console
+## Console commands
 
-| Lệnh | Việc |
+| Command | Action |
 |---|---|
-| `help` | Danh sách lệnh |
-| `version` | Phiên bản firmware, ESP-IDF, Zigbee SDK |
-| `sys` | Chip, MAC, thời gian chạy, RAM trống, lý do khởi động |
-| `reboot` | Khởi động lại |
-| `wifi` | Trạng thái WiFi nhà và WiFi cài đặt |
-| `wifi_set <tên> [mật khẩu]` | Lưu WiFi nhà và kết nối |
-| `wifi_forget` | Xóa WiFi nhà, về chế độ cài đặt |
-| `web_reset` | Xóa mật khẩu web (đặt lại trên web) |
-| `zb` | Trạng thái mạng Zigbee, thiết bị vừa vào |
-| `zb_permit [giây]` | Mở ghép (mặc định 180), `0` để đóng |
-| `zb_dev` | Danh sách thiết bị: hãng, model, sóng (LQI/RSSI), nối qua router nào |
-| `zb_map` / `zb_map scan` | Xem / quét lại bản đồ sóng (ai nghe thấy ai, LQI bao nhiêu) |
+| `help` | List commands |
+| `version` | Firmware, ESP-IDF and Zigbee SDK versions |
+| `sys` | Chip, MAC, uptime, free RAM, reset reason |
+| `reboot` | Restart |
+| `wifi` | Home WiFi and setup WiFi status |
+| `wifi_set <ssid> [password]` | Save home WiFi and connect |
+| `wifi_forget` | Forget home WiFi, back to setup mode |
+| `web_reset` | Clear the web password (set it again on the web) |
+| `zb` | Zigbee network status, recently joined devices |
+| `zb_permit [seconds]` | Open pairing (default 180), `0` to close |
+| `zb_dev` | Device list: manufacturer, model, signal (LQI/RSSI), which router it connects through |
+| `zb_map` / `zb_map scan` | Show / rescan the signal map (who hears whom, at what LQI) |
 
-## Cấu trúc
+## Layout
 
-- `firmware/`: dự án ESP-IDF.
-  - `main/zb_gateway.c`: Zigbee Coordinator (lập mạng, giữ mạng qua khởi động lại).
-  - `main/wifi_mgr.c`: WiFi nhà, WiFi cài đặt, mDNS `zgw.local`; `main/captive_dns.c`: DNS cho trang cài đặt tự bật.
-  - `main/web_server.c`: HTTP API, WebSocket, phục vụ trang web; `main/auth.c`: mật khẩu web và phiên đăng nhập.
-  - `main/zb_devices.c`: danh sách thiết bị (đọc hãng/model kiểu gateway Tuya, lưu flash) và bản đồ sóng (Mgmt_Lqi).
-  - `main/ota_mgr.c`: cập nhật firmware qua web (kiểm tra file, ghi vùng app còn lại, tự quay về bản cũ khi lỗi).
-  - `main/app_console.c`: console gỡ lỗi qua UART.
-  - `partitions.csv`: NVS 128K (chứa cả dữ liệu mạng Zigbee), 2 vùng app 4 MB để cập nhật OTA, coredump. Trang web gói sẵn trong firmware. Khoảng 7,7 MB flash cuối chưa chia, để dành.
-  - `components/example_common`: tiện ích hẹn giờ lấy từ ví dụ của ESP Zigbee SDK.
-- `web/`: giao diện web (font Be Vietnam Pro, giấy phép OFL trong `web/fonts/OFL.txt`).
-- `tools/`: script hỗ trợ trên máy tính (`pack_web.py`, `web_mock_server.py`, `serial_session.py`, `ota_upload.py`).
-- `plans/`: kế hoạch.
+- `firmware/`: ESP-IDF project.
+  - `main/zb_gateway.c`: Zigbee Coordinator (forms the network, keeps it across restarts).
+  - `main/wifi_mgr.c`: home WiFi, setup WiFi, mDNS `zgw.local`; `main/captive_dns.c`: DNS so the setup page opens automatically.
+  - `main/web_server.c`: HTTP API, WebSocket, serves the web pages; `main/auth.c`: web password and login sessions.
+  - `main/zb_devices.c`: device list (reads manufacturer/model the way the Tuya gateway does, stored in flash) and signal map (Mgmt_Lqi).
+  - `main/ota_mgr.c`: firmware update over the web (checks the file, writes the other app partition, rolls back to the old version on failure).
+  - `main/app_console.c`: debug console over UART.
+  - `partitions.csv`: 128K NVS (also holds Zigbee network data), 2 × 4 MB app partitions for OTA updates, coredump. The web pages are bundled in the firmware. About 7.7 MB at the end of flash is unallocated, kept in reserve.
+  - `components/example_common`: timer helpers taken from the ESP Zigbee SDK examples.
+- `web/`: web UI (Be Vietnam Pro font, OFL license in `web/fonts/OFL.txt`).
+- `tools/`: host helper scripts (`pack_web.py`, `web_mock_server.py`, `serial_session.py`, `ota_upload.py`).
+- `plans/`: plans.

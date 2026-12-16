@@ -1,17 +1,17 @@
-//! DNS của WiFi cài đặt: trả lời mọi tên miền về IP của gateway để điện thoại tự mở trang cài đặt.
+//! DNS for the setup WiFi: answers every domain with the gateway IP so phones open the setup page automatically.
 
-/// Biến gói câu hỏi DNS trong `buf[..len]` thành gói trả lời (ghi đè tại chỗ). Câu hỏi bản ghi A được trả `ip`,
-/// câu hỏi khác trả rỗng. Trả về độ dài gói trả lời, None nếu không phải câu hỏi hợp lệ.
+/// Turn the DNS query in `buf[..len]` into a reply (overwritten in place). A-record queries are answered with `ip`,
+/// other queries get an empty answer. Returns the reply length, or None if it is not a valid query.
 pub fn build_reply(buf: &mut [u8], len: usize, ip: [u8; 4]) -> Option<usize> {
     let len = len.min(buf.len());
     if len < 12 || buf[2] & 0x80 != 0 {
-        return None; // không phải câu hỏi
+        return None; // not a query
     }
     let qdcount = u16::from_be_bytes([buf[4], buf[5]]);
     if qdcount < 1 {
         return None;
     }
-    // Bỏ qua tên miền trong câu hỏi
+    // Skip the domain name in the question
     let mut p = 12;
     while p < len && buf[p] != 0 {
         if buf[p] & 0xC0 == 0xC0 {
@@ -27,19 +27,19 @@ pub fn build_reply(buf: &mut [u8], len: usize, ip: [u8; 4]) -> Option<usize> {
     let qtype = u16::from_be_bytes([buf[p], buf[p + 1]]);
     let qend = p + 4;
 
-    buf[2] = 0x84 | (buf[2] & 0x01); // QR=1, AA=1, giữ RD
+    buf[2] = 0x84 | (buf[2] & 0x01); // QR=1, AA=1, keep RD
     buf[3] = 0x80; // RA=1, RCODE=0
-    buf[4..6].copy_from_slice(&[0, 1]); // 1 câu hỏi
+    buf[4..6].copy_from_slice(&[0, 1]); // 1 question
     buf[8..12].fill(0);
     if qtype != 1 {
-        buf[6..8].fill(0); // chỉ trả lời A, câu khác trả rỗng
+        buf[6..8].fill(0); // only answer A, other types get an empty answer
         return Some(qend);
     }
     let ans = [0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ip[0], ip[1], ip[2], ip[3]];
     if qend + ans.len() > buf.len() {
         return None;
     }
-    buf[6..8].copy_from_slice(&[0, 1]); // 1 câu trả lời
+    buf[6..8].copy_from_slice(&[0, 1]); // 1 answer
     buf[qend..qend + ans.len()].copy_from_slice(&ans);
     Some(qend + ans.len())
 }

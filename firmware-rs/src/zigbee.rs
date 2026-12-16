@@ -1,9 +1,9 @@
-//! Lớp gọi thư viện Zigbee C (esp-zigbee-lib 2.x): khởi động Coordinator, nhận tín hiệu, gửi yêu cầu ZCL/ZDO.
+//! Wrapper over the Zigbee C library (esp-zigbee-lib 2.x): start the Coordinator, handle signals, send ZCL/ZDO requests.
 //!
-//! - Lập mạng lần đầu, các lần sau dùng lại mạng cũ (giống bản C).
-//! - Mọi hàm gửi yêu cầu (`*_req`, `read_attrs`, `bind_req`…) phải gọi khi đang giữ khoá Zigbee: trong callback của
-//!   stack (đã giữ sẵn), hoặc sau `lock()`. Thứ tự khoá luôn là: Zigbee trước, khoá danh sách thiết bị sau.
-//! - Callback ZDO trả kết quả qua hàm Rust `fn(Option<T>, u32)`: None là lỗi / thiết bị không trả lời.
+//! - Form a network on first boot, reuse the existing network afterwards (same as the C build).
+//! - Every request function (`*_req`, `read_attrs`, `bind_req`…) must be called while holding the Zigbee lock: inside a
+//!   stack callback (already held), or after `lock()`. Lock order is always: Zigbee first, then the device list lock.
+//! - ZDO callbacks return results via a Rust `fn(Option<T>, u32)`: None means error / device did not respond.
 
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -17,7 +17,7 @@ use crate::devices;
 use crate::util::{cstr_ptr, now_us};
 
 const TAG: &str = "ZB_GW";
-/// Endpoint của gateway. Thiết bị Tuya và phần lớn thiết bị khác mặc định báo cáo về endpoint 1 của coordinator.
+/// The gateway's endpoint. Tuya and most other devices report to the coordinator's endpoint 1 by default.
 pub const EP_ID: u8 = 1;
 const MAX_CHILDREN: u8 = 32;
 const PRIMARY_CHANNEL_MASK: u32 = 1 << 15;
@@ -28,7 +28,7 @@ static MODEL: &[u8] = b"\x0bC6-ZGW-0001\0";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
-    /// Chưa bật (đang ở chế độ cài WiFi)
+    /// Not started (in WiFi setup mode)
     Off,
     Starting,
     Running,
@@ -49,7 +49,7 @@ impl State {
 #[derive(Clone)]
 pub struct Join {
     pub short_addr: u16,
-    /// Toàn 0 nếu chưa biết
+    /// All zeros if unknown
     pub ieee: [u8; 8],
     pub time_us: i64,
 }
@@ -63,7 +63,7 @@ pub struct Info {
     pub short_addr: u16,
     pub permit_left_s: u16,
     pub permit_total_s: u16,
-    /// Mới nhất trước
+    /// Newest first
     pub joins: Vec<Join>,
 }
 
@@ -91,7 +91,7 @@ pub fn set_event_cb(cb: fn(&str)) {
     let _ = EVENT_CB.set(cb);
 }
 
-/// Gửi sự kiện JSON tới web.
+/// Send a JSON event to the web.
 pub fn emit(json: &str) {
     if let Some(cb) = EVENT_CB.get() {
         cb(json);
@@ -110,8 +110,8 @@ pub fn running() -> bool {
     INFO.lock().unwrap().info.state == State::Running
 }
 
-// ---------- Khoá Zigbee ----------
-/// Đang giữ khoá Zigbee; thả khi ra khỏi phạm vi.
+// ---------- Zigbee lock ----------
+/// Zigbee lock held; released when dropped.
 pub struct Lock(());
 
 impl Drop for Lock {
@@ -120,19 +120,19 @@ impl Drop for Lock {
     }
 }
 
-/// Lấy khoá Zigbee, chờ tối đa `ms` mili giây (None = chờ mãi).
+/// Take the Zigbee lock, waiting up to `ms` milliseconds (None = wait forever).
 pub fn lock(ms: Option<u32>) -> Option<Lock> {
     let ticks = ms.map(|ms| ms * sys::CONFIG_FREERTOS_HZ / 1000).unwrap_or(u32::MAX);
     unsafe { z::esp_zigbee_lock_acquire(ticks) }.then_some(Lock(()))
 }
 
-/// Chạy `f` khi đang giữ khoá Zigbee (chờ mãi). Dùng trong việc hẹn giờ.
+/// Run `f` while holding the Zigbee lock (waits forever). Used in scheduled jobs.
 pub fn locked<R>(f: impl FnOnce() -> R) -> R {
     let _g = lock(None);
     f()
 }
 
-// ---------- Địa chỉ, mạng ----------
+// ---------- Addresses, network ----------
 fn eui(e: &z::ezb_eui64_s) -> [u8; 8] {
     unsafe { e.__bindgen_anon_1.u8_ }
 }
@@ -166,7 +166,7 @@ pub struct Neighbor {
     pub rssi: i8,
 }
 
-/// Bảng hàng xóm của chính gateway (nối thẳng, có RSSI).
+/// The gateway's own neighbor table (direct links, with RSSI).
 pub fn neighbors() -> Vec<Neighbor> {
     let mut out = Vec::new();
     let mut it: z::ezb_nwk_info_iterator_t = std::ptr::null_mut();
@@ -184,7 +184,7 @@ pub fn neighbors() -> Vec<Neighbor> {
     out
 }
 
-// ---------- Gửi lệnh ZCL ----------
+// ---------- Sending ZCL commands ----------
 fn cmd_ctrl(addr: u16, ep: u8, cluster: u16) -> z::ezb_zcl_cmd_ctrl_t {
     let mut c = z::ezb_zcl_cmd_ctrl_t::default();
     c.dst_addr = short_dst(addr);
@@ -194,7 +194,7 @@ fn cmd_ctrl(addr: u16, ep: u8, cluster: u16) -> z::ezb_zcl_cmd_ctrl_t {
     c
 }
 
-/// Đọc thuộc tính. Trả về false nếu gửi lỗi.
+/// Read attributes. Returns false if sending failed.
 pub fn read_attrs(addr: u16, ep: u8, cluster: u16, attrs: &[u16]) -> bool {
     let mut buf = attrs.to_vec();
     let mut cmd = z::ezb_zcl_read_attr_cmd_t::default();
@@ -204,7 +204,7 @@ pub fn read_attrs(addr: u16, ep: u8, cluster: u16, attrs: &[u16]) -> bool {
     unsafe { z::ezb_zcl_read_attr_cmd_req(&cmd) == z::EZB_ERR_NONE as i32 }
 }
 
-/// Một dòng cài báo cáo: (thuộc tính, kiểu, chu kỳ ngắn nhất, dài nhất, mức đổi).
+/// One reporting config entry: (attribute, type, min interval, max interval, reportable change).
 pub type ReportCfg = (u16, u8, u16, u16, u64);
 
 pub fn config_report(addr: u16, ep: u8, cluster: u16, recs: &[ReportCfg]) -> bool {
@@ -238,14 +238,14 @@ pub enum OnOff {
 impl OnOff {
     pub fn name(self) -> &'static str {
         match self {
-            OnOff::Off => "tắt",
-            OnOff::On => "bật",
-            OnOff::Toggle => "đảo",
+            OnOff::Off => "off",
+            OnOff::On => "on",
+            OnOff::Toggle => "toggle",
         }
     }
 }
 
-/// Bật/tắt/đảo, có xin Default Response để biết thiết bị đã nhận.
+/// On/off/toggle, requesting a Default Response to know the device received it.
 pub fn onoff(addr: u16, ep: u8, cmd: OnOff) -> bool {
     let mut c = z::ezb_zcl_on_off_cmd_t::default();
     c.cmd_ctrl.dst_addr = short_dst(addr);
@@ -262,8 +262,8 @@ pub fn onoff(addr: u16, ep: u8, cmd: OnOff) -> bool {
     err == z::EZB_ERR_NONE as i32
 }
 
-// ---------- Gửi lệnh ZDO (có callback) ----------
-/// Hàm Rust nhận kết quả và số ngữ cảnh đi kèm yêu cầu.
+// ---------- Sending ZDO requests (with callback) ----------
+/// Rust function receiving the result and the context number attached to the request.
 type Cb<T> = fn(Option<T>, u32);
 
 fn pack<T>(cb: Cb<T>, ctx: u32) -> *mut c_void {
@@ -274,7 +274,7 @@ unsafe fn unpack<T>(p: *mut c_void) -> (Cb<T>, u32) {
     *Box::from_raw(p as *mut (Cb<T>, u32))
 }
 
-/// Gửi yêu cầu; gửi lỗi thì giải phóng ngữ cảnh (callback sẽ không được gọi).
+/// Send the request; on send failure the context is freed (the callback will not be called).
 fn send(err: z::ezb_err_t, ctx: *mut c_void, free: unsafe fn(*mut c_void)) -> bool {
     if err != z::EZB_ERR_NONE as i32 {
         unsafe { free(ctx) };
@@ -287,7 +287,7 @@ unsafe fn free_ctx<T>(p: *mut c_void) {
     let _ = unpack::<T>(p);
 }
 
-/// Bind cluster `cluster` ở endpoint `src_ep` của thiết bị về endpoint của gateway. Kết quả: trạng thái trả lời.
+/// Bind cluster `cluster` on the device's endpoint `src_ep` to the gateway's endpoint. Result: response status.
 pub fn bind_req(addr: u16, ieee: [u8; 8], src_ep: u8, cluster: u16, cb: Cb<u8>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdp_bind_req_result_t, user: *mut c_void) {
         let (cb, ctx) = unpack::<u8>(user);
@@ -308,7 +308,7 @@ pub fn bind_req(addr: u16, ieee: [u8; 8], src_ep: u8, cluster: u16, cb: Cb<u8>, 
     send(unsafe { z::ezb_zdo_bind_req(&req) }, user, free_ctx::<u8>)
 }
 
-/// Hỏi danh sách endpoint. Kết quả: các endpoint (None nếu lỗi hoặc trạng thái khác 0).
+/// Request the endpoint list. Result: the endpoints (None on error or non-zero status).
 pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_active_ep_req_result_t, user: *mut c_void) {
         let (cb, ctx) = unpack::<Vec<u8>>(user);
@@ -335,7 +335,7 @@ pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
     send(unsafe { z::ezb_zdo_active_ep_req(&req) }, user, free_ctx::<Vec<u8>>)
 }
 
-/// Cluster của một endpoint: (cluster vào, cluster ra).
+/// Clusters of an endpoint: (input clusters, output clusters).
 pub type Clusters = (Vec<u16>, Vec<u16>);
 
 pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
@@ -372,7 +372,7 @@ pub struct LqiEntry {
     pub ieee: [u8; 8],
     pub nwk_addr: u16,
     pub device_type: u8,
-    /// 0 cha, 1 con, 2 anh em, 3 khác
+    /// 0 parent, 1 child, 2 sibling, 3 other
     pub relation: u8,
     pub lqi: u8,
 }
@@ -383,7 +383,7 @@ pub struct LqiRsp {
     pub list: Vec<LqiEntry>,
 }
 
-/// Mgmt_Lqi_req: hỏi bảng hàng xóm của router (từ vị trí `start`).
+/// Mgmt_Lqi_req: request a router's neighbor table (from index `start`).
 pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_nwk_mgmt_lqi_req_result_t, user: *mut c_void) {
         let (cb, ctx) = unpack::<LqiRsp>(user);
@@ -425,8 +425,8 @@ pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
     send(unsafe { z::ezb_zdo_nwk_mgmt_lqi_req(&req) }, user, free_ctx::<LqiRsp>)
 }
 
-// ---------- Nhận gói ----------
-/// Gói ZCL nhận được (đã bỏ header).
+// ---------- Receiving packets ----------
+/// Received ZCL packet (header stripped).
 pub struct Frame<'a> {
     pub src: u16,
     pub src_ep: u8,
@@ -456,7 +456,7 @@ unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool
         lqi: h.lqi,
         payload,
     });
-    false // để stack xử lý tiếp như bình thường
+    false // let the stack continue processing as usual
 }
 
 unsafe extern "C" fn zcl_action_handler(id: z::ezb_zcl_core_action_callback_id_t, msg: *mut c_void) {
@@ -493,12 +493,12 @@ unsafe extern "C" fn zcl_action_handler(id: z::ezb_zcl_core_action_callback_id_t
     devices::on_basic_rsp(h.src_addr.u.short_addr, &manuf, &model, power);
 }
 
-// ---------- Tín hiệu stack ----------
+// ---------- Stack signals ----------
 fn record_join(short_addr: u16, ieee: [u8; 8]) {
     {
         let mut g = INFO.lock().unwrap();
         let j = &mut g.info.joins;
-        j.retain(|x| x.short_addr != short_addr); // bỏ bản ghi cũ cùng địa chỉ, chèn mới lên đầu
+        j.retain(|x| x.short_addr != short_addr); // drop the old entry with the same address, insert the new one first
         j.insert(0, Join { short_addr, ieee, time_us: now_us() });
         j.truncate(RECENT_JOINS);
     }
@@ -519,7 +519,7 @@ fn record_permit(duration: u8) {
     emit(&format!("{{\"type\":\"permit_join\",\"seconds\":{duration},\"total\":{total}}}"));
 }
 
-/// Gọi trong task Zigbee: chép thông số mạng.
+/// Called in the Zigbee task: copy the network parameters.
 fn update_network_info(prefix: &str) {
     let ext = ext_pan_id();
     let (channel, pan, short) =
@@ -535,7 +535,7 @@ fn update_network_info(prefix: &str) {
     on_network_ready();
     info!(
         target: TAG,
-        "{prefix}: PAN ID 0x{pan:04x}, Ext PAN ID 0x{:016x}, kênh {channel}, địa chỉ 0x{short:04x}",
+        "{prefix}: PAN ID 0x{pan:04x}, Ext PAN ID 0x{:016x}, channel {channel}, address 0x{short:04x}",
         u64::from_le_bytes(ext)
     );
 }
@@ -568,28 +568,28 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
     const FORM: u8 = z::ezb_bdb_comm_mode_e_EZB_BDB_MODE_NETWORK_FORMATION as u8;
     match t as u32 {
         z::ezb_app_signal_type_e_EZB_ZDO_SIGNAL_SKIP_STARTUP => {
-            info!(target: TAG, "Khởi tạo Zigbee stack");
+            info!(target: TAG, "Initializing Zigbee stack");
             z::ezb_bdb_start_top_level_commissioning(INIT);
         }
         z::ezb_app_signal_type_e_EZB_BDB_SIGNAL_DEVICE_FIRST_START | z::ezb_app_signal_type_e_EZB_BDB_SIGNAL_DEVICE_REBOOT => {
             let status = *(params as *const u8);
             if status != 0 {
-                warn!(target: TAG, "{} lỗi (0x{status:02x}), thử lại sau 1 giây", signal_name(t));
+                warn!(target: TAG, "{} failed (0x{status:02x}), retrying in 1 second", signal_name(t));
                 commissioning_retry(INIT);
             } else if z::ezb_bdb_is_factory_new() {
-                info!(target: TAG, "Chưa có mạng, bắt đầu lập mạng mới");
+                info!(target: TAG, "No network yet, forming a new network");
                 z::ezb_bdb_start_top_level_commissioning(FORM);
             } else {
-                // Không tự mở ghép khi khởi động lại: chỉ mở khi người dùng yêu cầu
-                update_network_info("Dùng lại mạng cũ");
+                // Do not open pairing automatically on restart: only when the user asks
+                update_network_info("Reusing existing network");
             }
         }
         z::ezb_app_signal_type_e_EZB_BDB_SIGNAL_FORMATION => {
             let status = *(params as *const u8);
             if status == 0 {
-                update_network_info("Đã lập mạng mới");
+                update_network_info("New network formed");
             } else {
-                warn!(target: TAG, "Lập mạng lỗi (0x{status:02x}), thử lại sau 1 giây");
+                warn!(target: TAG, "Network formation failed (0x{status:02x}), retrying in 1 second");
                 commissioning_retry(FORM);
             }
         }
@@ -598,7 +598,7 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
             let ieee = eui(&p.device_addr);
             info!(
                 target: TAG,
-                "Thiết bị vào mạng / vào lại (địa chỉ 0x{:04x}, IEEE 0x{:016x})",
+                "Device joined / rejoined (address 0x{:04x}, IEEE 0x{:016x})",
                 p.short_addr,
                 u64::from_le_bytes(ieee)
             );
@@ -608,13 +608,13 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
         z::ezb_app_signal_type_e_EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS => {
             let d = *(params as *const u8);
             if d > 0 {
-                info!(target: TAG, "Mở ghép thiết bị trong {d} giây");
+                info!(target: TAG, "Pairing open for {d} seconds");
             } else {
-                info!(target: TAG, "Đã đóng ghép thiết bị");
+                info!(target: TAG, "Pairing closed");
             }
             record_permit(d);
         }
-        _ => info!(target: TAG, "Tín hiệu Zigbee: {} (0x{t:02x})", signal_name(t)),
+        _ => info!(target: TAG, "Zigbee signal: {} (0x{t:02x})", signal_name(t)),
     }
     true
 }
@@ -635,10 +635,10 @@ fn create_gateway_endpoint() -> Result<(), &'static str> {
         z::ezb_zcl_basic_cluster_desc_add_attr(basic, 0x0004, MANUFACTURER.as_ptr() as *const c_void);
         z::ezb_zcl_basic_cluster_desc_add_attr(basic, 0x0005, MODEL.as_ptr() as *const c_void);
         if z::ezb_af_device_add_endpoint_desc(dev, ep) != z::EZB_ERR_NONE as i32 {
-            return Err("Thêm endpoint lỗi");
+            return Err("Failed to add endpoint");
         }
         if z::ezb_af_device_desc_register(dev) != z::EZB_ERR_NONE as i32 {
-            return Err("Đăng ký thiết bị lỗi");
+            return Err("Failed to register device");
         }
     }
     Ok(())
@@ -649,12 +649,12 @@ fn zigbee_task() {
     cfg.device_config.device_type = z::ezb_nwk_device_type_t_EZB_NWK_DEVICE_TYPE_COORDINATOR;
     cfg.device_config.install_code_policy = false;
     cfg.device_config.__bindgen_anon_1.zczr_config = z::esp_zigbee_zczr_config_s { max_children: MAX_CHILDREN };
-    // Zigbee lưu dữ liệu mạng trong phân vùng NVS chung (giống bản C)
+    // Zigbee stores network data in the shared NVS partition (same as the C build)
     cfg.platform_config.storage_partition_name = c"nvs".as_ptr();
     cfg.platform_config.radio_config.radio_mode = z::esp_zigbee_radio_mode_t_ESP_ZIGBEE_RADIO_MODE_NATIVE;
 
     if unsafe { z::esp_zigbee_init(&cfg) } != sys::ESP_OK {
-        error!(target: TAG, "Khởi tạo Zigbee lỗi");
+        error!(target: TAG, "Zigbee initialization failed");
         INFO.lock().unwrap().info.state = State::Error;
         return;
     }
@@ -676,7 +676,7 @@ fn zigbee_task() {
     }
 }
 
-/// Khởi động Zigbee stack ở vai trò Coordinator trong một task riêng.
+/// Start the Zigbee stack as Coordinator in a dedicated task.
 pub fn start() {
     INFO.lock().unwrap().info.state = State::Starting;
     crate::util::spawn(c"zigbee_main", 6144, 5, zigbee_task);
@@ -688,7 +688,7 @@ pub enum PermitErr {
     Failed,
 }
 
-/// Mở ghép thiết bị trong `seconds` giây (tối đa 254), 0 để đóng.
+/// Open pairing for `seconds` seconds (max 254), 0 to close.
 pub fn permit_join(seconds: u8) -> Result<(), PermitErr> {
     if !running() {
         return Err(PermitErr::NotRunning);
@@ -697,10 +697,10 @@ pub fn permit_join(seconds: u8) -> Result<(), PermitErr> {
     let err = unsafe { if seconds > 0 { z::ezb_bdb_open_network(seconds) } else { z::ezb_bdb_close_network() } };
     drop(g);
     if err != z::EZB_ERR_NONE as i32 {
-        error!(target: TAG, "{} ghép lỗi (0x{err:04x})", if seconds > 0 { "Mở" } else { "Đóng" });
+        error!(target: TAG, "{} pairing failed (0x{err:04x})", if seconds > 0 { "Opening" } else { "Closing" });
         return Err(PermitErr::Failed);
     }
-    // Cập nhật ngay, không chờ tín hiệu từ stack để API trả về đúng trạng thái
+    // Update immediately, without waiting for the stack signal, so the API returns the correct state
     let mut g = INFO.lock().unwrap();
     g.permit_deadline_us = if seconds > 0 { now_us() + seconds as i64 * 1_000_000 } else { 0 };
     if seconds > 0 {

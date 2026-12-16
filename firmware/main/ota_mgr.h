@@ -6,18 +6,18 @@
 
 #include "esp_err.h"
 
-/* Cập nhật firmware qua web (OTA) và tự quay về bản cũ nếu bản mới không chạy được. */
+/* Firmware update over the web (OTA), with automatic rollback if the new firmware does not run. */
 
-/* Gọi sớm trong app_main: nếu đang chạy bản vừa cập nhật thì hẹn xác nhận "chạy tốt" sau 60 giây.
- * Bản mới treo / khởi động lại trước mốc đó thì bootloader tự quay về bản cũ. */
+/* Call early in app_main: if running a freshly updated image, schedule the "runs fine" confirmation after 60 seconds.
+ * If the new image hangs / restarts before then, the bootloader rolls back to the old one. */
 void ota_mgr_boot_check(void);
 
-/* Nhận một bản firmware. Gọi begin, write nhiều lần, rồi end (hoặc abort nếu lỗi giữa chừng). */
+/* Receive a firmware image. Call begin, write repeatedly, then end (or abort on an error midway). */
 esp_err_t ota_mgr_begin(size_t image_size, char *err, size_t err_len);
 esp_err_t ota_mgr_write(const void *data, size_t len, char *err, size_t err_len);
 esp_err_t ota_mgr_end(char *err, size_t err_len);
 void      ota_mgr_abort(void);
 
-/* Tên phân vùng đang chạy (ota_0 / ota_1) và trạng thái để hiển thị. */
+/* Name of the running partition (ota_0 / ota_1) and status for display. */
 const char *ota_mgr_running_label(void);
 bool        ota_mgr_pending_verify(void);

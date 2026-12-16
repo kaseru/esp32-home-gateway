@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Server giả lập API của gateway để làm giao diện web trên máy tính, không cần nạp mạch.
+"""Mock server for the gateway API, for working on the web UI on a computer without flashing the board.
 
-Chạy:  python3 tools/web_mock_server.py --port 8080 --scenario fresh
-Mở:    http://127.0.0.1:8080/
+Run:   python3 tools/web_mock_server.py --port 8080 --scenario fresh
+Open:  http://127.0.0.1:8080/
 
-Kịch bản (--scenario):
-  setup    chưa đặt mật khẩu, đang phát WiFi cài đặt (lần đầu bật gateway)
-  login    đã cài đặt, trình duyệt chưa đăng nhập (mật khẩu: 12345678)
-  fresh    đã đăng nhập, chưa có thiết bị
-  joined   đã đăng nhập, có 3 thiết bị (1 chưa nhận diện), đang mở ghép
-  mesh     đã đăng nhập, mạng 12 thiết bị: router, thiết bị pin, sóng yếu, bản đồ sóng
-  wififail đã đăng nhập, WiFi không kết nối được
-Thêm ?scenario=<tên> vào URL bất kỳ để đổi kịch bản ngay khi đang chạy.
+Scenarios (--scenario):
+  setup    no password set yet, setup WiFi active (gateway powered on for the first time)
+  login    set up, browser not logged in (password: 12345678)
+  fresh    logged in, no devices yet
+  joined   logged in, 3 devices (1 not interviewed), pairing open
+  mesh     logged in, 12-device network: routers, battery devices, weak signal, signal map
+  wififail logged in, WiFi cannot connect
+Add ?scenario=<name> to any URL to switch scenario while running.
 """
 
 import argparse
@@ -32,11 +32,12 @@ STATE = {}
 BOOT = time.time()
 
 NETWORKS = [
-    {"ssid": "Nha-Minh-2.4G", "rssi": -48, "secure": True},
-    {"ssid": "Nha-Minh-5G", "rssi": -61, "secure": True},
-    {"ssid": "VNPT-Tang2", "rssi": -70, "secure": True},
+    {"ssid": "MyHome-2.4G", "rssi": -48, "secure": True},
+    {"ssid": "MyHome-5G", "rssi": -61, "secure": True},
+    {"ssid": "VNPT-Floor2", "rssi": -70, "secure": True},
+    # Non-ASCII SSID on purpose: exercises UTF-8 network names in the WiFi list
     {"ssid": "Cafe Hàng Xóm (free)", "rssi": -79, "secure": False},
-    {"ssid": "TP-LINK_EXTENDER_9F3A2C_TenRatDaiKhongCoDauCach", "rssi": -84, "secure": True},
+    {"ssid": "TP-LINK_EXTENDER_9F3A2C_VeryLongNameWithoutAnySpaces", "rssi": -84, "secure": True},
 ]
 
 
@@ -47,14 +48,14 @@ def set_scenario(name):
             scenario=name,
             password=None if name == "setup" else PASSWORD,
             sessions={"mock-session"},
-            auto_auth=name not in ("setup", "login"),  # kịch bản đã đăng nhập: không cần cookie
+            auto_auth=name not in ("setup", "login"),  # logged-in scenarios: no cookie needed
             wifi={
                 "state": "not_configured" if name == "setup" else ("failed" if name == "wififail" else "connected"),
-                "ssid": "" if name == "setup" else "Nha-Minh-2.4G",
+                "ssid": "" if name == "setup" else "MyHome-2.4G",
                 "ip": "" if name in ("setup", "wififail") else "192.168.1.57",
                 "rssi": -52, "bssid": "a8:02:db:24:45:03", "channel": 3, "roams": 1, "connected_s": 5420,
                 "hostname": "zgw",
-                "error": "Sai mật khẩu WiFi" if name == "wififail" else "",
+                "error": "Wrong WiFi password" if name == "wififail" else "",
                 "ap": {"active": name in ("setup", "wififail"), "ssid": "ZGW-5B74", "ip": "192.168.4.1"},
             },
             permit_until=time.time() + 151 if name == "joined" else 0,
@@ -77,7 +78,7 @@ def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=
             "endpoints": endpoints, "offline": offline, "power": meter}
 
 
-# Endpoint và cluster như firmware báo (Active_EP + Simple_Desc). TS011F: On/Off + đo điện; TS0003: 3 nút On/Off.
+# Endpoints and clusters as reported by the firmware (Active_EP + Simple_Desc). TS011F: On/Off + metering; TS0003: 3-gang On/Off.
 def _plug_eps(on):
     return [{"ep": 1, "in": [0x0000, 0x0003, 0x0004, 0x0005, 0x0006, 0x0702, 0x0B04, 0xE000, 0xE001], "out": [0x0019, 0x000A], "on": on}]
 
@@ -88,38 +89,38 @@ def _gang_eps(states):
 
 
 def mesh_devices(name):
-    """Dữ liệu mẫu: mạng ~15 thiết bị Tuya, 3 router, có thiết bị sóng yếu và thiết bị chưa nhận diện."""
+    """Sample data: a ~15-device Tuya network, 3 routers, with weak-signal and not-yet-interviewed devices."""
     if name == "joined":
         return [
             _dev(0x6A1F, "a4:c1:38:9e:12:4b:7f:01", "", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 168, 0, -58, 12),
-            _dev(0x3C02, "a4:c1:38:0d:77:e2:10:9c", "Cảm biến cửa chính", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 96, 0x6A1F, None, 380),
+            _dev(0x3C02, "a4:c1:38:0d:77:e2:10:9c", "Front door sensor", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 96, 0x6A1F, None, 380),
             _dev(0xE5B0, "a4:c1:38:55:01:aa:3e:02", "", "", "", "unknown", -1, None, None, None, -1, False, 2),
         ]
     if name != "mesh":
         return []
     R1, R2, R3 = 0x1A2B, 0x4C11, 0x7D02
     return [
-        _dev(R1, "a4:c1:38:11:22:33:44:01", "Ổ cắm phòng khách", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 182, 0, -54, 4,
+        _dev(R1, "a4:c1:38:11:22:33:44:01", "Living room plug", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 182, 0, -54, 4,
              endpoints=_plug_eps(True), meter={"power": 61.0, "voltage": 228.4, "current": 0.268, "energy": 12.47, "updated_s": 8}),
-        _dev(R2, "a4:c1:38:11:22:33:44:02", "Công tắc bếp 3 nút", "_TZ3000_wkr3jqmr", "TS0003", "router", 1, 141, 0, -63, 9,
+        _dev(R2, "a4:c1:38:11:22:33:44:02", "Kitchen 3-gang switch", "_TZ3000_wkr3jqmr", "TS0003", "router", 1, 141, 0, -63, 9,
              endpoints=_gang_eps([True, False, None])),
-        _dev(R3, "a4:c1:38:11:22:33:44:03", "Ổ cắm phòng ngủ tầng 2 cạnh cửa sổ", "_TZ3000_cphmq0q7", "TS011F", "router", 1, 74, R1, None, 210,
+        _dev(R3, "a4:c1:38:11:22:33:44:03", "Upstairs bedroom plug by the window", "_TZ3000_cphmq0q7", "TS011F", "router", 1, 74, R1, None, 210,
              endpoints=_plug_eps(False), offline=True, meter={"power": 0, "voltage": 226.1, "current": 0, "energy": 3.08, "updated_s": 240}),
-        _dev(0x220C, "a4:c1:38:11:22:33:44:0f", "Công tắc cầu thang", "_TZ3000_ji4araar", "TS0001", "router", 1, 126, R2, None, 30,
+        _dev(0x220C, "a4:c1:38:11:22:33:44:0f", "Stairs switch", "_TZ3000_ji4araar", "TS0001", "router", 1, 126, R2, None, 30,
              endpoints=_gang_eps([False])),
-        _dev(0x2201, "a4:c1:38:11:22:33:44:04", "Cảm biến cửa chính", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 160, 0, -60, 300),
-        _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Chuyển động hành lang", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95),
-        _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Nhiệt ẩm phòng ngủ", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 41, R3, None, 1260,
+        _dev(0x2201, "a4:c1:38:11:22:33:44:04", "Front door sensor", "_TZ3000_26fmupbb", "TS0203", "end_device", 3, 160, 0, -60, 300),
+        _dev(0x2202, "a4:c1:38:11:22:33:44:05", "Hallway motion", "_TZ3000_mcxw5ehu", "TS0202", "end_device", 3, 128, R1, None, 95),
+        _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Bedroom temp/humidity", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 41, R3, None, 1260,
              sensor={"temperature": 27.84, "humidity": 71.3, "battery": 12, "voltage": 2.4, "updated_s": 1260}),
-        _dev(0x220A, "a4:c1:38:11:22:33:44:0d", "Nhiệt ẩm phòng khách", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 132, R1, None, 95,
+        _dev(0x220A, "a4:c1:38:11:22:33:44:0d", "Living room temp/humidity", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 132, R1, None, 95,
              sensor={"temperature": 24.5, "humidity": 58.06, "battery": 87, "voltage": 3.0, "updated_s": 95}),
         _dev(0x220B, "a4:c1:38:11:22:33:44:0e", "", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 110, R2, None, 40),
         _dev(0x2204, "a4:c1:38:11:22:33:44:07", "", "_TZE200_cwbvmsar", "TS0601", "end_device", 3, 103, R2, None, 610),
-        _dev(0x2205, "a4:c1:38:11:22:33:44:08", "Rèm phòng khách", "_TZE200_zah67ekd", "TS0601", "router", 1, 150, 0, -59, 15),
-        _dev(0x2206, "a4:c1:38:11:22:33:44:09", "Đèn trần bếp", "_TZ3210_mja6r5ix", "TS0505B", "router", 1, 133, R2, None, 40),
-        _dev(0x2207, "a4:c1:38:11:22:33:44:0a", "Van tưới ban công", "_TZE200_sh1btabb", "TS0601", "end_device", 3, 55, R3, None, 3500),
+        _dev(0x2205, "a4:c1:38:11:22:33:44:08", "Living room curtain", "_TZE200_zah67ekd", "TS0601", "router", 1, 150, 0, -59, 15),
+        _dev(0x2206, "a4:c1:38:11:22:33:44:09", "Kitchen ceiling light", "_TZ3210_mja6r5ix", "TS0505B", "router", 1, 133, R2, None, 40),
+        _dev(0x2207, "a4:c1:38:11:22:33:44:0a", "Balcony watering valve", "_TZE200_sh1btabb", "TS0601", "end_device", 3, 55, R3, None, 3500),
         _dev(0x2208, "a4:c1:38:11:22:33:44:0b", "", "", "", "end_device", -1, 88, R2, None, 70, False, 3),
-        _dev(0x2209, "a4:c1:38:11:22:33:44:0c", "Nút bấm đầu giường", "_TZ3000_ja5osu5g", "TS0041", "end_device", 3, 118, R3, None, 7200),
+        _dev(0x2209, "a4:c1:38:11:22:33:44:0c", "Bedside button", "_TZ3000_ja5osu5g", "TS0041", "end_device", 3, 118, R3, None, 7200),
     ]
 
 
@@ -133,7 +134,7 @@ def mesh_links(devs):
         links.append({"from": d["parent"], "to": d["short_addr"], "lqi": d["lqi"], "relation": rel_child})
         if d["short_addr"] in routers:
             links.append({"from": d["short_addr"], "to": d["parent"], "lqi": min(255, d["lqi"] + 8), "relation": 0})
-    # router nghe thấy nhau
+    # routers that hear each other
     rs = sorted(routers)
     for i in range(len(rs)):
         for j in range(i + 1, len(rs)):
@@ -155,13 +156,13 @@ def status():
                      "idf": "v5.5.1", "zigbee": "v2.1.1-880a203a-a8d152dd", "build_id": "3f9a1c0e7b2d4a61",
                      "partition": s["fw"]["partition"], "pending_verify": False},
         "system": {"chip": "ESP32-C6 rev v0.2", "mac": "ac:eb:e6:da:5b:74", "uptime_s": int(time.time() - BOOT) + 93784,
-                   "heap_free": 198700, "heap_min": 186396, "reset_reason": "Cắm điện",
+                   "heap_free": 198700, "heap_min": 186396, "reset_reason": "Power on",
                    "heap_total": 354872, "heap_largest": 180224, "cpu_pct": 3.4 if s["scenario"] != "mesh" else 12.6,
                    "temp_c": 41.5 if s["scenario"] != "mesh" else 63.2,
                    "tasks": [{"name": "wifi", "pct": 1.9}, {"name": "zigbee_main", "pct": 0.8}, {"name": "httpd", "pct": 0.4}],
                    "flash_size": 16777216, "app_size": 1549296, "app_partition_size": 4194304, "nvs_used": 118, "nvs_total": 4032},
         "wifi": s["wifi"],
-        "zigbee": {"state": "off" if s["wifi"]["ap"]["active"] else "running",  # chế độ cài đặt: Zigbee tạm tắt
+        "zigbee": {"state": "off" if s["wifi"]["ap"]["active"] else "running",  # setup mode: Zigbee paused
                    "channel": 15, "pan_id": 0x327A, "ext_pan_id": "ac:eb:e6:ff:fe:da:5b:74",
                    "short_addr": 0, "permit_join_s": left, "permit_total_s": 180,
                    "recent_joins": [{"short_addr": j["short_addr"], "ieee": j["ieee"], "ago_s": int(time.time() - j["t"])}
@@ -210,7 +211,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, {"setup_required": STATE["password"] is None, "authenticated": bool(self._session()),
                                     "ap_mode": STATE["wifi"]["ap"]["active"]})
         if url.path.startswith("/api/") and not self._session():
-            return self._json(401, {"error": "Chưa đăng nhập"})
+            return self._json(401, {"error": "Not logged in"})
         if url.path == "/api/status":
             return self._json(200, status())
         if url.path == "/api/devices":
@@ -226,16 +227,16 @@ class Handler(SimpleHTTPRequestHandler):
             time.sleep(1.2)
             return self._json(200, {"networks": NETWORKS})
         if url.path.startswith("/api/"):
-            return self._json(404, {"error": "Không có API này"})
+            return self._json(404, {"error": "API not found"})
         self.path = url.path
         return super().do_GET()
 
     def _ota(self):
-        """Nhận file .bin như firmware thật: kiểm tra header, đọc chậm để thấy thanh tiến độ."""
+        """Receive a .bin file like the real firmware: check the header, read slowly to show the progress bar."""
         if not self._session():
-            return self._json(401, {"error": "Chưa đăng nhập"})
+            return self._json(401, {"error": "Not logged in"})
         if not self.headers.get("X-Requested-With"):
-            return self._json(403, {"error": "Thiếu header X-Requested-With"})
+            return self._json(403, {"error": "Missing X-Requested-With header"})
         left = int(self.headers.get("Content-Length") or 0)
         head = b""
         while left:
@@ -247,9 +248,9 @@ class Handler(SimpleHTTPRequestHandler):
             left -= len(chunk)
             time.sleep(0.05)
         if len(head) < 256 or head[0] != 0xE9:
-            return self._json(400, {"error": "File không phải firmware ESP32"})
+            return self._json(400, {"error": "Not an ESP32 firmware file (app .bin)"})
         if head[80:112].split(b"\0")[0] != b"zigbee_gateway":
-            return self._json(400, {"error": "File không phải firmware Zigbee Gateway"})
+            return self._json(400, {"error": "File is not Zigbee Gateway firmware"})
         time.sleep(1)
         fw = STATE["fw"]
         fw["version"] = head[48:80].split(b"\0")[0].decode(errors="replace")
@@ -265,24 +266,24 @@ class Handler(SimpleHTTPRequestHandler):
         time.sleep(0.3)
         if url.path == "/api/setup":
             if STATE["password"] is not None:
-                return self._json(409, {"error": "Đã đặt mật khẩu"})
+                return self._json(409, {"error": "Password already set"})
             STATE["password"] = body.get("password")
             STATE["sessions"].add("mock-session")
             return self._json(200, {}, "zgw_sid=mock-session; Path=/; HttpOnly; SameSite=Strict")
         if url.path == "/api/login":
             if body.get("password") != STATE["password"]:
-                return self._json(401, {"error": "Mật khẩu chưa đúng"})
+                return self._json(401, {"error": "Wrong password"})
             STATE["sessions"].add("mock-session")
             return self._json(200, {}, "zgw_sid=mock-session; Path=/; HttpOnly; SameSite=Strict")
         if not self._session():
-            return self._json(401, {"error": "Chưa đăng nhập"})
+            return self._json(401, {"error": "Not logged in"})
         if url.path == "/api/logout":
             STATE["sessions"].clear()
             STATE["auto_auth"] = False
             return self._json(200, {}, "zgw_sid=; Path=/; Max-Age=0")
         if url.path == "/api/password":
             if body.get("current") != STATE["password"]:
-                return self._json(401, {"error": "Mật khẩu hiện tại chưa đúng"})
+                return self._json(401, {"error": "Current password is wrong"})
             STATE["password"] = body.get("new")
             return self._json(200)
         if url.path == "/api/wifi":
@@ -292,8 +293,8 @@ class Handler(SimpleHTTPRequestHandler):
 
             def finish():
                 time.sleep(3)
-                if body.get("password") == "sai-mat-khau":
-                    w.update(state="failed", error="Sai mật khẩu WiFi")
+                if body.get("password") == "wrong-password":
+                    w.update(state="failed", error="Wrong WiFi password")
                 else:
                     w.update(state="connected", ip="192.168.1.57", rssi=-50)
                 push_event({"type": "wifi", "wifi": w})
@@ -316,23 +317,23 @@ class Handler(SimpleHTTPRequestHandler):
         if url.path == "/api/devices/name":
             name = body.get("name", "").strip()
             if len(name.encode()) > 31:
-                return self._json(400, {"error": "Tên quá dài, tối đa khoảng 15 chữ có dấu"})
+                return self._json(400, {"error": "Name too long (max 31 bytes)"})
             for d in STATE["devices"]:
                 if d["ieee"] == body.get("ieee"):
                     d["name"] = name
                     push_event({"type": "devices"})
                     return self._json(200)
-            return self._json(404, {"error": "Không tìm thấy thiết bị này"})
+            return self._json(404, {"error": "Device not found"})
         if url.path == "/api/devices/onoff":
             dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("ieee")), None)
             ep = next((e for e in (dev or {}).get("endpoints") or [] if e["ep"] == body.get("ep")), None)
             if not dev:
-                return self._json(404, {"error": "Không tìm thấy thiết bị này"})
+                return self._json(404, {"error": "Device not found"})
             if not ep or 0x0006 not in ep["in"] or body.get("state") not in ("on", "off", "toggle"):
-                return self._json(400, {"error": "Nút này không bật/tắt được"})
+                return self._json(400, {"error": "This endpoint cannot be switched on/off"})
 
             def answer():
-                # Thiết bị mất kết nối: không trả lời, sau 3 giây báo lỗi như firmware
+                # Device offline: no answer, report an error after 3 seconds like the firmware
                 time.sleep(3 if dev["offline"] else 0.4)
                 ok = not dev["offline"]
                 if ok:
@@ -341,19 +342,19 @@ class Handler(SimpleHTTPRequestHandler):
                     if dev.get("power"):
                         dev["power"]["power"] = 61.0 if ep["on"] else 0
                 push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": ep["ep"], "ok": ok,
-                            "error": "" if ok else "Thiết bị không trả lời"})
+                            "error": "" if ok else "Device did not respond"})
                 if ok:
                     push_event({"type": "devices"})
 
             threading.Thread(target=answer, daemon=True).start()
             return self._json(202)
         if url.path == "/api/zigbee/map/scan":
-            STATE["map_scanned"] = time.time() + 4  # đang quét 4 giây
+            STATE["map_scanned"] = time.time() + 4  # scanning for 4 seconds
             push_event({"type": "map"})
             return self._json(202)
         if url.path == "/api/reboot":
             return self._json(202)
-        return self._json(404, {"error": "Không có API này"})
+        return self._json(404, {"error": "API not found"})
 
     def _ws(self):
         key = self.headers.get("Sec-WebSocket-Key", "")
@@ -387,7 +388,7 @@ def main():
     set_scenario(args.scenario)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     srv.daemon_threads = True
-    print(f"Mock gateway: http://127.0.0.1:{args.port}/ (kịch bản {args.scenario})", flush=True)
+    print(f"Mock gateway: http://127.0.0.1:{args.port}/ (scenario {args.scenario})", flush=True)
     srv.serve_forever()
 
 

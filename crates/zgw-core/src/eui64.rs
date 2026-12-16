@@ -1,4 +1,4 @@
-//! Địa chỉ IEEE (EUI-64). Zigbee lưu little-endian; chuỗi hiển thị viết byte cao trước, vd "a4:c1:38:..".
+//! IEEE address (EUI-64). Zigbee stores it little-endian; the display string puts the high byte first, e.g. "a4:c1:38:..".
 
 pub fn format(le: &[u8; 8]) -> String {
     let mut s = String::with_capacity(23);
@@ -11,7 +11,7 @@ pub fn format(le: &[u8; 8]) -> String {
     s
 }
 
-/// Đọc chuỗi "aa:bb:..:hh" (8 byte, byte cao trước) thành mảng little-endian.
+/// Parse "aa:bb:..:hh" (8 bytes, high byte first) into a little-endian array.
 pub fn parse(s: &str) -> Option<[u8; 8]> {
     let mut out = [0u8; 8];
     let mut n = 0;

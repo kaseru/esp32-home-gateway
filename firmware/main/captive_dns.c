@@ -14,17 +14,17 @@ static const char *TAG = "DNS";
 static volatile bool s_run;
 static TaskHandle_t  s_task;
 
-/* Trả lời câu hỏi đầu tiên trong gói: bản ghi A (nếu hỏi A) trỏ về IP của gateway. */
+/* Answer the first question in the packet: an A record (if A was asked) pointing to the gateway's IP. */
 static int build_reply(uint8_t *buf, int len, int cap)
 {
     if (len < 12 || (buf[2] & 0x80)) {
-        return -1; /* không phải câu hỏi */
+        return -1; /* not a query */
     }
     uint16_t qdcount = (buf[4] << 8) | buf[5];
     if (qdcount < 1) {
         return -1;
     }
-    /* Bỏ qua tên miền trong câu hỏi */
+    /* Skip the domain name in the question */
     int p = 12;
     while (p < len && buf[p]) {
         if ((buf[p] & 0xC0) == 0xC0) { p += 1; break; }
@@ -37,19 +37,19 @@ static int build_reply(uint8_t *buf, int len, int cap)
     uint16_t qtype = (buf[p] << 8) | buf[p + 1];
     int      qend  = p + 4;
 
-    buf[2]  = 0x84 | (buf[2] & 0x01); /* QR=1, AA=1, giữ RD */
+    buf[2]  = 0x84 | (buf[2] & 0x01); /* QR=1, AA=1, keep RD */
     buf[3]  = 0x80;                   /* RA=1, RCODE=0 */
-    buf[4]  = 0; buf[5] = 1;          /* 1 câu hỏi */
+    buf[4]  = 0; buf[5] = 1;          /* 1 question */
     buf[8]  = 0; buf[9] = 0;
     buf[10] = 0; buf[11] = 0;
-    if (qtype != 1) { /* chỉ trả lời A, câu khác trả rỗng */
+    if (qtype != 1) { /* answer only A, other types get an empty answer */
         buf[6] = 0; buf[7] = 0;
         return qend;
     }
     if (qend + 16 > cap) {
         return -1;
     }
-    buf[6] = 0; buf[7] = 1; /* 1 câu trả lời */
+    buf[6] = 0; buf[7] = 1; /* 1 answer */
     uint8_t ans[] = {0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, AP_IP_BYTES};
     memcpy(buf + qend, ans, sizeof(ans));
     return qend + sizeof(ans);
@@ -61,7 +61,7 @@ static void dns_task(void *arg)
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = htonl(INADDR_ANY)};
     struct timeval tv = {.tv_sec = 1};
     if (sock < 0 || bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        ESP_LOGE(TAG, "Không mở được cổng DNS");
+        ESP_LOGE(TAG, "Could not open DNS port");
         if (sock >= 0) close(sock);
         s_task = NULL;
         vTaskDelete(NULL);
@@ -90,5 +90,5 @@ void captive_dns_start(void)
 
 void captive_dns_stop(void)
 {
-    s_run = false; /* task tự thoát trong ≤ 1 giây */
+    s_run = false; /* the task exits on its own within ≤ 1 second */
 }

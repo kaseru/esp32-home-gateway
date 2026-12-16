@@ -1,7 +1,7 @@
-//! Mô tả firmware (esp_app_desc_t) nằm đầu file .bin.
+//! Firmware description (esp_app_desc_t) at the start of the .bin file.
 //!
-//! Đặt từ Rust thay cho bản ESP-IDF tự sinh (tên project "libespidf"). Tên project phải là
-//! "zigbee_gateway" giống bản C: OTA trên web kiểm tra tên này trước khi nạp.
+//! Defined from Rust instead of the one ESP-IDF generates (project name "libespidf"). The project name must be
+//! "zigbee_gateway" like the C build: web OTA checks this name before flashing.
 
 use esp_idf_svc::sys;
 
@@ -35,7 +35,7 @@ pub static esp_app_desc: sys::esp_app_desc_t = sys::esp_app_desc_t {
         sys::ESP_IDF_VERSION_MINOR,
         sys::ESP_IDF_VERSION_PATCH
     )),
-    // esptool ghi sha256 của file elf vào đây lúc tạo .bin (--elf-sha256-offset 0xb0)
+    // esptool writes the elf file's sha256 here when creating the .bin (--elf-sha256-offset 0xb0)
     app_elf_sha256: [0; 32],
     min_efuse_blk_rev_full: sys::CONFIG_ESP_EFUSE_BLOCK_REV_MIN_FULL as u16,
     max_efuse_blk_rev_full: sys::CONFIG_ESP_EFUSE_BLOCK_REV_MAX_FULL as u16,

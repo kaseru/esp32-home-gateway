@@ -1,11 +1,12 @@
-//! Quản lý WiFi (giống bản C):
-//!  - WiFi và Zigbee dùng chung radio. Khi Zigbee chạy vai trò Coordinator thì SoftAP chỉ phát được beacon, điện thoại
-//!    KHÔNG vào được. Vì vậy chia 2 chế độ:
-//!  - Chế độ cài đặt (chưa có WiFi nhà, hoặc mất WiFi nhà quá 5 phút): phát WiFi "ZGW-xxxx" (mạng mở, 192.168.4.1),
-//!    Zigbee chưa bật. Vào được WiFi nhà thì 2 phút sau tắt WiFi cài đặt rồi mới bật Zigbee (xem `wait_setup_done`).
-//!  - Chế độ thường: chỉ nối WiFi nhà, mất mạng thì tự thử lại. Quá 5 phút không vào được thì khởi động lại vào
-//!    chế độ cài đặt (Zigbee không tắt được giữa chừng nên phải khởi động lại).
-//!  - Bật coexistence và chế độ tiết kiệm MIN_MODEM theo khuyến nghị của Espressif.
+//! WiFi management (same as the C build):
+//!  - WiFi and Zigbee share the radio. While Zigbee runs as Coordinator, the SoftAP can only send beacons and phones
+//!    CANNOT join. Hence 2 modes:
+//!  - Setup mode (no home WiFi yet, or home WiFi lost for more than 5 minutes): broadcast WiFi "ZGW-xxxx" (open network,
+//!    192.168.4.1), Zigbee not started. Once home WiFi is joined, turn off the setup WiFi 2 minutes later and only then
+//!    start Zigbee (see `wait_setup_done`).
+//!  - Normal mode: home WiFi only, reconnect automatically on loss. If it cannot reconnect for 5 minutes, restart into
+//!    setup mode (Zigbee cannot be stopped midway, so a restart is required).
+//!  - Enable coexistence and MIN_MODEM power saving as recommended by Espressif.
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -40,7 +41,7 @@ pub enum State {
     NotConfigured,
     Connecting,
     Connected,
-    /// Thử nhiều lần không vào được, vẫn tiếp tục thử ngầm
+    /// Several attempts failed; keeps retrying in the background
     Failed,
 }
 
@@ -61,15 +62,15 @@ pub struct Status {
     pub ssid: String,
     pub ip: String,
     pub rssi: i8,
-    /// Điểm phát đang nối (WiFi mesh có nhiều điểm cùng tên)
+    /// Access point currently connected (mesh WiFi has several APs with the same name)
     pub bssid: [u8; 6],
     pub channel: u8,
-    /// Số lần tự chuyển sang điểm phát mạnh hơn từ lúc khởi động
+    /// Number of automatic switches to a stronger access point since boot
     pub roams: u16,
-    /// Lúc vào mạng (now_us), 0 = chưa
+    /// When the network was joined (now_us), 0 = not yet
     pub connected_us: i64,
     pub error: String,
-    /// Đang phát WiFi cài đặt
+    /// Setup WiFi is being broadcast
     pub ap_active: bool,
     pub ap_ssid: String,
 }
@@ -99,11 +100,11 @@ static PASS: Mutex<String> = Mutex::new(String::new());
 static FAILS: AtomicI32 = AtomicI32::new(0);
 static SCANNING: AtomicBool = AtomicBool::new(false);
 static SETUP_MODE: AtomicBool = AtomicBool::new(false);
-/// Điểm phát đang khoá vào và số lần thử còn lại (> 0: đang khoá)
+/// Access point currently locked onto and remaining attempts (> 0: locked)
 static ROAM: Mutex<([u8; 6], i32)> = Mutex::new(([0; 6], 0));
 static CHANGE_CB: OnceLock<fn()> = OnceLock::new();
 
-/// Cờ sự kiện: (đã xong chế độ cài đặt, đã có IP)
+/// Event flags: (setup mode finished, got IP)
 static EVENTS: (Mutex<(bool, bool)>, Condvar) = (Mutex::new((false, false)), Condvar::new());
 
 struct Timers {
@@ -111,15 +112,15 @@ struct Timers {
     fallback: EspTimer<'static>,
     ap_off: EspTimer<'static>,
 }
-// SAFETY: esp_timer_start/stop an toàn khi gọi từ nhiều task
+// SAFETY: esp_timer_start/stop are safe to call from multiple tasks
 unsafe impl Sync for Timers {}
 static TIMERS: OnceLock<Timers> = OnceLock::new();
 
 fn timers() -> &'static Timers {
-    TIMERS.get().expect("wifi chưa khởi động")
+    TIMERS.get().expect("wifi not started")
 }
 
-/// Giữ qua lần khởi động lại mềm (esp_restart), mất khi rút điện
+/// Survives a soft restart (esp_restart), lost on power loss
 const SETUP_MAGIC: u32 = 0x5e7a_9b01;
 #[link_section = ".rtc_noinit.zgw_setup"]
 static mut BOOT_SETUP_MAGIC: u32 = 0;
@@ -140,19 +141,19 @@ fn reason_str(r: u32) -> &'static str {
     use sys::*;
     #[allow(non_upper_case_globals)]
     match r {
-        wifi_err_reason_t_WIFI_REASON_AUTH_FAIL | wifi_err_reason_t_WIFI_REASON_MIC_FAILURE => "Sai mật khẩu WiFi",
+        wifi_err_reason_t_WIFI_REASON_AUTH_FAIL | wifi_err_reason_t_WIFI_REASON_MIC_FAILURE => "Wrong WiFi password",
         wifi_err_reason_t_WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT | wifi_err_reason_t_WIFI_REASON_HANDSHAKE_TIMEOUT => {
-            "Router không xác nhận mật khẩu (sai mật khẩu hoặc router bận)"
+            "Router did not confirm the password (wrong password or router busy)"
         }
         wifi_err_reason_t_WIFI_REASON_NO_AP_FOUND
         | wifi_err_reason_t_WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY
         | wifi_err_reason_t_WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD
         | wifi_err_reason_t_WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD => {
-            "Không thấy mạng này (gateway chỉ dùng được WiFi 2,4 GHz)"
+            "Network not found (the gateway only supports 2.4 GHz WiFi)"
         }
-        wifi_err_reason_t_WIFI_REASON_ASSOC_FAIL | wifi_err_reason_t_WIFI_REASON_CONNECTION_FAIL => "Router từ chối kết nối",
-        wifi_err_reason_t_WIFI_REASON_BEACON_TIMEOUT => "Mất tín hiệu router",
-        _ => "Mất kết nối",
+        wifi_err_reason_t_WIFI_REASON_ASSOC_FAIL | wifi_err_reason_t_WIFI_REASON_CONNECTION_FAIL => "Router refused the connection",
+        wifi_err_reason_t_WIFI_REASON_BEACON_TIMEOUT => "Lost the router's signal",
+        _ => "Connection lost",
     }
 }
 
@@ -174,7 +175,7 @@ fn save_credentials(ssid: Option<&str>, pass: Option<&str>) -> Result<(), sys::E
     h.commit()
 }
 
-// ---------- WiFi cài đặt (AP) ----------
+// ---------- Setup WiFi (AP) ----------
 fn ap_start() {
     let ap_ssid = {
         let st = ST.lock().unwrap();
@@ -195,7 +196,7 @@ fn ap_start() {
     }
     captive_dns::start();
     ST.lock().unwrap().ap_active = true;
-    info!(target: TAG, "Bật WiFi cài đặt \"{ap_ssid}\" (mở trình duyệt vào http://{AP_IP})");
+    info!(target: TAG, "Setup WiFi \"{ap_ssid}\" on (open http://{AP_IP} in a browser)");
     notify();
 }
 
@@ -206,7 +207,7 @@ fn ap_stop() {
     captive_dns::stop();
     unsafe { sys::esp!(sys::esp_wifi_set_mode(sys::wifi_mode_t_WIFI_MODE_STA)).unwrap() };
     ST.lock().unwrap().ap_active = false;
-    info!(target: TAG, "Tắt WiFi cài đặt");
+    info!(target: TAG, "Setup WiFi off");
     notify();
 }
 
@@ -217,12 +218,12 @@ pub fn reboot_to_setup() -> ! {
     }
 }
 
-/// Đã vào WiFi nhà được 2 phút: tắt WiFi cài đặt, rời chế độ cài đặt để bật Zigbee
+/// Joined home WiFi 2 minutes ago: turn off the setup WiFi and leave setup mode so Zigbee can start
 fn on_ap_off_timer() {
     if ST.lock().unwrap().state == State::Connected {
         ap_stop();
         if SETUP_MODE.swap(false, Ordering::SeqCst) {
-            info!(target: TAG, "Xong chế độ cài đặt");
+            info!(target: TAG, "Setup mode finished");
             set_events(|e| e.0 = true);
         }
     }
@@ -230,12 +231,12 @@ fn on_ap_off_timer() {
 
 fn on_fallback_timer() {
     if !SETUP_MODE.load(Ordering::SeqCst) && ST.lock().unwrap().state != State::Connected {
-        warn!(target: TAG, "5 phút chưa vào được WiFi nhà, khởi động lại vào chế độ cài đặt");
+        warn!(target: TAG, "Could not join home WiFi for 5 minutes, restarting into setup mode");
         reboot_to_setup();
     }
 }
 
-// ---------- Kết nối WiFi nhà (STA) ----------
+// ---------- Home WiFi connection (STA) ----------
 fn sta_connect() {
     let ssid = ST.lock().unwrap().ssid.clone();
     if ssid.is_empty() || SCANNING.load(Ordering::SeqCst) {
@@ -276,7 +277,7 @@ unsafe extern "C" fn on_event(_arg: *mut c_void, base: sys::esp_event_base_t, id
         let (was_connected, ssid, err) = {
             let mut st = ST.lock().unwrap();
             if st.ssid.is_empty() {
-                return; // đã quên mạng
+                return; // network was forgotten
             }
             let fails = FAILS.fetch_add(1, Ordering::SeqCst) + 1;
             let was = st.state == State::Connected;
@@ -286,14 +287,14 @@ unsafe extern "C" fn on_event(_arg: *mut c_void, base: sys::esp_event_base_t, id
             (was, st.ssid.clone(), st.error.clone())
         };
         let fails = FAILS.load(Ordering::SeqCst);
-        warn!(target: TAG, "Mất kết nối \"{ssid}\" (lý do {}: {err}), lần {fails}", d.reason);
+        warn!(target: TAG, "Disconnected from \"{ssid}\" (reason {}: {err}), attempt {fails}", d.reason);
         if was_connected {
-            // Vừa rớt mạng: 5 phút chưa có lại thì về chế độ cài đặt
+            // Just dropped: if not back within 5 minutes, go to setup mode
             let _ = t.fallback.cancel();
             let _ = t.fallback.after(SETUP_AFTER);
             let _ = t.ap_off.cancel();
         }
-        // Thử lại: nhanh lúc đầu, sau đó thưa dần để không làm phiền điện thoại đang nối WiFi cài đặt
+        // Retry: fast at first, then back off so phones connected to the setup WiFi are not disturbed
         let delay = if fails < 3 { 2000 } else if fails < 10 { 10_000 } else { 30_000 };
         let _ = t.retry.cancel();
         let _ = t.retry.after(Duration::from_millis(delay));
@@ -316,11 +317,11 @@ unsafe extern "C" fn on_event(_arg: *mut c_void, base: sys::esp_event_base_t, id
         FAILS.store(0, Ordering::SeqCst);
         let _ = t.fallback.cancel();
         set_events(|e| e.1 = true);
-        info!(target: TAG, "Đã vào WiFi \"{ssid}\", IP {ip}, mở http://{HOSTNAME}.local");
+        info!(target: TAG, "Joined WiFi \"{ssid}\", IP {ip}, open http://{HOSTNAME}.local");
         if let Some(ap) = &ap {
-            info!(target: TAG, "Điểm phát {}, kênh {}, sóng {} dBm", mac_str(&ap.bssid), ap.primary, ap.rssi);
+            info!(target: TAG, "Access point {}, channel {}, signal {} dBm", mac_str(&ap.bssid), ap.primary, ap.rssi);
         }
-        ROAM.lock().unwrap().1 = 0; // đã vào: lần mất mạng sau lại cho chọn điểm phát tự do
+        ROAM.lock().unwrap().1 = 0; // joined: on the next disconnect any access point may be chosen again
         if ap_active {
             let _ = t.ap_off.cancel();
             let _ = t.ap_off.after(AP_OFF_AFTER);
@@ -340,7 +341,7 @@ pub fn start(modem: Modem) {
     let host = std::ffi::CString::new(HOSTNAME).unwrap();
     unsafe { sys::esp_netif_set_hostname(sta, host.as_ptr()) };
 
-    // esp_wifi_init với cấu hình mặc định; driver sống suốt chương trình
+    // esp_wifi_init with the default config; the driver lives for the whole program
     let driver = WifiDriver::new(modem, sysloop, None).expect("esp_wifi_init");
     std::mem::forget(driver);
     unsafe {
@@ -387,25 +388,25 @@ pub fn start(modem: Modem) {
     }
 
     if ssid.is_empty() {
-        info!(target: TAG, "Chưa cài WiFi nhà");
+        info!(target: TAG, "Home WiFi not configured");
     } else {
-        info!(target: TAG, "Kết nối WiFi nhà \"{ssid}\"");
+        info!(target: TAG, "Connecting to home WiFi \"{ssid}\"");
     }
     if setup {
-        info!(target: TAG, "Chế độ cài đặt: Zigbee tạm tắt tới khi vào được WiFi nhà");
+        info!(target: TAG, "Setup mode: Zigbee paused until home WiFi is joined");
         ap_start();
     } else {
         let _ = timers().fallback.after(SETUP_AFTER);
     }
 
-    // mDNS: mở http://zgw.local trong mạng nhà
+    // mDNS: open http://zgw.local on the home network
     unsafe {
         if sys::mdns_init() == sys::ESP_OK {
             sys::mdns_hostname_set(host.as_ptr());
             sys::mdns_instance_name_set(c"Zigbee Gateway".as_ptr());
             sys::mdns_service_add(std::ptr::null(), c"_http".as_ptr(), c"_tcp".as_ptr(), 80, std::ptr::null_mut(), 0);
         } else {
-            warn!(target: TAG, "Khởi động mDNS lỗi");
+            warn!(target: TAG, "Failed to start mDNS");
         }
     }
 }
@@ -427,7 +428,7 @@ pub enum SetErr {
     Save,
 }
 
-/// Lưu WiFi nhà và kết nối ngay. Mật khẩu rỗng = mạng mở.
+/// Save home WiFi and connect right away. Empty password = open network.
 pub fn set_credentials(ssid: &str, pass: &str) -> Result<(), SetErr> {
     if ssid.is_empty() || ssid.len() > 32 || pass.len() > 64 {
         return Err(SetErr::Invalid);
@@ -442,17 +443,17 @@ pub fn set_credentials(ssid: &str, pass: &str) -> Result<(), SetErr> {
     }
     *PASS.lock().unwrap() = pass.to_string();
     FAILS.store(0, Ordering::SeqCst);
-    info!(target: TAG, "Đổi sang WiFi \"{ssid}\"");
+    info!(target: TAG, "Switching to WiFi \"{ssid}\"");
     notify();
     let t = timers();
     let _ = t.retry.cancel();
     let _ = t.ap_off.cancel();
-    unsafe { sys::esp_wifi_disconnect() }; // sự kiện DISCONNECTED sẽ hẹn thử lại; kết nối ngay luôn
+    unsafe { sys::esp_wifi_disconnect() }; // the DISCONNECTED event schedules a retry; connect right away as well
     sta_connect();
     Ok(())
 }
 
-/// Xoá WiFi nhà. Đang ở chế độ thường thì khởi động lại vào chế độ cài đặt.
+/// Forget home WiFi. In normal mode, restart into setup mode.
 pub fn forget() {
     let _ = save_credentials(None, None);
     {
@@ -467,7 +468,7 @@ pub fn forget() {
     unsafe { sys::esp_wifi_disconnect() };
     notify();
     if !in_setup_mode() {
-        std::thread::sleep(Duration::from_millis(500)); // cho kịp in/gửi phản hồi
+        std::thread::sleep(Duration::from_millis(500)); // leave time to print/send the response
         reboot_to_setup();
     }
 }
@@ -476,15 +477,16 @@ pub fn in_setup_mode() -> bool {
     SETUP_MODE.load(Ordering::SeqCst)
 }
 
-/// Chờ tới khi rời chế độ cài đặt (trả về ngay nếu đang ở chế độ thường), rồi chờ thêm tối đa 30 giây cho có IP.
+/// Wait until setup mode is left (returns immediately in normal mode), then wait up to 30 more seconds for an IP.
 pub fn wait_setup_done() {
     let g = EVENTS.1.wait_while(EVENTS.0.lock().unwrap(), |e| !e.0).unwrap();
-    // Coordinator nghe Zigbee liên tục, chiếm sóng chung làm lỡ gói bắt tay WPA2 (lỗi 204), mạch bỏ điểm phát gần
-    // để vào điểm xa. Chờ vào WiFi nhà xong rồi mới bật Zigbee; không vào được sau 30 giây thì vẫn bật.
+    // The Coordinator listens to Zigbee continuously, hogging the shared radio and missing WPA2 handshake packets
+    // (error 204), so the board skips the nearby AP for a distant one. Join home WiFi first, then start Zigbee;
+    // if it cannot join within 30 seconds, start anyway.
     let (g, res) = EVENTS.1.wait_timeout_while(g, Duration::from_secs(30), |e| !e.1).unwrap();
     drop(g);
     if res.timed_out() {
-        warn!(target: TAG, "Chưa vào được WiFi nhà sau 30 giây, vẫn bật Zigbee");
+        warn!(target: TAG, "Home WiFi not joined after 30 seconds, starting Zigbee anyway");
     }
 }
 
@@ -502,12 +504,12 @@ fn roam_task() {
         if cur.rssi >= ROAM_WEAK_DBM {
             continue;
         }
-        let Some(list) = scan() else { continue }; // đã xếp theo sóng, mỗi tên mạng lấy điểm phát mạnh nhất
+        let Some(list) = scan() else { continue }; // sorted by signal, strongest AP per network name
         if let Some(best) = list.iter().find(|a| a.ssid == ssid) {
             if best.bssid != cur.bssid && best.rssi as i16 >= cur.rssi as i16 + ROAM_GAIN_DB as i16 {
                 warn!(
                     target: TAG,
-                    "Chuyển điểm phát {} ({} dBm) -> {} (kênh {}, {} dBm)",
+                    "Switching access point {} ({} dBm) -> {} (channel {}, {} dBm)",
                     mac_str(&cur.bssid),
                     cur.rssi,
                     mac_str(&best.bssid),
@@ -516,16 +518,16 @@ fn roam_task() {
                 );
                 *ROAM.lock().unwrap() = (best.bssid, ROAM_LOCK_TRIES);
                 ST.lock().unwrap().roams += 1;
-                unsafe { sys::esp_wifi_disconnect() }; // sự kiện mất kết nối sẽ nối lại, lần này khoá vào điểm mới
+                unsafe { sys::esp_wifi_disconnect() }; // the disconnect event reconnects, this time locked onto the new AP
             }
         }
     }
 }
 
-/// Quét mạng (chặn ~2-3 giây). Đã bỏ trùng tên, xếp theo tín hiệu, tối đa 20 mạng. None = WiFi đang bận.
+/// Scan networks (blocks ~2-3 seconds). Deduplicated by name, sorted by signal, at most 20 networks. None = WiFi busy.
 pub fn scan() -> Option<Vec<ScanItem>> {
     let connected = ST.lock().unwrap().state == State::Connected;
-    // Đang cố kết nối thì dừng lại để quét (WiFi không cho quét khi đang kết nối)
+    // Stop any connection attempt to scan (WiFi does not allow scanning while connecting)
     SCANNING.store(true, Ordering::SeqCst);
     if !connected {
         let _ = timers().retry.cancel();
@@ -541,7 +543,7 @@ pub fn scan() -> Option<Vec<ScanItem>> {
         }
     };
     if err != sys::ESP_OK {
-        warn!(target: TAG, "Quét WiFi lỗi: {}", crate::util::err_name(err));
+        warn!(target: TAG, "WiFi scan failed: {}", crate::util::err_name(err));
         retry();
         return None;
     }

@@ -1,11 +1,11 @@
-//! Định dạng dữ liệu lưu trong NVS, giữ nguyên byte như bản C để nạp qua lại không mất gì.
+//! Format of data stored in NVS, byte-identical to the C version so flashing back and forth loses nothing.
 //!
-//! - Namespace "zbdev", key "devs" (phiên bản "ver" = 1): mảng bản ghi 111 byte, struct C `__attribute__((packed))`:
+//! - Namespace "zbdev", key "devs" (version "ver" = 1): array of 111-byte records, C struct `__attribute__((packed))`:
 //!   ieee[8], short_addr u16 LE, name[32], manufacturer[33], model[33], power_source u8, type u8, interviewed u8.
-//! - Key "eps" (phiên bản "eps_ver" = 1): mảng bản ghi 121 byte: ieee[8], ep_count u8, eps[4] mỗi cái 28 byte
-//!   (ep u8, n_in u8, n_out u8, 1 byte đệm, cl[12] u16 LE).
-//! - Namespace "auth", key "sess": 4 phiên, mỗi phiên 40 byte: token[33] (chuỗi hex có ký tự kết thúc),
-//!   3 byte đệm, last_used_s u32 LE.
+//! - Key "eps" (version "eps_ver" = 1): array of 121-byte records: ieee[8], ep_count u8, eps[4] of 28 bytes each
+//!   (ep u8, n_in u8, n_out u8, 1 padding byte, cl[12] u16 LE).
+//! - Namespace "auth", key "sess": 4 sessions, 40 bytes each: token[33] (hex string with terminator),
+//!   3 padding bytes, last_used_s u32 LE.
 
 use crate::device::{DevType, Device, Ep, DEV_MAX, EP_CL_MAX, EP_MAX};
 
@@ -27,7 +27,7 @@ fn get_str(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
-/// Danh sách thiết bị → blob "devs".
+/// Device list → "devs" blob.
 pub fn encode_devs(devs: &[Device]) -> Vec<u8> {
     let mut out = Vec::with_capacity(devs.len() * DEV_REC);
     for d in devs {
@@ -43,7 +43,7 @@ pub fn encode_devs(devs: &[Device]) -> Vec<u8> {
     out
 }
 
-/// Blob "devs" → danh sách thiết bị (phần chỉ có trong RAM để mặc định). Sai độ dài thì trả None.
+/// "devs" blob → device list (RAM-only fields get defaults). Returns None on a wrong length.
 pub fn decode_devs(b: &[u8]) -> Option<Vec<Device>> {
     if b.len() % DEV_REC != 0 || b.len() / DEV_REC > DEV_MAX {
         return None;
@@ -64,7 +64,7 @@ pub fn decode_devs(b: &[u8]) -> Option<Vec<Device>> {
     )
 }
 
-/// Endpoint của các thiết bị đã hỏi xong → blob "eps".
+/// Endpoints of fully interviewed devices → "eps" blob.
 pub fn encode_eps(devs: &[Device]) -> Vec<u8> {
     let mut out = Vec::new();
     for d in devs.iter().filter(|d| d.eps_done) {
@@ -82,7 +82,7 @@ pub fn encode_eps(devs: &[Device]) -> Vec<u8> {
     out
 }
 
-/// Blob "eps" → danh sách (ieee, endpoint). Bản ghi hỏng bị bỏ.
+/// "eps" blob → list of (ieee, endpoints). Malformed records are dropped.
 pub fn decode_eps(b: &[u8]) -> Option<Vec<([u8; 8], Vec<Ep>)>> {
     if b.len() % EPS_REC != 0 {
         return None;
@@ -112,12 +112,12 @@ pub const SESSIONS: usize = 4;
 pub const TOKEN_LEN: usize = 32;
 const SESSION_REC: usize = 40;
 
-/// Phiên đăng nhập web.
+/// Web login session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Session {
-    /// Chuỗi hex 32 ký tự, rỗng = ô trống
+    /// 32-char hex string, empty = free slot
     pub token: String,
-    /// Giây chạy tích lũy qua các lần khởi động lúc dùng gần nhất
+    /// Cumulative uptime seconds (across boots) when last used
     pub last_used_s: u32,
 }
 
@@ -151,6 +151,7 @@ mod tests {
     #[test]
     fn devs_layout_matches_c() {
         let mut d = Device::new([1, 2, 3, 4, 5, 6, 7, 8], 0x1DD1);
+        // Non-ASCII name on purpose: checks multi-byte UTF-8 is stored byte-for-byte
         d.name = "Phòng khách".into();
         d.manufacturer = "_TZ3000_nkkl7uzv".into();
         d.model = "TS0207".into();
@@ -189,7 +190,7 @@ mod tests {
         e.set_clusters(&[0, CL_ONOFF], &[0x19]);
         d.eps = vec![e, Ep::new(2)];
         d.eps_done = true;
-        let other = Device::new([8; 8], 3); // chưa hỏi endpoint: không lưu
+        let other = Device::new([8; 8], 3); // endpoints not interviewed yet: not stored
         let b = encode_eps(&[d.clone(), other]);
         assert_eq!(b.len(), EPS_REC);
         assert_eq!(&b[9..13], &[1, 2, 1, 0]);

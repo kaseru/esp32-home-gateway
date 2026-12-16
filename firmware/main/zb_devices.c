@@ -1,12 +1,13 @@
 /*
- * Danh sách thiết bị và bản đồ sóng.
+ * Device list and signal map.
  *
- * - Nhận diện: khi thiết bị vào mạng (hoặc lần đầu gateway nghe thấy nó), đọc một loạt thuộc tính của cluster
- *   Basic trong một lệnh, giống gateway Tuya làm: nhiều thiết bị Tuya chỉ chạy đúng sau khi được đọc kiểu này.
- * - Bản đồ sóng: đọc bảng hàng xóm của gateway, rồi hỏi lần lượt từng router (Mgmt_Lqi_req) xem nó nghe thấy
- *   ai, chất lượng sóng (LQI 0–255) bao nhiêu. Thiết bị chạy pin không trả lời lệnh này; nó hiện qua router cha.
- * - Hàm có hậu tố "_zb" phải chạy khi đang giữ khóa Zigbee (trong task Zigbee, hoặc đã esp_zigbee_lock_acquire).
- *   Hẹn giờ alarm_timer chạy trong task esp_timer nên tự lấy khóa. Thứ tự khóa luôn là: Zigbee trước, s_lock sau.
+ * - Interview: when a device joins (or the gateway hears it for the first time), read a batch of Basic cluster
+ *   attributes in one command, the way the Tuya gateway does: many Tuya devices only work correctly after this read.
+ * - Signal map: read the gateway's neighbor table, then ask each router in turn (Mgmt_Lqi_req) whom it hears and
+ *   with what signal quality (LQI 0–255). Battery devices do not answer this; they show up via their parent router.
+ * - Functions with the "_zb" suffix must run while holding the Zigbee lock (in the Zigbee task, or after
+ *   esp_zigbee_lock_acquire). The alarm_timer runs in the esp_timer task and takes the lock itself. Lock order is
+ *   always: Zigbee first, then s_lock.
  */
 
 #include <stdio.h>
@@ -34,7 +35,7 @@ static const char *TAG = "ZB_DEV";
 #define INTERVIEW_TRIES   5
 #define INTERVIEW_GAP_US  (20LL * 1000000)
 #define MAP_FIRST_MS      (20 * 1000)
-#define MAP_PERIOD_MS     (5 * 60 * 1000) /* mỗi router chỉ 1–2 gói nhỏ, quét dày để số sóng không bị cũ */
+#define MAP_PERIOD_MS     (5 * 60 * 1000) /* only 1–2 small packets per router, scan often so signal values stay fresh */
 #define MAP_REQ_TIMEOUT_MS (6000)
 #define TICK_MS           (30 * 1000)
 #define NO_ADDR           0xFFFF
@@ -50,7 +51,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  interviewed;
 } saved_dev_t;
 
-/* Endpoint lưu ở key riêng ("eps") để danh sách thiết bị cũ (key "devs") đọc được như trước */
+/* Endpoints are stored under a separate key ("eps") so old device lists (key "devs") still load as before */
 #define EPS_VERSION 1
 typedef struct __attribute__((packed)) {
     uint8_t ieee[8];
@@ -66,12 +67,12 @@ static size_t             s_link_count;
 static zb_map_info_t      s_map;
 static esp_timer_handle_t s_save_timer;
 
-/* Hàng đợi router cần hỏi trong lần quét hiện tại */
+/* Queue of routers to ask in the current scan */
 static uint16_t s_queue[ZB_DEV_MAX + 1];
 static size_t   s_queue_len, s_queue_pos;
-static uint32_t s_req_seq; /* chống callback/timeout của yêu cầu cũ */
+static uint32_t s_req_seq; /* guards against callbacks/timeouts of stale requests */
 
-/* Gói ZCL nhận gần đây (vòng tròn) */
+/* Recently received ZCL frames (ring buffer) */
 static zb_frame_t s_frames[ZB_FRAME_LOG];
 static size_t     s_frame_pos, s_frame_count;
 
@@ -86,10 +87,10 @@ static size_t     s_frame_pos, s_frame_count;
 #define MS_RUN   1
 #define MS_DONE  2
 #define MS_FAIL  3
-#define MS_STEP_TIMEOUT_MS (8000)              /* một bước thiết lập không có trả lời thì bỏ thiết bị, thử lại sau */
+#define MS_STEP_TIMEOUT_MS (8000)              /* if a setup step gets no answer, give up on the device and retry later */
 #define MS_RETRY_US        (5LL * 60 * 1000000)
-#define POLL_STALE_US      (60LL * 1000000)    /* thiết bị cắm điện im lặng quá lâu thì đọc lại trạng thái */
-#define READ_WAIT_US       (10LL * 1000000)    /* chờ trả lời một lần đọc định kỳ */
+#define POLL_STALE_US      (60LL * 1000000)    /* re-read the state of mains-powered devices that stay silent too long */
+#define READ_WAIT_US       (10LL * 1000000)    /* wait for the answer to a periodic read */
 #define OFFLINE_MISSES     3
 #define CMD_TIMEOUT_MS     3000
 
@@ -121,12 +122,12 @@ bool zb_ep_has_in(const zb_ep_t *ep, uint16_t cluster)
     return false;
 }
 
-/* ---------- Lưu / đọc flash ---------- */
+/* ---------- Flash save / load ---------- */
 static void save_eps(nvs_handle_t h)
 {
     saved_eps_t *buf = calloc(ZB_DEV_MAX, sizeof(saved_eps_t));
     if (!buf) {
-        ESP_LOGW(TAG, "Thiếu bộ nhớ khi lưu endpoint");
+        ESP_LOGW(TAG, "Out of memory while saving endpoints");
         return;
     }
     size_t n = 0;
@@ -145,7 +146,7 @@ static void save_eps(nvs_handle_t h)
     nvs_set_u8(h, "eps_ver", EPS_VERSION);
     esp_err_t err = n ? nvs_set_blob(h, "eps", buf, n * sizeof(saved_eps_t)) : nvs_erase_key(h, "eps");
     if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "Lưu endpoint lỗi: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "Failed to save endpoints: %s", esp_err_to_name(err));
     }
     free(buf);
 }
@@ -179,7 +180,7 @@ static void save_timer_cb(void *arg)
         if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
             nvs_commit(h);
         } else {
-            ESP_LOGW(TAG, "Lưu danh sách thiết bị lỗi: %s", esp_err_to_name(err));
+            ESP_LOGW(TAG, "Failed to save device list: %s", esp_err_to_name(err));
         }
         nvs_close(h);
     }
@@ -246,7 +247,7 @@ static void load(void)
     nvs_close(h);
 }
 
-/* ---------- Bảng thiết bị (gọi khi đang giữ lock) ---------- */
+/* ---------- Device table (call while holding the lock) ---------- */
 static const uint8_t ZERO_IEEE[8];
 
 static zb_device_t *find_by_short(uint16_t short_addr)
@@ -269,7 +270,7 @@ static zb_device_t *find_by_ieee(const uint8_t ieee[8])
     return NULL;
 }
 
-/* Thêm hoặc cập nhật thiết bị theo IEEE. Trả về NULL nếu đầy. `*changed` = có gì cần lưu. */
+/* Add or update a device by IEEE. Returns NULL if full. `*changed` = something needs saving. */
 static zb_device_t *upsert(const uint8_t ieee[8], uint16_t short_addr, uint8_t type, bool *changed)
 {
     zb_device_t *d = find_by_ieee(ieee);
@@ -286,7 +287,7 @@ static zb_device_t *upsert(const uint8_t ieee[8], uint16_t short_addr, uint8_t t
         *changed        = true;
     }
     if (d->short_addr != short_addr) {
-        /* Địa chỉ ngắn đổi (thiết bị vào lại mạng): bỏ bản ghi cũ trùng địa chỉ nếu có */
+        /* Short address changed (device rejoined): drop any old entry with the same address */
         zb_device_t *other = find_by_short(short_addr);
         if (other && other != d) {
             other->short_addr = NO_ADDR;
@@ -317,11 +318,11 @@ static void emit_simple(const char *type)
     zb_gateway_emit(json);
 }
 
-/* ---------- Nhận diện (đọc cluster Basic) ---------- */
+/* ---------- Interview (read the Basic cluster) ---------- */
 static void send_interview_zb(zb_device_t *d)
 {
-    /* Đọc nhiều thuộc tính trong một lần như gateway Tuya: hãng, phiên bản ZCL, phiên bản app, model,
-     * nguồn điện, 0xFFFE (thuộc tính riêng Tuya hay hỏi). */
+    /* Read several attributes at once like the Tuya gateway: manufacturer, ZCL version, app version, model,
+     * power source, 0xFFFE (a Tuya-specific attribute it often asks for). */
     uint16_t attrs[] = {
         EZB_ZCL_ATTR_BASIC_MANUFACTURER_NAME_ID, EZB_ZCL_ATTR_BASIC_ZCL_VERSION_ID,
         EZB_ZCL_ATTR_BASIC_APPLICATION_VERSION_ID, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID,
@@ -342,8 +343,8 @@ static void send_interview_zb(zb_device_t *d)
     d->interview_tries++;
     d->interview_sent_us = esp_timer_get_time();
     ezb_err_t err        = ezb_zcl_read_attr_cmd_req(&cmd);
-    ESP_LOGI(TAG, "Nhận diện thiết bị 0x%04hx (lần %d)%s", d->short_addr, d->interview_tries,
-             err == EZB_ERR_NONE ? "" : ": gửi lỗi");
+    ESP_LOGI(TAG, "Interviewing device 0x%04hx (try %d)%s", d->short_addr, d->interview_tries,
+             err == EZB_ERR_NONE ? "" : ": send failed");
 }
 
 static bool interview_due(const zb_device_t *d)
@@ -361,7 +362,7 @@ static void copy_zcl_string(char *dst, size_t size, const void *value)
     }
     memcpy(dst, v + 1, len);
     dst[len] = 0;
-    /* Bỏ ký tự điều khiển và khoảng trắng cuối (một số hãng đệm thêm 0x00 / dấu cách) */
+    /* Strip control characters and trailing spaces (some vendors pad with 0x00 / spaces) */
     for (size_t i = 0; i < len; i++) {
         if ((uint8_t)dst[i] < 0x20) {
             dst[i] = 0;
@@ -373,16 +374,16 @@ static void copy_zcl_string(char *dst, size_t size, const void *value)
     }
 }
 
-/* ---------- Cảm biến: thiết lập và giải mã số đo ---------- */
-/* Cảm biến nhiệt độ/độ ẩm: model đã biết, hoặc đã từng báo nhiệt độ/độ ẩm */
+/* ---------- Sensors: setup and decoding readings ---------- */
+/* Temperature/humidity sensor: a known model, or one that has reported temperature/humidity */
 static bool is_climate(const zb_device_t *d)
 {
     return d->has_temp || d->has_hum || !strncmp(d->model, "TS0201", 6) || !strncmp(d->model, "SNZB-02", 7) ||
            strstr(d->model, "weather") || strstr(d->model, "sensor_ht");
 }
 
-/* Các bước làm với cảm biến chạy pin, mỗi lần nó thức làm một bước (thiết bị ngủ không nhận được nhiều lệnh dồn):
- * bind cluster về gateway để nó gửi báo cáo về đây, rồi đọc giá trị ban đầu. */
+/* Steps for battery sensors, one step each time it wakes (sleepy devices cannot take many queued commands):
+ * bind the cluster to the gateway so it sends reports here, then read the initial value. */
 typedef struct {
     bool     bind;
     uint16_t cluster;
@@ -408,20 +409,20 @@ static void bind_rsp_cb(const ezb_zdp_bind_req_result_t *result, void *user_ctx)
     zb_device_t *d = find_by_short(addr);
     if (d && d->setup_step == step) {
         if (ok) {
-            ESP_LOGI(TAG, "Bind cluster 0x%04x của 0x%04hx: trạng thái 0x%02x", SETUP_STEPS[step].cluster, addr,
+            ESP_LOGI(TAG, "Bind cluster 0x%04x of 0x%04hx: status 0x%02x", SETUP_STEPS[step].cluster, addr,
                      result->rsp->status);
-            d->setup_step++;    /* kể cả thiết bị báo không hỗ trợ: bỏ qua bước này */
-            d->setup_sent_us = 0; /* nó đang thức: làm bước sau luôn */
+            d->setup_step++;    /* even if the device reports it unsupported: skip this step */
+            d->setup_sent_us = 0; /* it is awake: do the next step right away */
             setup_next_zb(d);
         } else {
-            ESP_LOGW(TAG, "Bind cluster 0x%04x của 0x%04hx không có trả lời, thử lại lần thức sau",
+            ESP_LOGW(TAG, "Bind cluster 0x%04x of 0x%04hx got no answer, retrying on next wake",
                      SETUP_STEPS[step].cluster, addr);
         }
     }
     unlock();
 }
 
-/* Gọi khi đang giữ khóa Zigbee và s_lock, ngay lúc vừa nghe thấy thiết bị (nó đang thức). */
+/* Call while holding the Zigbee lock and s_lock, right after hearing from the device (it is awake). */
 static void setup_next_zb(zb_device_t *d)
 {
     if (!d->interviewed || d->type != ZB_DEV_TYPE_END_DEVICE || !is_climate(d) || d->setup_step >= SETUP_DONE ||
@@ -443,8 +444,8 @@ static void setup_next_zb(zb_device_t *d)
         memcpy(req.field.src_addr.u8, d->ieee, 8);
         ezb_get_extended_address(&req.field.dst_addr.extended_addr);
         ezb_err_t err = ezb_zdo_bind_req(&req);
-        ESP_LOGI(TAG, "Bind cluster 0x%04x của 0x%04hx về gateway%s", st->cluster, d->short_addr,
-                 err == EZB_ERR_NONE ? "" : ": gửi lỗi");
+        ESP_LOGI(TAG, "Bind cluster 0x%04x of 0x%04hx to gateway%s", st->cluster, d->short_addr,
+                 err == EZB_ERR_NONE ? "" : ": send failed");
     } else {
         uint16_t               attrs[2] = {st->attrs[0], st->attrs[1]};
         ezb_zcl_read_attr_cmd_t cmd     = {
@@ -460,16 +461,16 @@ static void setup_next_zb(zb_device_t *d)
                 .payload.attr_field  = attrs,
         };
         ezb_zcl_read_attr_cmd_req(&cmd);
-        ESP_LOGI(TAG, "Đọc số đo cluster 0x%04x của 0x%04hx", st->cluster, d->short_addr);
-        d->setup_step++; /* đọc không cần chờ: giá trị về lúc nào nhận lúc đó, thiết bị cũng tự báo định kỳ */
+        ESP_LOGI(TAG, "Reading cluster 0x%04x of 0x%04hx", st->cluster, d->short_addr);
+        d->setup_step++; /* no need to wait for the read: values are taken whenever they arrive, and the device also reports periodically */
     }
 }
 
-/* ---------- Thiết bị cắm điện: endpoint, bind, báo cáo, bật/tắt ---------- */
-/* Công tắc, ổ cắm luôn thức nên làm hết các bước một lượt, mỗi lúc một thiết bị:
- * 1. Chưa biết endpoint: Active_EP_req, rồi Simple_Desc_req từng endpoint, lưu flash.
- * 2. Mỗi endpoint có On/Off, và endpoint đầu tiên có 0x0B04 / 0x0702: bind về gateway, cài báo cáo, đọc giá trị
- *    ban đầu. Làm lại mỗi lần gateway khởi động để web có trạng thái ngay. */
+/* ---------- Mains-powered devices: endpoints, bind, reporting, on/off ---------- */
+/* Switches and plugs are always awake, so do all steps in one go, one device at a time:
+ * 1. Endpoints unknown: Active_EP_req, then Simple_Desc_req for each endpoint, save to flash.
+ * 2. Every endpoint with On/Off, and the first endpoint with 0x0B04 / 0x0702: bind to the gateway, configure
+ *    reporting, read initial values. Redone on every gateway boot so the web has the state right away. */
 typedef struct {
     uint8_t  ep;
     uint16_t cluster;
@@ -478,9 +479,9 @@ typedef struct {
 static struct {
     bool     busy;
     uint16_t addr;
-    uint8_t  phase; /* 0 hỏi endpoint, 1 bind */
+    uint8_t  phase; /* 0 query endpoints, 1 bind */
     uint8_t  step;
-    uint32_t seq;   /* chống callback / hết giờ của yêu cầu cũ */
+    uint32_t seq;   /* guards against callbacks / timeouts of stale requests */
 } s_ms;
 
 typedef struct {
@@ -523,7 +524,7 @@ static void send_read_zb(uint16_t addr, uint8_t ep, uint16_t cluster, const uint
         .payload.attr_field  = buf,
     };
     if (ezb_zcl_read_attr_cmd_req(&cmd) != EZB_ERR_NONE) {
-        ESP_LOGW(TAG, "Gửi lệnh đọc cluster 0x%04x tới 0x%04hx/%u lỗi", cluster, addr, ep);
+        ESP_LOGW(TAG, "Failed to send read of cluster 0x%04x to 0x%04hx/%u", cluster, addr, ep);
     }
 }
 
@@ -559,7 +560,7 @@ static void send_report_cfg_zb(uint16_t addr, uint8_t ep, uint16_t cluster, cons
         .payload.record_field  = rec,
     };
     if (ezb_zcl_config_report_cmd_req(&cmd) != EZB_ERR_NONE) {
-        ESP_LOGW(TAG, "Gửi lệnh cài báo cáo cluster 0x%04x tới 0x%04hx/%u lỗi", cluster, addr, ep);
+        ESP_LOGW(TAG, "Failed to send configure reporting for cluster 0x%04x to 0x%04hx/%u", cluster, addr, ep);
     }
 }
 
@@ -569,7 +570,7 @@ static const uint16_t READ_ELEC_DIV[]  = {0x0604, 0x0605, 0x0600, 0x0601, 0x0602
 static const uint16_t READ_METER[]     = {0x0000};
 static const uint16_t READ_METER_DIV[] = {0x0301, 0x0302};
 
-/* Cài báo cáo và đọc giá trị ban đầu của một cluster (sau khi bind) */
+/* Configure reporting and read the initial values of a cluster (after binding) */
 static void configure_cluster_zb(uint16_t addr, uint8_t ep, uint16_t cluster)
 {
     if (cluster == CL_ONOFF) {
@@ -577,7 +578,7 @@ static void configure_cluster_zb(uint16_t addr, uint8_t ep, uint16_t cluster)
         send_report_cfg_zb(addr, ep, cluster, r, 1);
         send_read_zb(addr, ep, cluster, READ_ONOFF, 1);
     } else if (cluster == CL_ELEC) {
-        /* Ngưỡng tính theo đơn vị thô của thiết bị (TS011F: 1 W, 1 V, 1 mA) */
+        /* Thresholds are in the device's raw units (TS011F: 1 W, 1 V, 1 mA) */
         static const report_cfg_t r[] = {
             {0x050B, EZB_ZCL_ATTR_TYPE_INT16, 5, 300, 1},
             {0x0505, EZB_ZCL_ATTR_TYPE_UINT16, 5, 300, 2},
@@ -624,7 +625,7 @@ static bool has_cluster(const zb_device_t *d, uint16_t cluster)
 
 static void ms_fail(zb_device_t *d, const char *why)
 {
-    ESP_LOGW(TAG, "Thiết lập thiết bị 0x%04hx dừng: %s, thử lại sau 5 phút", d->short_addr, why);
+    ESP_LOGW(TAG, "Setup of device 0x%04hx stopped: %s, retrying in 5 minutes", d->short_addr, why);
     d->ms_state = MS_FAIL;
     d->ms_us    = esp_timer_get_time();
     s_ms.busy   = false;
@@ -637,7 +638,7 @@ static void ms_timeout_cb(alarm_timer_arg_t seq)
     if (s_ms.busy && seq == s_ms.seq) {
         zb_device_t *d = find_by_short(s_ms.addr);
         if (d) {
-            ms_fail(d, "không có trả lời");
+            ms_fail(d, "no answer");
         }
         s_ms.busy = false;
         ms_kick_zb();
@@ -650,7 +651,7 @@ static void active_ep_cb(const ezb_zdo_active_ep_req_result_t *result, void *use
 static void simple_desc_cb(const ezb_zdo_simple_desc_req_result_t *result, void *user_ctx);
 static void ms_bind_cb(const ezb_zdp_bind_req_result_t *result, void *user_ctx);
 
-/* Gửi bước hiện tại của thiết bị đang thiết lập. Trả về false nếu thiết bị đã xong / dừng (s_ms.busy = false). */
+/* Send the current step for the device being set up. Returns false if the device is done / stopped (s_ms.busy = false). */
 static bool ms_step_zb(zb_device_t *d)
 {
     void     *ctx = (void *)(uintptr_t)(++s_ms.seq);
@@ -664,7 +665,7 @@ static bool ms_step_zb(zb_device_t *d)
                 .user_ctx                        = ctx,
             };
             err = ezb_zdo_active_ep_req(&req);
-            ESP_LOGI(TAG, "Hỏi endpoint của 0x%04hx", d->short_addr);
+            ESP_LOGI(TAG, "Querying endpoints of 0x%04hx", d->short_addr);
         } else if (s_ms.step - 1 < d->ep_count) {
             ezb_zdo_simple_desc_req_t req = {
                 .dst_nwk_addr               = d->short_addr,
@@ -676,9 +677,9 @@ static bool ms_step_zb(zb_device_t *d)
             err = ezb_zdo_simple_desc_req(&req);
         } else {
             d->eps_done = true;
-            ESP_LOGI(TAG, "Thiết bị 0x%04hx: %u endpoint, On/Off %s, đo điện %s", d->short_addr, d->ep_count,
-                     has_cluster(d, CL_ONOFF) ? "có" : "không",
-                     has_cluster(d, CL_ELEC) || has_cluster(d, CL_METER) ? "có" : "không");
+            ESP_LOGI(TAG, "Device 0x%04hx: %u endpoints, On/Off %s, metering %s", d->short_addr, d->ep_count,
+                     has_cluster(d, CL_ONOFF) ? "yes" : "no",
+                     has_cluster(d, CL_ELEC) || has_cluster(d, CL_METER) ? "yes" : "no");
             schedule_save();
             emit_simple("devices");
             s_ms.phase = 1;
@@ -691,7 +692,7 @@ static bool ms_step_zb(zb_device_t *d)
         if (s_ms.step >= n) {
             d->ms_state = MS_DONE;
             s_ms.busy   = false;
-            ESP_LOGI(TAG, "Thiết lập xong thiết bị 0x%04hx", d->short_addr);
+            ESP_LOGI(TAG, "Setup of device 0x%04hx done", d->short_addr);
             return false;
         }
         ezb_zdo_bind_req_t req = {
@@ -706,18 +707,18 @@ static bool ms_step_zb(zb_device_t *d)
         memcpy(req.field.src_addr.u8, d->ieee, 8);
         ezb_get_extended_address(&req.field.dst_addr.extended_addr);
         err = ezb_zdo_bind_req(&req);
-        ESP_LOGI(TAG, "Bind cluster 0x%04x endpoint %u của 0x%04hx về gateway", t[s_ms.step].cluster, t[s_ms.step].ep,
+        ESP_LOGI(TAG, "Bind cluster 0x%04x endpoint %u of 0x%04hx to gateway", t[s_ms.step].cluster, t[s_ms.step].ep,
                  d->short_addr);
     }
     if (err != EZB_ERR_NONE) {
-        ms_fail(d, "gửi lệnh lỗi");
+        ms_fail(d, "send failed");
         return false;
     }
     alarm_timer_schedule(ms_timeout_cb, s_ms.seq, MS_STEP_TIMEOUT_MS);
     return true;
 }
 
-/* Bắt đầu thiết lập thiết bị cắm điện kế tiếp nếu đang rảnh. Gọi khi giữ khóa Zigbee và s_lock. */
+/* Start setting up the next mains-powered device if idle. Call while holding the Zigbee lock and s_lock. */
 static void ms_kick_zb(void)
 {
     int64_t now = esp_timer_get_time();
@@ -743,7 +744,7 @@ static void ms_kick_zb(void)
     }
 }
 
-/* Lấy thiết bị đang thiết lập nếu callback còn đúng yêu cầu đang chờ */
+/* Get the device being set up if the callback matches the pending request */
 static zb_device_t *ms_current(void *user_ctx)
 {
     if (!s_ms.busy || (uint32_t)(uintptr_t)user_ctx != s_ms.seq) {
@@ -770,7 +771,7 @@ static void active_ep_cb(const ezb_zdo_active_ep_req_result_t *result, void *use
     if (d) {
         const ezb_zdp_active_ep_rsp_field_t *rsp = result && result->error == EZB_ERR_NONE ? result->rsp : NULL;
         if (!rsp || rsp->status != 0) {
-            ms_fail(d, "không trả lời danh sách endpoint");
+            ms_fail(d, "no answer to endpoint list");
             ms_kick_zb();
         } else {
             d->ep_count = 0;
@@ -778,12 +779,12 @@ static void active_ep_cb(const ezb_zdo_active_ep_req_result_t *result, void *use
             for (uint8_t i = 0; i < rsp->active_ep_count && d->ep_count < ZB_EP_MAX; i++) {
                 uint8_t ep = rsp->active_ep_list[i];
                 if (ep == 0 || ep > 240) {
-                    continue; /* 242 là Green Power, không dùng */
+                    continue; /* 242 is Green Power, unused */
                 }
                 d->eps[d->ep_count++].ep = ep;
             }
             if (rsp->active_ep_count > ZB_EP_MAX) {
-                ESP_LOGW(TAG, "Thiết bị 0x%04hx có %u endpoint, chỉ nhớ %d", d->short_addr, rsp->active_ep_count,
+                ESP_LOGW(TAG, "Device 0x%04hx has %u endpoints, only %d remembered", d->short_addr, rsp->active_ep_count,
                          ZB_EP_MAX);
             }
             s_ms.step = 1;
@@ -802,7 +803,7 @@ static void simple_desc_cb(const ezb_zdo_simple_desc_req_result_t *result, void 
     if (d) {
         const ezb_zdp_simple_desc_rsp_field_t *rsp = result && result->error == EZB_ERR_NONE ? result->rsp : NULL;
         if (!rsp || rsp->status != 0) {
-            ms_fail(d, "không trả lời cluster của endpoint");
+            ms_fail(d, "no answer to endpoint clusters");
             ms_kick_zb();
         } else {
             zb_ep_t                    *e    = &d->eps[s_ms.step - 1];
@@ -810,7 +811,7 @@ static void simple_desc_cb(const ezb_zdo_simple_desc_req_result_t *result, void 
             uint8_t n_in  = desc->app_input_cluster_count < ZB_EP_CL_MAX ? desc->app_input_cluster_count : ZB_EP_CL_MAX;
             uint8_t n_out = desc->app_output_cluster_count < ZB_EP_CL_MAX - n_in ? desc->app_output_cluster_count
                                                                                 : ZB_EP_CL_MAX - n_in;
-            /* Cluster quan trọng mà nằm ngoài phần nhớ được thì vẫn giữ lại (thay cluster cuối) */
+            /* Important clusters beyond the remembered range are still kept (replacing the last cluster) */
             e->n_in  = n_in;
             e->n_out = n_out;
             if (desc->app_cluster_list) {
@@ -824,7 +825,7 @@ static void simple_desc_cb(const ezb_zdo_simple_desc_req_result_t *result, void 
                     }
                 }
             }
-            ESP_LOGI(TAG, "Endpoint %u của 0x%04hx: %u cluster vào, %u cluster ra", e->ep, d->short_addr,
+            ESP_LOGI(TAG, "Endpoint %u of 0x%04hx: %u input clusters, %u output clusters", e->ep, d->short_addr,
                      desc->app_input_cluster_count, desc->app_output_cluster_count);
             s_ms.step++;
             ms_continue_zb(d);
@@ -841,15 +842,15 @@ static void ms_bind_cb(const ezb_zdp_bind_req_result_t *result, void *user_ctx)
     zb_device_t *d = ms_current(user_ctx);
     if (d) {
         if (!result || result->error != EZB_ERR_NONE || !result->rsp) {
-            ms_fail(d, "không trả lời lệnh bind");
+            ms_fail(d, "no answer to bind");
             ms_kick_zb();
         } else {
             bind_target_t t[ZB_EP_MAX + 2];
             int           n = bind_targets(d, t);
             if (s_ms.step < n) {
-                ESP_LOGI(TAG, "Bind cluster 0x%04x endpoint %u của 0x%04hx: trạng thái 0x%02x", t[s_ms.step].cluster,
+                ESP_LOGI(TAG, "Bind cluster 0x%04x endpoint %u of 0x%04hx: status 0x%02x", t[s_ms.step].cluster,
                          t[s_ms.step].ep, d->short_addr, result->rsp->status);
-                /* Kể cả thiết bị báo không hỗ trợ bind: vẫn cài báo cáo và đọc giá trị ban đầu */
+                /* Even if the device reports bind unsupported: still configure reporting and read initial values */
                 configure_cluster_zb(d->short_addr, t[s_ms.step].ep, t[s_ms.step].cluster);
             }
             s_ms.step++;
@@ -861,7 +862,7 @@ static void ms_bind_cb(const ezb_zdp_bind_req_result_t *result, void *user_ctx)
     unlock();
 }
 
-/* Định kỳ (gọi trong tick, giữ khóa): đọc lại thiết bị cắm điện im lặng lâu, đếm lần không trả lời. */
+/* Periodic (called in the tick, lock held): re-read long-silent mains-powered devices, count missed answers. */
 static bool poll_mains_zb(void)
 {
     int64_t now     = esp_timer_get_time();
@@ -876,7 +877,7 @@ static bool poll_mains_zb(void)
             if (++d->miss >= OFFLINE_MISSES && !d->offline) {
                 d->offline = true;
                 changed    = true;
-                ESP_LOGW(TAG, "Thiết bị 0x%04hx không trả lời %d lần đọc liên tiếp: mất kết nối", d->short_addr,
+                ESP_LOGW(TAG, "Device 0x%04hx missed %d consecutive reads: offline", d->short_addr,
                          OFFLINE_MISSES);
             }
         }
@@ -889,7 +890,7 @@ static bool poll_mains_zb(void)
                 }
             }
         }
-        /* Ổ đo điện: đọc lại khi đang bật (hoặc công suất chưa về 0) mà lâu không có số đo mới */
+        /* Metering plug: re-read when on (or power not yet back to 0) and no new reading for a while */
         bool on = (d->onoff_on & d->onoff_known) != 0 || (d->has_power && d->power_raw != 0);
         if (on && !d->offline && (!d->meas_us || now - d->meas_us >= POLL_STALE_US)) {
             for (int k = 0; k < d->ep_count; k++) {
@@ -915,7 +916,7 @@ static bool poll_mains_zb(void)
     return changed;
 }
 
-/* ---------- Lệnh bật/tắt ---------- */
+/* ---------- On/off commands ---------- */
 static void emit_onoff_result(const uint8_t ieee[8], uint8_t ep, bool ok, const char *error)
 {
     char ieee_str[24], json[200];
@@ -942,12 +943,12 @@ static void cmd_timeout_cb(alarm_timer_arg_t seq)
     }
     unlock();
     if (found) {
-        ESP_LOGW(TAG, "Thiết bị 0x%04hx endpoint %u không trả lời lệnh bật/tắt sau %d ms", addr, ep, CMD_TIMEOUT_MS);
-        emit_onoff_result(ieee, ep, false, "Thiết bị không trả lời");
+        ESP_LOGW(TAG, "Device 0x%04hx endpoint %u did not answer the on/off command after %d ms", addr, ep, CMD_TIMEOUT_MS);
+        emit_onoff_result(ieee, ep, false, "Device did not respond");
     }
 }
 
-/* Thiết bị đã trả lời lệnh đang chờ của (addr, ep): bỏ khỏi danh sách chờ. Trả về lệnh đã gửi, -1 nếu không có. */
+/* The device answered the pending command for (addr, ep): remove it from the pending list. Returns the sent command, -1 if none. */
 static int take_cmd(uint16_t addr, uint8_t ep, uint8_t ieee_out[8])
 {
     for (size_t i = 0; i < sizeof(s_cmds) / sizeof(s_cmds[0]); i++) {
@@ -962,8 +963,8 @@ static int take_cmd(uint16_t addr, uint8_t ep, uint8_t ieee_out[8])
 
 esp_err_t zb_devices_onoff(const uint8_t ieee[8], uint8_t ep, zb_onoff_cmd_t cmd)
 {
-    ESP_RETURN_ON_FALSE(cmd <= ZB_ONOFF_TOGGLE, ESP_ERR_INVALID_ARG, TAG, "Lệnh không hợp lệ");
-    ESP_RETURN_ON_FALSE(esp_zigbee_lock_acquire(pdMS_TO_TICKS(2000)), ESP_ERR_TIMEOUT, TAG, "Zigbee bận");
+    ESP_RETURN_ON_FALSE(cmd <= ZB_ONOFF_TOGGLE, ESP_ERR_INVALID_ARG, TAG, "Invalid command");
+    ESP_RETURN_ON_FALSE(esp_zigbee_lock_acquire(pdMS_TO_TICKS(2000)), ESP_ERR_TIMEOUT, TAG, "Zigbee busy");
     esp_err_t ret  = ESP_OK;
     uint16_t  addr = NO_ADDR;
     lock();
@@ -978,7 +979,7 @@ esp_err_t zb_devices_onoff(const uint8_t ieee[8], uint8_t ep, zb_onoff_cmd_t cmd
         pending_cmd_t *slot = NULL;
         for (size_t k = 0; k < sizeof(s_cmds) / sizeof(s_cmds[0]) && !slot; k++) {
             if (s_cmds[k].used && s_cmds[k].addr == addr && s_cmds[k].ep == ep) {
-                slot = &s_cmds[k]; /* lệnh mới thay lệnh cũ chưa có trả lời */
+                slot = &s_cmds[k]; /* the new command replaces an old unanswered one */
             }
         }
         for (size_t k = 0; k < sizeof(s_cmds) / sizeof(s_cmds[0]) && !slot; k++) {
@@ -996,7 +997,7 @@ esp_err_t zb_devices_onoff(const uint8_t ieee[8], uint8_t ep, zb_onoff_cmd_t cmd
                         .dst_addr.u.short_addr = addr,
                         .dst_ep                = ep,
                         .src_ep                = ZB_GATEWAY_EP_ID,
-                        .dis_default_rsp       = false, /* cần Default Response để biết thiết bị đã nhận */
+                        .dis_default_rsp       = false, /* need the Default Response to know the device received it */
                     },
             };
             ezb_err_t err = cmd == ZB_ONOFF_ON    ? ezb_zcl_on_off_on_cmd_req(&c)
@@ -1014,20 +1015,20 @@ esp_err_t zb_devices_onoff(const uint8_t ieee[8], uint8_t ep, zb_onoff_cmd_t cmd
     }
     unlock();
     esp_zigbee_lock_release();
-    static const char *names[] = {"tắt", "bật", "đảo"};
+    static const char *names[] = {"off", "on", "toggle"};
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "Gửi lệnh %s tới 0x%04hx endpoint %u", names[cmd], addr, ep);
+        ESP_LOGI(TAG, "Sent %s command to 0x%04hx endpoint %u", names[cmd], addr, ep);
     } else {
-        ESP_LOGW(TAG, "Không gửi được lệnh %s endpoint %u: %s", names[cmd], ep, esp_err_to_name(ret));
+        ESP_LOGW(TAG, "Could not send %s command to endpoint %u: %s", names[cmd], ep, esp_err_to_name(ret));
     }
     return ret;
 }
 
 void zb_dev_meas(const zb_device_t *d, zb_meas_t *out)
 {
-    /* Thiết bị không báo hệ số thì dùng hệ số của ổ cắm TS011F. Nguồn: zigbee-herdsman-converters,
+    /* If the device does not report factors, use those of the TS011F plug. Source: zigbee-herdsman-converters,
      * src/devices/tuya.ts, model TS011F_plug_1 (configure: acCurrentDivisor 1000, seMetering divisor 100;
-     * công suất W và điện áp V không chia). */
+     * power W and voltage V are not divided). */
     double p_mul = d->p_mul ? d->p_mul : 1, p_div = d->p_div ? d->p_div : 1;
     double v_mul = d->v_mul ? d->v_mul : 1, v_div = d->v_div ? d->v_div : 1;
     double i_mul = d->i_mul ? d->i_mul : 1, i_div = d->i_div ? d->i_div : 1000;
@@ -1042,7 +1043,7 @@ void zb_dev_meas(const zb_device_t *d, zb_meas_t *out)
     out->energy_kwh  = (double)d->energy_raw * e_mul / e_div;
 }
 
-/* Độ dài giá trị theo kiểu dữ liệu ZCL, -1 nếu không biết (dừng giải mã) */
+/* Value length for a ZCL data type, -1 if unknown (stop decoding) */
 static int zcl_value_len(uint8_t type, const uint8_t *p, size_t left)
 {
     if ((type >= 0x08 && type <= 0x0f) || (type >= 0x18 && type <= 0x1f) || (type >= 0x20 && type <= 0x2f)) {
@@ -1060,7 +1061,7 @@ static int zcl_value_len(uint8_t type, const uint8_t *p, size_t left)
     }
 }
 
-/* Số nguyên không dấu little-endian dài len byte (tối đa 8) */
+/* Little-endian unsigned integer of len bytes (max 8) */
 static uint64_t le_uint(const uint8_t *v, int len)
 {
     uint64_t x = 0;
@@ -1070,7 +1071,7 @@ static uint64_t le_uint(const uint8_t *v, int len)
     return x;
 }
 
-/* Trạng thái On/Off và số đo điện. Trả về true nếu là giá trị mình hiểu. */
+/* On/Off state and electrical measurements. Returns true if the value is understood. */
 static bool apply_mains_value(zb_device_t *d, uint8_t src_ep, uint16_t cluster, uint16_t attr, const uint8_t *v, int len)
 {
     if (cluster == CL_ONOFF) {
@@ -1114,7 +1115,7 @@ static bool apply_mains_value(zb_device_t *d, uint8_t src_ep, uint16_t cluster, 
     return false;
 }
 
-/* Ghi một giá trị nhận được vào thiết bị. Trả về true nếu là số đo mình hiểu. */
+/* Store a received value in the device. Returns true if it is a reading we understand. */
 static bool apply_value(zb_device_t *d, uint8_t src_ep, uint16_t cluster, uint16_t attr, const uint8_t *v, int len)
 {
     if (cluster == CL_ONOFF || cluster == CL_ELEC || cluster == CL_METER) {
@@ -1145,12 +1146,12 @@ static bool apply_value(zb_device_t *d, uint8_t src_ep, uint16_t cluster, uint16
     return true;
 }
 
-/* Giải mã Report Attributes (0x0A) và Read Attributes Response (0x01) */
+/* Decode Report Attributes (0x0A) and Read Attributes Response (0x01) */
 static bool parse_attrs(zb_device_t *d, const ezb_zcl_raw_frame_t *f)
 {
     const ezb_zcl_cmd_hdr_t *h = f->header;
     if ((h->fc & 0x03) != 0 || (h->fc & 0x04)) {
-        return false; /* lệnh riêng của cluster hoặc của hãng */
+        return false; /* cluster-specific or manufacturer-specific command */
     }
     bool is_report = h->cmd_id == 0x0A, is_read_rsp = h->cmd_id == 0x01;
     if (!is_report && !is_read_rsp) {
@@ -1247,11 +1248,11 @@ static void on_read_attr_rsp_zb(ezb_zcl_cmd_read_attr_rsp_message_t *m)
             d->interviewed = true;
             changed        = true;
         }
-        setup_next_zb(d); /* vừa trả lời nên đang thức */
-        ms_kick_zb();     /* thiết bị cắm điện: hỏi endpoint, bind, đọc trạng thái */
+        setup_next_zb(d); /* it just answered, so it is awake */
+        ms_kick_zb();     /* mains-powered device: query endpoints, bind, read state */
     }
     unlock();
-    ESP_LOGI(TAG, "Thiết bị 0x%04hx: hãng \"%s\", model \"%s\", nguồn 0x%02x", src, manuf, model, power);
+    ESP_LOGI(TAG, "Device 0x%04hx: manufacturer \"%s\", model \"%s\", power 0x%02x", src, manuf, model, power);
     if (changed) {
         schedule_save();
         emit_simple("devices");
@@ -1265,9 +1266,10 @@ static void zcl_action_handler(ezb_zcl_core_action_callback_id_t id, void *messa
     }
 }
 
-/* LQI do chính gateway đo: chip ESP32-C6 cho thang rất thấp (≈ RSSI + 97, sát nhau cũng chỉ ~30) nên không so được
- * với LQI router Tuya báo về (sát nhau ~110–150). Quy về cùng thang 0–255 theo RSSI: -100 dBm (ngưỡng nghe được)
- * là 0, -50 dBm trở lên là 255. Mốc giao diện: >= 120 (≈ -76 dBm) mạnh, >= 60 (≈ -88 dBm) trung bình. */
+/* LQI measured by the gateway itself: the ESP32-C6 uses a very low scale (≈ RSSI + 97, only ~30 even side by side) so
+ * it cannot be compared with the LQI Tuya routers report (~110–150 side by side). Map it onto the same 0–255 scale
+ * from RSSI: -100 dBm (sensitivity limit) is 0, -50 dBm and above is 255. UI thresholds: >= 120 (≈ -76 dBm) strong,
+ * >= 60 (≈ -88 dBm) medium. */
 static uint8_t gw_lqi(int8_t rssi, uint8_t raw_lqi)
 {
     int r = (rssi < 0 && rssi > -128) ? rssi : (int)raw_lqi - 97;
@@ -1275,7 +1277,7 @@ static uint8_t gw_lqi(int8_t rssi, uint8_t raw_lqi)
     return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v;
 }
 
-/* Tìm thiết bị trong bảng hàng xóm của chính gateway (nối thẳng, có RSSI). */
+/* Find a device in the gateway's own neighbor table (direct connection, has RSSI). */
 static bool local_neighbor_zb(uint16_t short_addr, ezb_nwk_neighbor_info_t *out)
 {
     ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
@@ -1287,7 +1289,7 @@ static bool local_neighbor_zb(uint16_t short_addr, ezb_nwk_neighbor_info_t *out)
     return false;
 }
 
-/* Mọi gói ZCL nhận được: cập nhật "lần cuối thấy", sóng nếu nối thẳng, nhận diện nếu chưa. */
+/* Every received ZCL frame: update "last seen", signal if directly connected, interview if not done yet. */
 static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
 {
     if (!f || !f->header || f->header->src_addr.addr_mode != EZB_ADDR_MODE_SHORT) {
@@ -1309,7 +1311,7 @@ static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
     }
     log_frame(f);
     bool    due = false, values = false;
-    int     result_cmd = -1; /* lệnh bật/tắt vừa có trả lời */
+    int     result_cmd = -1; /* on/off command that just got an answer */
     bool    result_ok  = false;
     char    result_err[48] = "";
     uint8_t result_ieee[8];
@@ -1322,21 +1324,21 @@ static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
         if (d->offline) {
             d->offline = false;
             values     = true;
-            ESP_LOGI(TAG, "Thiết bị 0x%04hx đã trả lời lại", src);
+            ESP_LOGI(TAG, "Device 0x%04hx is responding again", src);
         }
         bool general = (f->header->fc & 0x07) == 0;
         if (general && f->header->cmd_id == 0x07 && f->payload_length >= 1) {
-            /* Configure Reporting Response: một số model Tuya không nhận nhưng vẫn tự báo sau khi bind */
+            /* Configure Reporting Response: some Tuya models reject it but still report on their own after binding */
             if (f->payload[0] == 0) {
-                ESP_LOGI(TAG, "0x%04hx/%u nhận cài báo cáo cluster 0x%04x", src, ep, f->header->cluster_id);
+                ESP_LOGI(TAG, "0x%04hx/%u accepted reporting config for cluster 0x%04x", src, ep, f->header->cluster_id);
             } else {
-                ESP_LOGI(TAG, "0x%04hx/%u không nhận cài báo cáo cluster 0x%04x (mã 0x%02x), vẫn chờ nó tự báo", src, ep,
+                ESP_LOGI(TAG, "0x%04hx/%u rejected reporting config for cluster 0x%04x (code 0x%02x), still waiting for its own reports", src, ep,
                          f->header->cluster_id, f->payload[0]);
             }
         }
         if (f->header->cluster_id == CL_ONOFF && general) {
             if (f->header->cmd_id == 0x0B && f->payload_length >= 2 && f->payload[0] <= 0x02) {
-                /* Default Response cho lệnh Off(0)/On(1)/Toggle(2) */
+                /* Default Response for Off(0)/On(1)/Toggle(2) commands */
                 result_cmd = take_cmd(src, ep, result_ieee);
                 int i      = ep_index(d, ep);
                 if (result_cmd >= 0 && f->payload[1] == 0) {
@@ -1353,10 +1355,10 @@ static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
                         values = true;
                     }
                 } else if (result_cmd >= 0) {
-                    snprintf(result_err, sizeof(result_err), "Thiết bị từ chối lệnh (mã 0x%02x)", f->payload[1]);
+                    snprintf(result_err, sizeof(result_err), "Device rejected the command (code 0x%02x)", f->payload[1]);
                 }
             } else if (values) {
-                /* Thiết bị báo trạng thái mới thay cho Default Response */
+                /* The device reports the new state instead of a Default Response */
                 result_cmd = take_cmd(src, ep, result_ieee);
                 result_ok  = result_cmd >= 0;
             }
@@ -1385,10 +1387,10 @@ static bool raw_frame_handler(const ezb_zcl_raw_frame_t *f)
     if (added || values) {
         emit_simple("devices");
     }
-    return false; /* để stack xử lý tiếp như bình thường */
+    return false; /* let the stack continue processing as usual */
 }
 
-/* ---------- Bản đồ sóng ---------- */
+/* ---------- Signal map ---------- */
 static void add_link(uint16_t from, uint16_t to, uint8_t lqi, uint8_t relation)
 {
     for (size_t i = 0; i < s_link_count; i++) {
@@ -1420,7 +1422,7 @@ static void enqueue_router(uint16_t short_addr)
     }
 }
 
-/* Lấy LQI liên kết giữa a và b: lấy chiều yếu hơn nếu đo được cả hai chiều. */
+/* LQI of the link between a and b: the weaker direction if both directions were measured. */
 static int link_lqi(uint16_t a, uint16_t b)
 {
     int best = -1;
@@ -1433,7 +1435,7 @@ static int link_lqi(uint16_t a, uint16_t b)
     return best;
 }
 
-/* Quét xong: tính sóng của từng thiết bị không nối thẳng gateway (theo router cha / router tốt nhất). */
+/* Scan finished: compute the signal of each device not directly connected to the gateway (via the parent / best router). */
 static void finish_scan_zb(void)
 {
     lock();
@@ -1446,7 +1448,7 @@ static void finish_scan_zb(void)
         if (d->type == ZB_DEV_TYPE_END_DEVICE && d->parent != NO_ADDR) {
             best = link_lqi(d->short_addr, d->parent);
         } else {
-            /* Router: liên kết tốt nhất tới router khác hoặc gateway */
+            /* Router: best link to another router or the gateway */
             for (size_t k = 0; k < s_link_count; k++) {
                 const zb_link_t *l = &s_links[k];
                 if (l->from == d->short_addr || l->to == d->short_addr) {
@@ -1465,11 +1467,11 @@ static void finish_scan_zb(void)
     s_map.routers_total = s_queue_len;
     size_t links = s_link_count, devs = s_dev_count;
     unlock();
-    ESP_LOGI(TAG, "Quét bản đồ xong: %u thiết bị, %u liên kết, %u/%u router không trả lời", (unsigned)devs,
+    ESP_LOGI(TAG, "Map scan done: %u devices, %u links, %u/%u routers did not respond", (unsigned)devs,
              (unsigned)links, s_map.routers_failed, s_map.routers_total);
     emit_simple("map");
 
-    /* Thiết bị cắm điện chưa nhận diện: hỏi luôn */
+    /* Mains-powered devices not yet interviewed: query them now */
     lock();
     for (size_t i = 0; i < s_dev_count; i++) {
         if (s_devs[i].type != ZB_DEV_TYPE_END_DEVICE && interview_due(&s_devs[i])) {
@@ -1497,7 +1499,7 @@ static void lqi_timeout_cb(alarm_timer_arg_t seq)
         esp_zigbee_lock_release();
         return;
     }
-    ESP_LOGW(TAG, "Router 0x%04hx không trả lời bảng hàng xóm", s_queue[s_queue_pos]);
+    ESP_LOGW(TAG, "Router 0x%04hx did not answer the neighbor table request", s_queue[s_queue_pos]);
     s_map.routers_failed++;
     s_req_seq++;
     s_queue_pos++;
@@ -1509,13 +1511,13 @@ static void lqi_rsp_cb(const ezb_zdo_nwk_mgmt_lqi_req_result_t *result, void *us
 {
     uint32_t seq = (uint32_t)(uintptr_t)user_ctx;
     if (seq != s_req_seq || !s_map.scanning) {
-        return; /* đã hết giờ chờ, bỏ */
+        return; /* already timed out, drop */
     }
     s_req_seq++;
     uint16_t router = s_queue[s_queue_pos];
     const ezb_zdp_nwk_mgmt_lqi_rsp_field_t *rsp = result ? result->rsp : NULL;
     if (!rsp || result->error != EZB_ERR_NONE || rsp->status != 0) {
-        ESP_LOGW(TAG, "Router 0x%04hx trả lỗi bảng hàng xóm", router);
+        ESP_LOGW(TAG, "Router 0x%04hx returned an error for the neighbor table", router);
         s_map.routers_failed++;
         s_queue_pos++;
         next_router_zb();
@@ -1528,7 +1530,7 @@ static void lqi_rsp_cb(const ezb_zdo_nwk_mgmt_lqi_req_result_t *result, void *us
     for (uint8_t i = 0; i < rsp->neighbor_table_list_count; i++) {
         const ezb_zdp_nwk_mgmt_lqi_neighbor_table_entry_t *e = &rsp->neighbor_table_list[i];
         if (memcmp(e->extended_pan_id.u8, our_pan.u8, 8) != 0) {
-            continue; /* hàng xóm thuộc mạng khác */
+            continue; /* neighbor belongs to another network */
         }
         add_link(router, e->nwk_addr, e->lqa, e->affinity);
         if (e->device_type == EZB_NWK_DEVICE_TYPE_COORDINATOR) {
@@ -1552,7 +1554,7 @@ static void lqi_rsp_cb(const ezb_zdo_nwk_mgmt_lqi_req_result_t *result, void *us
     }
     uint8_t next = rsp->start_index + rsp->neighbor_table_list_count;
     if (rsp->neighbor_table_list_count && next < rsp->neighbor_table_entries) {
-        send_lqi_req_zb(router, next); /* còn trang sau */
+        send_lqi_req_zb(router, next); /* more pages remain */
     } else {
         s_queue_pos++;
         next_router_zb();
@@ -1569,7 +1571,7 @@ static void send_lqi_req_zb(uint16_t dst, uint8_t start_index)
         .user_ctx          = (void *)(uintptr_t)seq,
     };
     if (ezb_zdo_nwk_mgmt_lqi_req(&req) != EZB_ERR_NONE) {
-        ESP_LOGW(TAG, "Gửi Mgmt_Lqi_req tới 0x%04hx lỗi", dst);
+        ESP_LOGW(TAG, "Failed to send Mgmt_Lqi_req to 0x%04hx", dst);
         s_map.routers_failed++;
         s_queue_pos++;
         next_router_zb();
@@ -1596,7 +1598,7 @@ static void start_scan_zb(void)
         }
         s_devs[i].has_rssi = false;
     }
-    /* Hàng xóm của chính gateway: đo trực tiếp, có cả RSSI */
+    /* The gateway's own neighbors: measured directly, RSSI included */
     ezb_nwk_info_iterator_t it = EZB_NWK_INFO_ITERATOR_INIT;
     ezb_nwk_neighbor_info_t nb;
     while (ezb_nwk_get_next_neighbor(&it, &nb) == EZB_ERR_NONE) {
@@ -1610,21 +1612,21 @@ static void start_scan_zb(void)
             d->rssi       = nb.rssi;
             d->has_signal = true;
             d->has_rssi   = true;
-            /* Nằm trong bảng hàng xóm của gateway = nối thẳng vào gateway (con hoặc router cạnh) */
+            /* In the gateway's neighbor table = directly connected to the gateway (child or adjacent router) */
             d->parent = 0x0000;
         }
         if (nb.device_type == EZB_NWK_DEVICE_TYPE_ROUTER) {
             enqueue_router(nb.short_addr);
         }
     }
-    /* Router đã biết mà không nằm trong bảng hàng xóm của gateway cũng hỏi luôn */
+    /* Also ask known routers that are not in the gateway's neighbor table */
     for (size_t i = 0; i < s_dev_count; i++) {
         if (s_devs[i].type == ZB_DEV_TYPE_ROUTER && s_devs[i].short_addr != NO_ADDR) {
             enqueue_router(s_devs[i].short_addr);
         }
     }
     unlock();
-    ESP_LOGI(TAG, "Bắt đầu quét bản đồ sóng (%u router cần hỏi)", (unsigned)s_queue_len);
+    ESP_LOGI(TAG, "Starting signal map scan (%u routers to ask)", (unsigned)s_queue_len);
     if (changed) {
         schedule_save();
         emit_simple("devices");
@@ -1641,8 +1643,8 @@ static void scan_alarm_cb(alarm_timer_arg_t arg)
     alarm_timer_schedule(scan_alarm_cb, 0, MAP_PERIOD_MS);
 }
 
-/* Định kỳ: thử nhận diện lại thiết bị cắm điện chưa nhận diện được, thiết lập thiết bị cắm điện còn thiếu,
- * đọc lại công tắc / ổ cắm im lặng quá 60 giây */
+/* Periodic: retry interviewing mains-powered devices not yet interviewed, finish setting up mains-powered devices,
+ * re-read switches / plugs silent for over 60 seconds */
 static void tick_cb(alarm_timer_arg_t arg)
 {
     esp_zigbee_lock_acquire(portMAX_DELAY);
@@ -1667,15 +1669,15 @@ static void tick_cb(alarm_timer_arg_t arg)
 esp_err_t zb_devices_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
-    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Không tạo được mutex");
+    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Could not create mutex");
     const esp_timer_create_args_t t = {.callback = save_timer_cb, .name = "zbdev_save"};
-    ESP_RETURN_ON_ERROR(esp_timer_create(&t, &s_save_timer), TAG, "Tạo timer lỗi");
+    ESP_RETURN_ON_ERROR(esp_timer_create(&t, &s_save_timer), TAG, "Failed to create timer");
     load();
-    ESP_LOGI(TAG, "Đã nhớ %u thiết bị", (unsigned)s_dev_count);
+    ESP_LOGI(TAG, "%u devices remembered", (unsigned)s_dev_count);
     return ESP_OK;
 }
 
-/* Sau khi mạng chạy: thiết lập lại công tắc / ổ cắm để web có trạng thái ngay (không chờ tick đầu tiên) */
+/* Once the network is up: set up switches / plugs again so the web has their state right away (no waiting for the first tick) */
 static void ms_first_cb(alarm_timer_arg_t arg)
 {
     esp_zigbee_lock_acquire(portMAX_DELAY);
@@ -1723,9 +1725,9 @@ void zb_devices_on_announce(uint16_t short_addr, const uint8_t ieee[8])
         d->last_seen_us      = esp_timer_get_time();
         d->interview_tries   = 0;
         d->interview_sent_us = 0;
-        d->setup_step        = 0; /* vào lại mạng (thường sau reset): bảng bind trên thiết bị đã mất, làm lại */
+        d->setup_step        = 0; /* rejoined (usually after a reset): the device's bind table is gone, redo it */
         d->setup_sent_us     = 0;
-        d->eps_done          = false; /* có thể đã đổi firmware / là thiết bị khác: hỏi lại endpoint */
+        d->eps_done          = false; /* firmware may have changed / may be another device: query endpoints again */
         d->ep_count          = 0;
         d->ms_state          = MS_IDLE;
         d->onoff_known       = 0;
@@ -1733,19 +1735,19 @@ void zb_devices_on_announce(uint16_t short_addr, const uint8_t ieee[8])
         d->miss              = 0;
         d->read_pending      = false;
         if (s_ms.busy && s_ms.addr == short_addr) {
-            s_ms.busy = false; /* bỏ lượt thiết lập dở, làm lại từ đầu */
+            s_ms.busy = false; /* drop the unfinished setup, start over */
         }
     }
     unlock();
     if (!d) {
-        ESP_LOGW(TAG, "Danh sách thiết bị đã đầy (%d)", ZB_DEV_MAX);
+        ESP_LOGW(TAG, "Device list is full (%d)", ZB_DEV_MAX);
         return;
     }
     if (changed) {
         schedule_save();
     }
     emit_simple("devices");
-    /* Chờ thiết bị xong bước vào mạng (nhận khóa, xin địa chỉ) rồi mới hỏi */
+    /* Wait for the device to finish joining (receive the key, get an address) before querying */
     alarm_timer_schedule(announce_interview_cb, short_addr, 1500);
 }
 
@@ -1761,14 +1763,14 @@ size_t zb_devices_snapshot(zb_device_t *out, size_t max)
 esp_err_t zb_devices_rename(const uint8_t ieee[8], const char *name)
 {
     ESP_RETURN_ON_FALSE(name && strlen(name) < sizeof(((zb_device_t *)0)->name), ESP_ERR_INVALID_ARG, TAG,
-                        "Tên quá dài");
+                        "Name too long");
     lock();
     zb_device_t *d = find_by_ieee(ieee);
     if (d) {
         strlcpy(d->name, name, sizeof(d->name));
     }
     unlock();
-    ESP_RETURN_ON_FALSE(d, ESP_ERR_NOT_FOUND, TAG, "Không có thiết bị này");
+    ESP_RETURN_ON_FALSE(d, ESP_ERR_NOT_FOUND, TAG, "Device not found");
     schedule_save();
     emit_simple("devices");
     return ESP_OK;
@@ -1776,7 +1778,7 @@ esp_err_t zb_devices_rename(const uint8_t ieee[8], const char *name)
 
 esp_err_t zb_devices_scan_map(void)
 {
-    ESP_RETURN_ON_FALSE(esp_zigbee_lock_acquire(pdMS_TO_TICKS(2000)), ESP_ERR_TIMEOUT, TAG, "Zigbee bận");
+    ESP_RETURN_ON_FALSE(esp_zigbee_lock_acquire(pdMS_TO_TICKS(2000)), ESP_ERR_TIMEOUT, TAG, "Zigbee busy");
     start_scan_zb();
     esp_zigbee_lock_release();
     return ESP_OK;

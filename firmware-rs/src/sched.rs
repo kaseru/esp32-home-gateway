@@ -1,5 +1,5 @@
-//! Hẹn giờ chạy một lần: một task riêng giữ hàng đợi theo thời điểm, chạy lần lượt từng việc tới hạn.
-//! Thay cho alarm_timer của bản C. Việc nào cần gọi Zigbee thì tự lấy khoá Zigbee (`zigbee::lock`).
+//! One-shot timers: a dedicated task keeps a queue ordered by deadline and runs each due job in turn.
+//! Replaces the C build's alarm_timer. Jobs that call into Zigbee take the Zigbee lock themselves (`zigbee::lock`).
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -29,7 +29,7 @@ impl PartialOrd for Entry {
     }
 }
 impl Ord for Entry {
-    // BinaryHeap lấy phần tử lớn nhất trước: đảo thứ tự để việc sớm nhất lên đầu
+    // BinaryHeap pops the largest element first: reverse the order so the earliest job comes first
     fn cmp(&self, o: &Self) -> Ordering {
         o.at_us.cmp(&self.at_us).then(o.seq.cmp(&self.seq))
     }
@@ -39,12 +39,12 @@ static QUEUE: (Mutex<BinaryHeap<Entry>>, Condvar) = (Mutex::new(BinaryHeap::new(
 static SEQ: AtomicU32 = AtomicU32::new(0);
 static START: Once = Once::new();
 
-/// Tạo task "sched" (gọi lúc khởi động, trước các task khác).
+/// Create the "sched" task (call at startup, before other tasks).
 pub fn start() {
     START.call_once(|| crate::util::spawn(c"sched", 4096, 5, run));
 }
 
-/// Chạy `f` sau `ms` mili giây trong task "sched".
+/// Run `f` after `ms` milliseconds in the "sched" task.
 pub fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
     start();
     let e = Entry { at_us: now_us() + ms as i64 * 1000, seq: SEQ.fetch_add(1, AtOrd::Relaxed) as u64, job: Box::new(f) };

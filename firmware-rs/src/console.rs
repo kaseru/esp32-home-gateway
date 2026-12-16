@@ -1,4 +1,4 @@
-//! Console gỡ lỗi qua cổng UART. Gõ "help" để xem danh sách lệnh (giống bản C).
+//! Debug console over the UART port. Type "help" to list commands (same as the C build).
 
 use std::ffi::{c_char, c_int, CStr};
 
@@ -28,52 +28,52 @@ unsafe extern "C" fn cmd_sys(_: c_int, _: *mut *mut c_char) -> c_int {
     let (code, reason) = crate::util::reset_reason();
     println!("Chip:       {}", crate::util::chip_desc());
     println!("MAC:        {}", crate::util::mac_str(&crate::util::read_mac(sys::esp_mac_type_t_ESP_MAC_BASE)));
-    println!("Chạy được:  {}d {:02}:{:02}:{:02}", up / 86400, (up / 3600) % 24, (up / 60) % 60, up % 60);
+    println!("Uptime:     {}d {:02}:{:02}:{:02}", up / 86400, (up / 3600) % 24, (up / 60) % 60, up % 60);
     println!(
-        "RAM trống:  {} byte (thấp nhất từng có: {} byte)",
+        "Free RAM:   {} bytes (lowest ever: {} bytes)",
         sys::esp_get_free_heap_size(),
         sys::esp_get_minimum_free_heap_size()
     );
-    println!("Khối lớn nhất: {} byte", sys::heap_caps_get_largest_free_block(sys::MALLOC_CAP_DEFAULT));
-    println!("Lý do khởi động: {reason} ({code})");
+    println!("Largest block: {} bytes", sys::heap_caps_get_largest_free_block(sys::MALLOC_CAP_DEFAULT));
+    println!("Reset reason: {reason} ({code})");
     0
 }
 
 unsafe extern "C" fn cmd_reboot(_: c_int, _: *mut *mut c_char) -> c_int {
-    println!("Khởi động lại...");
+    println!("Restarting...");
     sys::esp_restart()
 }
 
 unsafe extern "C" fn cmd_wifi(_: c_int, _: *mut *mut c_char) -> c_int {
     let w = wifi::status();
-    println!("Trạng thái:   {}", w.state.as_str());
-    println!("Mạng:         {}", if w.ssid.is_empty() { "(chưa cài)" } else { &w.ssid });
+    println!("State:        {}", w.state.as_str());
+    println!("Network:      {}", if w.ssid.is_empty() { "(not set)" } else { &w.ssid });
     if !w.ip.is_empty() {
         println!("IP:           {}  (http://{}.local)", w.ip, wifi::HOSTNAME);
     }
     if w.state == wifi::State::Connected {
-        println!("Tín hiệu:     {} dBm", w.rssi);
+        println!("Signal:       {} dBm", w.rssi);
     }
     if !w.error.is_empty() {
-        println!("Lỗi:          {}", w.error);
+        println!("Error:        {}", w.error);
     }
-    println!("WiFi cài đặt: {}", if w.ap_active { &w.ap_ssid } else { "tắt" });
+    println!("Setup WiFi:   {}", if w.ap_active { &w.ap_ssid } else { "off" });
     0
 }
 
 unsafe extern "C" fn cmd_wifi_set(argc: c_int, argv: *mut *mut c_char) -> c_int {
     let a = args(argc, argv);
     if !(2..=3).contains(&a.len()) {
-        println!("Cách dùng: wifi_set <tên mạng> [mật khẩu]  (tên có dấu cách thì đặt trong ngoặc kép)");
+        println!("Usage: wifi_set <network name> [password]  (quote names that contain spaces)");
         return 1;
     }
     match wifi::set_credentials(&a[1], a.get(2).map(String::as_str).unwrap_or("")) {
         Ok(()) => {
-            println!("Đã lưu, đang kết nối. Gõ \"wifi\" để xem kết quả.");
+            println!("Saved, connecting. Type \"wifi\" to see the result.");
             0
         }
         Err(_) => {
-            println!("Lỗi: tên mạng hoặc mật khẩu không hợp lệ, hoặc không lưu được");
+            println!("Error: invalid network name or password, or could not save");
             1
         }
     }
@@ -81,9 +81,9 @@ unsafe extern "C" fn cmd_wifi_set(argc: c_int, argv: *mut *mut c_char) -> c_int 
 
 unsafe extern "C" fn cmd_wifi_forget(_: c_int, _: *mut *mut c_char) -> c_int {
     if wifi::in_setup_mode() {
-        println!("Đã xóa WiFi nhà.");
+        println!("Home WiFi cleared.");
     } else {
-        println!("Đã xóa WiFi nhà. Gateway khởi động lại vào chế độ cài đặt (WiFi cài đặt bật, Zigbee tạm tắt).");
+        println!("Home WiFi cleared. The gateway restarts into setup mode (setup WiFi on, Zigbee paused).");
     }
     wifi::forget();
     0
@@ -91,28 +91,28 @@ unsafe extern "C" fn cmd_wifi_forget(_: c_int, _: *mut *mut c_char) -> c_int {
 
 unsafe extern "C" fn cmd_web_reset(_: c_int, _: *mut *mut c_char) -> c_int {
     auth::reset();
-    println!("Đã xóa mật khẩu web. Mở trang web của gateway để đặt mật khẩu mới.");
+    println!("Web password cleared. Open the gateway's web page to set a new password.");
     0
 }
 
 unsafe extern "C" fn cmd_zb(_: c_int, _: *mut *mut c_char) -> c_int {
     let z = zigbee::info();
     let state = match z.state {
-        zigbee::State::Off => "tạm tắt (đang cài WiFi)",
-        zigbee::State::Starting => "đang khởi động",
-        zigbee::State::Running => "đang chạy",
-        zigbee::State::Error => "lỗi",
+        zigbee::State::Off => "paused (WiFi setup in progress)",
+        zigbee::State::Starting => "starting",
+        zigbee::State::Running => "running",
+        zigbee::State::Error => "error",
     };
-    println!("Trạng thái:  {state}");
-    println!("Kênh:        {}", z.channel);
+    println!("State:       {state}");
+    println!("Channel:     {}", z.channel);
     println!("PAN ID:      0x{:04X}", z.pan_id);
     println!("Ext PAN ID:  {}", eui64::format(&z.ext_pan_id));
     if z.permit_left_s > 0 {
-        println!("Mở ghép:     còn {} giây", z.permit_left_s);
+        println!("Permit join: {} seconds left", z.permit_left_s);
     } else {
-        println!("Mở ghép:     đang đóng");
+        println!("Permit join: closed");
     }
-    println!("Vừa vào mạng: {} thiết bị", z.joins.len());
+    println!("Recently joined: {} devices", z.joins.len());
     for j in &z.joins {
         println!("  0x{:04X}  {}", j.short_addr, eui64::format(&j.ieee));
     }
@@ -122,10 +122,10 @@ unsafe extern "C" fn cmd_zb(_: c_int, _: *mut *mut c_char) -> c_int {
 unsafe extern "C" fn cmd_zb_dev(_: c_int, _: *mut *mut c_char) -> c_int {
     let devs = devices::snapshot();
     let now = now_us();
-    println!("{} thiết bị", devs.len());
+    println!("{} devices", devs.len());
     for d in &devs {
         let mut line = format!(
-            "0x{:04X} {} {:<10} hãng=\"{}\" model=\"{}\" tên=\"{}\" nguồn={} nhận diện={}({} lần)",
+            "0x{:04X} {} {:<10} manufacturer=\"{}\" model=\"{}\" name=\"{}\" power={} interviewed={}({} tries)",
             d.short_addr,
             eui64::format(&d.ieee),
             d.dev_type.as_str(),
@@ -133,7 +133,7 @@ unsafe extern "C" fn cmd_zb_dev(_: c_int, _: *mut *mut c_char) -> c_int {
             d.model,
             d.name,
             if d.power_source == 0xFF { -1 } else { d.power_source as i32 },
-            if d.interviewed { "rồi" } else { "chưa" },
+            if d.interviewed { "yes" } else { "no" },
             d.interview_tries
         );
         if let Some(l) = d.lqi {
@@ -143,10 +143,10 @@ unsafe extern "C" fn cmd_zb_dev(_: c_int, _: *mut *mut c_char) -> c_int {
             line += &format!(" rssi={r}");
         }
         if d.parent != zgw_core::device::NO_ADDR {
-            line += &format!(" cha=0x{:04X}", d.parent);
+            line += &format!(" parent=0x{:04X}", d.parent);
         }
         if d.last_seen_us != 0 {
-            line += &format!(" thấy {}s trước", (now - d.last_seen_us) / 1_000_000);
+            line += &format!(" seen {}s ago", (now - d.last_seen_us) / 1_000_000);
         }
         println!("{line}");
     }
@@ -158,26 +158,26 @@ unsafe extern "C" fn cmd_zb_map(argc: c_int, argv: *mut *mut c_char) -> c_int {
     if a.get(1).map(String::as_str) == Some("scan") {
         return match devices::scan_map() {
             Ok(()) => {
-                println!("Đang quét, gõ zb_map sau vài giây để xem");
+                println!("Scanning, run zb_map again in a few seconds to view");
                 0
             }
             Err(()) => {
-                println!("Lỗi: Zigbee đang bận");
+                println!("Error: Zigbee is busy");
                 1
             }
         };
     }
     let (links, info) = devices::get_map();
     println!(
-        "{}, {} router, {} không trả lời, {} liên kết",
-        if info.scanning { "Đang quét" } else { "Đã quét" },
+        "{}, {} routers, {} not responding, {} links",
+        if info.scanning { "Scanning" } else { "Scanned" },
         info.routers_total,
         info.routers_failed,
         links.len()
     );
     for l in &links {
-        let rel = ["cha", "con", "anh em", "khác"].get(l.relation as usize).copied().unwrap_or("?");
-        println!("0x{:04X} nghe 0x{:04X}: lqi={:3} ({rel})", l.from, l.to, l.lqi);
+        let rel = ["parent", "child", "sibling", "other"].get(l.relation as usize).copied().unwrap_or("?");
+        println!("0x{:04X} hears 0x{:04X}: lqi={:3} ({rel})", l.from, l.to, l.lqi);
     }
     0
 }
@@ -186,7 +186,7 @@ unsafe extern "C" fn cmd_zb_permit(argc: c_int, argv: *mut *mut c_char) -> c_int
     let a = args(argc, argv);
     let sec: i32 = a.get(1).map(|s| s.parse().unwrap_or(-1)).unwrap_or(180);
     if !(0..=254).contains(&sec) {
-        println!("Cách dùng: zb_permit [giây 0-254], 0 để đóng ghép");
+        println!("Usage: zb_permit [seconds 0-254], 0 to close pairing");
         return 1;
     }
     match zigbee::permit_join(sec as u8) {
@@ -195,11 +195,11 @@ unsafe extern "C" fn cmd_zb_permit(argc: c_int, argv: *mut *mut c_char) -> c_int
             0
         }
         Err(zigbee::PermitErr::NotRunning) => {
-            println!("Lỗi: Zigbee chưa chạy");
+            println!("Error: Zigbee is not running");
             1
         }
         Err(_) => {
-            println!("Lỗi: Zigbee không nhận lệnh");
+            println!("Error: Zigbee did not accept the command");
             1
         }
     }
@@ -209,17 +209,17 @@ type CmdFn = unsafe extern "C" fn(c_int, *mut *mut c_char) -> c_int;
 
 pub fn start() {
     let cmds: &[(&'static CStr, &'static CStr, CmdFn)] = &[
-        (c"version", c"Phiên bản firmware, ESP-IDF, Zigbee SDK", cmd_version),
-        (c"sys", c"Thông tin hệ thống: chip, MAC, thời gian chạy, RAM", cmd_sys),
-        (c"reboot", c"Khởi động lại gateway", cmd_reboot),
-        (c"wifi", c"Trạng thái WiFi", cmd_wifi),
-        (c"wifi_set", c"Đặt WiFi nhà: wifi_set <tên mạng> [mật khẩu]", cmd_wifi_set),
-        (c"wifi_forget", c"Xóa WiFi nhà, bật lại WiFi cài đặt", cmd_wifi_forget),
-        (c"web_reset", c"Xóa mật khẩu trang web (khi quên mật khẩu)", cmd_web_reset),
-        (c"zb", c"Thông tin mạng Zigbee", cmd_zb),
-        (c"zb_dev", c"Danh sách thiết bị Zigbee", cmd_zb_dev),
-        (c"zb_map", c"Bản đồ sóng: zb_map (xem), zb_map scan (quét lại)", cmd_zb_map),
-        (c"zb_permit", c"Mở ghép thiết bị: zb_permit [giây], 0 để đóng", cmd_zb_permit),
+        (c"version", c"Firmware, ESP-IDF and Zigbee SDK versions", cmd_version),
+        (c"sys", c"System info: chip, MAC, uptime, RAM", cmd_sys),
+        (c"reboot", c"Restart the gateway", cmd_reboot),
+        (c"wifi", c"WiFi status", cmd_wifi),
+        (c"wifi_set", c"Set home WiFi: wifi_set <network name> [password]", cmd_wifi_set),
+        (c"wifi_forget", c"Forget home WiFi, turn the setup WiFi back on", cmd_wifi_forget),
+        (c"web_reset", c"Clear the web page password (if forgotten)", cmd_web_reset),
+        (c"zb", c"Zigbee network info", cmd_zb),
+        (c"zb_dev", c"List Zigbee devices", cmd_zb_dev),
+        (c"zb_map", c"Signal map: zb_map (view), zb_map scan (rescan)", cmd_zb_map),
+        (c"zb_permit", c"Permit device pairing: zb_permit [seconds], 0 to close", cmd_zb_permit),
     ];
     unsafe {
         let repl_cfg = sys::esp_console_repl_config_t {

@@ -1,6 +1,6 @@
-//! Đo % CPU và nhiệt độ chip mỗi 5 giây.
-//! - CPU: FreeRTOS ghi thời gian chạy của từng task. Phần thời gian task IDLE chạy trong 5 giây là lúc CPU rảnh.
-//! - Nhiệt độ: cảm biến nhiệt bên trong ESP32-C6 (nhiệt độ lõi chip, thường cao hơn nhiệt độ phòng 10–20 °C).
+//! Measures CPU % and chip temperature every 5 seconds.
+//! - CPU: FreeRTOS records each task's run time. The share of the 5 seconds spent in the IDLE task is idle CPU time.
+//! - Temperature: the ESP32-C6 internal temperature sensor (chip core temperature, usually 10–20 °C above room temperature).
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -40,7 +40,7 @@ pub fn start() {
     let ok = unsafe { sys::temperature_sensor_install(&cfg, &mut h) } == sys::ESP_OK
         && unsafe { sys::temperature_sensor_enable(h) } == sys::ESP_OK;
     if !ok {
-        warn!(target: TAG, "Không bật được cảm biến nhiệt độ chip");
+        warn!(target: TAG, "Could not enable the chip temperature sensor");
         h = std::ptr::null_mut();
     }
     let ts = Tsens(h);
@@ -87,7 +87,7 @@ fn sample(ts: &Tsens, prev: &mut Vec<(sys::TaskHandle_t, u32)>) {
     }
     let mut g = STATS.lock().unwrap();
     if st.cpu_pct.is_none() {
-        st.cpu_pct = g.as_ref().and_then(|s| s.cpu_pct); // lần đầu chưa có số trước để so
+        st.cpu_pct = g.as_ref().and_then(|s| s.cpu_pct); // first round has no previous sample to compare against
     }
     *g = Some(st);
 }

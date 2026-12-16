@@ -1,145 +1,150 @@
-# Plan hỗ trợ công tắc và ổ cắm
+# Plan: switch and socket support
 
-## Mục tiêu
+## Goal
 
-Công tắc tường (1/2/3 nút) và ổ cắm Zigbee dùng cluster chuẩn đã ghép vào gateway thì bật/tắt được từ web, từng nút
-riêng. Trạng thái trên web luôn khớp với thiết bị, kể cả khi bấm tay. Ổ cắm có đo điện thì hiện công suất, điện áp,
-dòng điện và số điện đã dùng.
+Wall switches (1/2/3 gang) and Zigbee sockets using standard clusters that are paired to the gateway can be turned
+on/off from the web, each button separately. The state on the web always matches the device, including when pressed by
+hand. Sockets with power metering show power, voltage, current and energy used.
 
-Đo bằng:
-- Bấm trên web thì thiết bị đổi dưới 1 giây.
-- Bấm tay trên thiết bị thì thẻ trên web đổi dưới 2 giây, không phải tải lại trang.
-- Khởi động lại gateway thì trạng thái hiện đúng trong vòng 30 giây.
-- Công suất đo được của một tải đã biết (ví dụ bóng đèn 60 W) lệch dưới 10%.
+Measured by:
+- Tapping on the web changes the device in under 1 second.
+- Pressing by hand on the device changes the card on the web in under 2 seconds, without reloading the page.
+- After a gateway reboot, the state is shown correctly within 30 seconds.
+- Measured power of a known load (e.g. a 60 W bulb) is off by less than 10%.
 
-Plan này là phần chi tiết của giai đoạn 4 và phần thiết bị của giai đoạn 8 trong `plans/ZIGBEE_GATEWAY_PLAN.md`,
-áp dụng riêng cho công tắc và ổ cắm.
+This plan is the detailed part of phase 4 and the device part of phase 8 in `plans/ZIGBEE_GATEWAY_PLAN.md`,
+applied specifically to switches and sockets.
 
-## Hiện trạng (2026-12-15, commit ba573e9 và phần đang sửa chưa commit)
+## Current state (2026-12-15, commit ba573e9 plus uncommitted work in progress)
 
-- Đã có: nhận diện hãng và model qua cluster Basic. Lệnh đọc chỉ gửi tới endpoint 1.
-- Đã có: lưu danh sách thiết bị, bản đồ sóng, cập nhật qua WebSocket.
-- Đã có: giải mã Report Attributes và Read Attributes Response, nhưng mới hiểu nhiệt độ, độ ẩm và pin.
-- Đã có: bind cluster về gateway, nhưng chỉ cho cảm biến chạy pin. Việc bind chia thành từng bước, mỗi lần cảm biến
-  thức làm một bước.
-- Chưa có: hỏi thiết bị có những endpoint nào, mỗi endpoint có cluster gì. Công tắc nhiều nút cần thông tin này.
-- Chưa có: gửi lệnh tới thiết bị, giữ trạng thái bật/tắt, đọc số đo điện.
-- Chưa có `docs/devices.md`, nên chưa biết đang có những model công tắc và ổ cắm nào.
-- `git pull` không chạy được: nhánh `main` chưa có trên remote. Plan này viết theo code đang có trên máy.
+- Done: manufacturer and model identification via the Basic cluster. Read commands are only sent to endpoint 1.
+- Done: device list storage, signal map, updates over WebSocket.
+- Done: decoding of Report Attributes and Read Attributes Response, but only temperature, humidity and battery are
+  understood.
+- Done: binding clusters to the gateway, but only for battery-powered sensors. Binding is split into steps, one step
+  each time the sensor wakes.
+- Missing: querying which endpoints a device has and which clusters each endpoint has. Multi-gang switches need this.
+- Missing: sending commands to devices, keeping on/off state, reading power measurements.
+- No `docs/devices.md` yet, so it is unknown which switch and socket models are present.
+- `git pull` does not work: the `main` branch does not exist on the remote yet. This plan is written against the local
+  code.
 
-## Ràng buộc chung
+## General constraints
 
-- Không làm hỏng các phần đang chạy: ghép thiết bị, cảm biến nhiệt độ, bản đồ sóng, WiFi.
-- Sửa ít nhất có thể. Dùng lại khung đang có:
-  - Giải mã thuộc tính: thêm loại số đo mới vào chỗ đang giải mã nhiệt độ, độ ẩm.
-  - Bind và đọc giá trị ban đầu: dùng lại cách đang làm cho cảm biến, nhưng thiết bị cắm điện luôn thức nên làm
-    hết các bước một lượt.
-  - Đẩy sự kiện lên web qua WebSocket đang có.
-- Web vẫn viết bằng HTML/CSS/JS thuần. Không thêm thư viện, không thêm bước build. Tổng trang web nén vẫn dưới 200 KB.
-- Giao diện theo skill `ui-design-system`. Sửa UI xong thì chụp màn hình kiểm tra bằng `tools/web_mock_server.py`
-  trước khi commit.
-- Trạng thái bật/tắt và số đo điện chỉ giữ trong RAM. Thông tin endpoint và cluster thì lưu vào flash.
+- Do not break what already works: device pairing, temperature sensors, signal map, WiFi.
+- Change as little as possible. Reuse the existing framework:
+  - Attribute decoding: add the new measurement types where temperature and humidity are decoded.
+  - Bind and initial read: reuse the approach used for sensors, but mains-powered devices are always awake, so do all
+    steps in one pass.
+  - Push events to the web over the existing WebSocket.
+- The web stays plain HTML/CSS/JS. No libraries, no build step. Total compressed web UI stays under 200 KB.
+- UI follows the `ui-design-system` skill. After UI changes, take screenshots with `tools/web_mock_server.py` to check
+  before committing.
+- On/off state and power readings are kept only in RAM. Endpoint and cluster info is stored in flash.
 
-## Không làm
+## Out of scope
 
-- Không làm công tắc và ổ cắm Tuya TS0601 (cluster 0xEF00). Phần đó thuộc giai đoạn 5 của plan chính.
-- Không làm đèn: độ sáng, màu, nhiệt độ màu. Không làm rèm.
-- Không làm hẹn giờ, đếm ngược tắt, kịch bản tự động, nhóm thiết bị (Zigbee group).
-- Không làm các cài đặt riêng của Tuya: khóa trẻ em, đèn báo trên ổ, trạng thái khi có điện lại, chế độ nút bấm.
-- Không lưu lịch sử điện năng theo ngày hay tháng, không vẽ biểu đồ. Chỉ hiện số hiện tại.
+- No Tuya TS0601 switches and sockets (cluster 0xEF00). That belongs to phase 5 of the main plan.
+- No lights: brightness, color, color temperature. No curtains.
+- No timers, countdown off, automations, device groups (Zigbee group).
+- No Tuya-specific settings: child lock, socket indicator LED, power-on state, button mode.
+- No daily or monthly energy history, no charts. Only current values are shown.
 
-## Các giai đoạn
+## Phases
 
-Ghi chú triển khai (2026-12-15): `POST /api/devices/onoff` trả 202 ngay, kết quả và lỗi "Thiết bị không trả lời"
-(sau 3 giây) đi qua WebSocket `onoff_result`, vì web server chỉ có một task, không chờ phản hồi Zigbee được.
+Implementation note (2026-12-15): `POST /api/devices/onoff` returns 202 immediately; the result and the "Device not
+responding" error (after 3 seconds) go over the WebSocket `onoff_result`, because the web server has only one task and
+cannot wait for a Zigbee response.
 
-### Giai đoạn 0 — 👤 Người làm: liệt kê công tắc và ổ cắm đang có
+### Phase 0 — 👤 Manual: list existing switches and sockets
 
-- **Việc làm**:
-  - Ghép vào gateway ít nhất 1 ổ cắm có đo điện, 1 công tắc 1 nút và 1 công tắc 2 hoặc 3 nút. Nên là loại có dây N.
-  - Ghi hãng và model mà web đang hiện (dạng `_TZ3000_xxx` / `TS011F`) vào `docs/devices.md`.
-  - Ghi thêm thiết bị đó dùng điện lưới hay pin, có đo điện hay không.
-- **Cách kiểm tra**: `docs/devices.md` có đủ các thiết bị trên. Model nào là TS0601 thì đánh dấu để chuyển sang plan
-  chính.
+- **Work**:
+  - Pair at least 1 socket with power metering, 1 single-gang switch and 1 two- or three-gang switch to the gateway.
+    Preferably models with a neutral wire.
+  - Record the manufacturer and model shown on the web (in the form `_TZ3000_xxx` / `TS011F`) in `docs/devices.md`.
+  - Also record whether the device is mains- or battery-powered and whether it has power metering.
+- **Verification**: `docs/devices.md` lists all the devices above. Any TS0601 model is marked to move to the main
+  plan.
 
-### Giai đoạn 1 — Hỏi endpoint và cluster của thiết bị ✅ (2026-12-15, chưa build/thử trên mạch)
+### Phase 1 — Query device endpoints and clusters ✅ (2026-12-15, not yet built/tested on the board)
 
-- **Việc làm**:
-  - Sau khi nhận diện xong một thiết bị cắm điện, gateway hỏi danh sách endpoint của nó, rồi hỏi từng endpoint có những
-    cluster vào/ra nào.
-  - Lưu kết quả vào flash, giữ nguyên qua khởi động lại. Thiết bị vào lại mạng sau khi reset thì hỏi lại.
-  - Thiết bị chạy pin không hỏi ở giai đoạn này, để không làm hỏng luồng cảm biến đang chạy.
-  - Từ kết quả, tự xếp loại: có On/Off (0x0006) ở 1 endpoint là ổ cắm hoặc công tắc 1 nút. Có ở nhiều endpoint là
-    công tắc nhiều nút. Có thêm 0x0B04 hoặc 0x0702 là ổ cắm có đo điện.
-  - Trang chi tiết thiết bị trên web hiện danh sách endpoint và cluster.
-  - Bổ sung dữ liệu giả lập trong `tools/web_mock_server.py`.
-- **Cách kiểm tra**:
-  - Công tắc 2 nút hiện 2 endpoint, mỗi endpoint có 0x0006.
-  - Ổ cắm có đo điện hiện thêm 0x0B04 hoặc 0x0702.
-  - Khởi động lại gateway: thông tin vẫn còn, log không hỏi lại.
+- **Work**:
+  - After a mains-powered device finishes device interview, the gateway queries its endpoint list, then asks each
+    endpoint for its input/output clusters.
+  - Store the result in flash, kept across reboots. A device that rejoins the network after a reset is queried again.
+  - Battery-powered devices are not queried in this phase, so the working sensor flow is not broken.
+  - From the result, classify automatically: On/Off (0x0006) on 1 endpoint is a socket or single-gang switch. On
+    multiple endpoints is a multi-gang switch. Additionally having 0x0B04 or 0x0702 is a socket with power metering.
+  - The device detail page on the web shows the endpoint and cluster list.
+  - Add mock data in `tools/web_mock_server.py`.
+- **Verification**:
+  - A 2-gang switch shows 2 endpoints, each with 0x0006.
+  - A socket with power metering additionally shows 0x0B04 or 0x0702.
+  - Reboot the gateway: the info is still there, the log shows no re-query.
 
-### Giai đoạn 2 — Bật/tắt từ web ✅ (2026-12-15, chưa build/thử trên mạch)
+### Phase 2 — On/off from the web ✅ (2026-12-15, not yet built/tested on the board)
 
-- **Việc làm**:
-  - Thêm API gửi lệnh bật, tắt, đảo trạng thái tới một endpoint của một thiết bị. Lệnh gửi qua task Zigbee.
-  - Không nhận được phản hồi trong 3 giây thì API báo lỗi "Thiết bị không trả lời".
-  - Ngay khi ghép xong và sau mỗi lần gateway khởi động, đọc trạng thái On/Off của từng endpoint, để web có trạng
-    thái ban đầu.
-  - Thẻ thiết bị trên web:
-    - Mỗi endpoint có On/Off là một nút gạt. Công tắc nhiều nút hiện nhiều nút gạt, đặt tên mặc định "Nút 1",
-      "Nút 2"…
-    - Bấm thì nút gạt đổi ngay. Thiết bị báo lỗi thì trả nút gạt về như cũ và hiện thông báo.
-  - Thay đổi trạng thái được đẩy qua WebSocket, nên máy khác đang mở web cũng thấy.
-- **Cách kiểm tra**:
-  - Bật/tắt ổ cắm và từng nút của công tắc 2 nút từ điện thoại: thiết bị đổi dưới 1 giây.
-  - Mở web trên hai máy: bấm ở máy này thì máy kia đổi theo.
-  - Rút điện ổ cắm rồi bấm trên web: sau 3 giây có báo lỗi, nút gạt trả về trạng thái cũ.
+- **Work**:
+  - Add an API that sends on, off, toggle commands to one endpoint of a device. Commands go through the Zigbee task.
+  - If no response arrives within 3 seconds, the API reports the error "Device not responding".
+  - Right after pairing and after each gateway boot, read the On/Off state of each endpoint so the web has an initial
+    state.
+  - Device card on the web:
+    - Each endpoint with On/Off is a toggle. Multi-gang switches show multiple toggles, with default names
+      "Button 1", "Button 2"…
+    - Tapping flips the toggle immediately. If the device reports an error, revert the toggle and show a message.
+  - State changes are pushed over WebSocket, so other machines with the web open see them too.
+- **Verification**:
+  - Turn the socket and each button of a 2-gang switch on/off from a phone: the device changes in under 1 second.
+  - Open the web on two machines: tapping on one changes the other.
+  - Unplug the socket, then tap on the web: after 3 seconds an error is shown and the toggle reverts to its old state.
 
-### Giai đoạn 3 — Trạng thái về web khi bấm tay ✅ (2026-12-15, chưa build/thử trên mạch)
+### Phase 3 — State back to the web on manual press ✅ (2026-12-15, not yet built/tested on the board)
 
-- **Việc làm**:
-  - Với mỗi endpoint có On/Off: bind cluster On/Off về gateway và cài báo cáo khi đổi trạng thái. Một số model
-    Tuya không nhận lệnh cài báo cáo nhưng vẫn tự báo về sau khi bind. Trường hợp này coi là bình thường, chỉ ghi
-    log.
-  - Nhận báo cáo On/Off thì cập nhật trạng thái và đẩy lên web.
-  - Phòng khi thiết bị không tự báo: cứ 60 giây đọc lại trạng thái của thiết bị cắm điện nào chưa báo gì trong
-    khoảng đó.
-  - Thiết bị cắm điện không trả lời 3 lần đọc liên tiếp thì đánh dấu "Mất kết nối" trên thẻ.
-- **Cách kiểm tra**:
-  - Bấm tay từng nút trên công tắc tường: thẻ web đổi dưới 2 giây.
-  - Rút điện ổ cắm: trong khoảng 3 phút thẻ hiện "Mất kết nối".
-  - Cắm điện lại: thẻ trở lại bình thường, trạng thái đúng.
+- **Work**:
+  - For each endpoint with On/Off: bind the On/Off cluster to the gateway and configure reporting on state change.
+    Some Tuya models reject the configure-reporting command but still report on their own after binding. This case is
+    treated as normal, only logged.
+  - On receiving an On/Off report, update the state and push it to the web.
+  - In case a device does not report on its own: every 60 seconds, re-read the state of any mains-powered device that
+    has not reported anything in that interval.
+  - A mains-powered device that does not answer 3 consecutive reads is marked "Disconnected" on its card.
+- **Verification**:
+  - Press each button on the wall switch by hand: the web card changes in under 2 seconds.
+  - Unplug the socket: within about 3 minutes the card shows "Disconnected".
+  - Plug it back in: the card returns to normal with the correct state.
 
-### Giai đoạn 4 — Số đo điện của ổ cắm ✅ (2026-12-15, chưa build/thử trên mạch)
+### Phase 4 — Socket power readings ✅ (2026-12-15, not yet built/tested on the board)
 
-- **Việc làm**:
-  - Với ổ cắm có 0x0B04 hoặc 0x0702: bind về gateway, cài báo cáo, rồi đọc ngay một lần:
-    - Từ 0x0B04: công suất, điện áp, dòng điện.
-    - Từ 0x0702: số điện đã dùng.
-    - Các hệ số nhân/chia của từng cluster.
-  - Quy đổi ra W, V, A, kWh theo đúng hệ số thiết bị báo. Không đọc được hệ số thì dùng giá trị mặc định của
-    TS011F, tra từ Zigbee2MQTT và ghi rõ nguồn trong comment.
-  - Thiết bị không tự báo thì đọc lại mỗi 60 giây khi ổ đang bật.
-  - Thẻ ổ cắm hiện công suất hiện tại. Trang chi tiết hiện đủ 4 số kèm thời điểm đo.
-- **Cách kiểm tra**:
-  - Cắm bóng đèn hoặc thiết bị đã biết công suất. Số W trên web lệch dưới 10%, điện áp nằm trong khoảng 210–240 V.
-  - Tắt ổ thì công suất về 0 trong vòng 1 phút.
-  - kWh tăng dần, không nhảy giật cục.
+- **Work**:
+  - For sockets with 0x0B04 or 0x0702: bind to the gateway, configure reporting, then read once immediately:
+    - From 0x0B04: power, voltage, current.
+    - From 0x0702: energy used.
+    - The multiplier/divisor of each cluster.
+  - Convert to W, V, A, kWh using the factors the device reports. If the factors cannot be read, use the TS011F
+    defaults, looked up from Zigbee2MQTT, citing the source in a comment.
+  - If the device does not report on its own, re-read every 60 seconds while the socket is on.
+  - The socket card shows current power. The detail page shows all 4 values with the measurement time.
+- **Verification**:
+  - Plug in a bulb or a device with known power. The W value on the web is off by less than 10%, voltage is within
+    210–240 V.
+  - Turning the socket off brings power to 0 within 1 minute.
+  - kWh increases gradually, without jumps.
 
-### Giai đoạn 5 — 👤 Người làm: thử trên thiết bị thật
+### Phase 5 — 👤 Manual: test on real devices
 
-- **Việc làm**:
-  - Nạp firmware, dùng mọi công tắc và ổ cắm trong `docs/devices.md` qua web trong 1 ngày.
-  - Model nào không chạy đúng (không báo khi bấm tay, số điện sai hệ số) thì gửi log và nội dung
-    `/api/zigbee/frames` cho agent.
-- **Cách kiểm tra**: mọi model trong danh sách đều bật/tắt được và báo đúng trạng thái. Model nào bỏ qua thì ghi lý
-  do vào `docs/devices.md`.
+- **Work**:
+  - Flash the firmware, use every switch and socket in `docs/devices.md` via the web for 1 day.
+  - For any model that does not work correctly (no report on manual press, wrong power factor), send the log and the
+    contents of `/api/zigbee/frames` to the agent.
+- **Verification**: every model in the list can be turned on/off and reports state correctly. For any model skipped,
+  record the reason in `docs/devices.md`.
 
-## Rủi ro / câu hỏi còn mở
+## Risks / open questions
 
-- Một số ổ cắm TS011F đời mới chỉ báo số đo điện khi được đọc kiểu Tuya lúc ghép. Nếu gặp thì xử lý theo model ở
-  giai đoạn 4.
-- Công tắc không dây N thường là thiết bị cuối, không làm router và trả lời chậm hơn. Mục tiêu dưới 1 giây có thể
-  không đạt với loại này.
-- Thêm việc đọc định kỳ sẽ làm tăng lưu lượng mạng. Với khoảng 15 thiết bị và chu kỳ 60 giây thì không đáng kể, nhưng
-  cần xem log khi chạy thử.
+- Some newer TS011F sockets only report power readings if read the Tuya way during pairing. If encountered, handle it
+  per model in phase 4.
+- Switches without a neutral wire are usually end devices, not routers, and respond more slowly. The under-1-second
+  target may not be met for this type.
+- Adding periodic reads increases network traffic. With about 15 devices and a 60-second cycle it is negligible, but
+  check the logs during testing.

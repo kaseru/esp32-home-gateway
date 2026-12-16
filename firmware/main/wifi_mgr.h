@@ -9,10 +9,10 @@
 #define WIFI_MGR_HOSTNAME "zgw"
 
 typedef enum {
-    WIFI_MGR_NOT_CONFIGURED = 0, /* chưa có thông tin WiFi nhà */
+    WIFI_MGR_NOT_CONFIGURED = 0, /* no home WiFi credentials yet */
     WIFI_MGR_CONNECTING,
     WIFI_MGR_CONNECTED,
-    WIFI_MGR_FAILED, /* thử nhiều lần không vào được, vẫn tiếp tục thử ngầm */
+    WIFI_MGR_FAILED, /* failed after many attempts, still retrying in the background */
 } wifi_mgr_state_t;
 
 typedef struct {
@@ -20,36 +20,36 @@ typedef struct {
     char             ssid[33];
     char             ip[16];
     int8_t           rssi;
-    uint8_t          bssid[6];   /* điểm phát đang nối (WiFi mesh có nhiều điểm cùng tên) */
+    uint8_t          bssid[6];   /* connected access point (mesh WiFi has several with the same name) */
     uint8_t          channel;
-    uint16_t         roams;      /* số lần tự chuyển sang điểm phát mạnh hơn từ lúc khởi động */
-    int64_t          connected_us; /* lúc vào mạng (esp_timer), 0 = chưa */
+    uint16_t         roams;      /* number of automatic switches to a stronger access point since boot */
+    int64_t          connected_us; /* when connected (esp_timer), 0 = not yet */
     char             error[128];
-    bool             ap_active;  /* đang phát WiFi cài đặt */
+    bool             ap_active;  /* setup WiFi is being broadcast */
     char             ap_ssid[16];
     char             ap_ip[16];
 } wifi_mgr_status_t;
 
-/* Hàm nhận thông báo khi trạng thái WiFi đổi (gọi từ task sự kiện). */
+/* Callback notified when the WiFi state changes (called from the event task). */
 typedef void (*wifi_mgr_change_cb_t)(void);
 
 esp_err_t wifi_mgr_start(void);
 void      wifi_mgr_get_status(wifi_mgr_status_t *out);
 const char *wifi_mgr_state_str(wifi_mgr_state_t s);
 
-/* Lưu thông tin WiFi nhà và kết nối ngay. password rỗng = mạng mở. */
+/* Save the home WiFi credentials and connect right away. Empty password = open network. */
 esp_err_t wifi_mgr_set_credentials(const char *ssid, const char *password);
 
-/* Xóa thông tin WiFi nhà. Đang ở chế độ thường thì khởi động lại vào chế độ cài đặt. */
+/* Clear the home WiFi credentials. In normal mode, restart into setup mode. */
 esp_err_t wifi_mgr_forget(void);
 
-/* Đang ở chế độ cài đặt: WiFi cài đặt bật, Zigbee chưa được bật. */
+/* In setup mode: setup WiFi on, Zigbee not started yet. */
 bool wifi_mgr_in_setup_mode(void);
 
-/* Chờ tới khi rời chế độ cài đặt (trả về ngay nếu đang ở chế độ thường). */
+/* Wait until setup mode is left (returns immediately in normal mode). */
 void wifi_mgr_wait_setup_done(void);
 
-/* Quét mạng (chặn ~2-3 giây). Trả về số mạng, đã bỏ trùng tên, xếp theo tín hiệu. */
+/* Scan for networks (blocks ~2-3 seconds). Returns the network count, de-duplicated by name, sorted by signal. */
 int wifi_mgr_scan(wifi_ap_record_t *out, int max);
 
 void wifi_mgr_set_change_cb(wifi_mgr_change_cb_t cb);

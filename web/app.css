@@ -1,5 +1,5 @@
-/* Zigbee Gateway – giao diện web nhúng trong firmware.
-   Token theo ui-design-system (phong cách refined, màu nhấn Deep Teal). */
+/* Zigbee Gateway – web UI embedded in the firmware.
+   Tokens follow ui-design-system (refined style, Deep Teal accent). */
 
 @font-face { font-family: "Be Vietnam Pro"; font-weight: 400; font-display: swap; src: url(/fonts/bvp-vi-400.woff2) format("woff2"); unicode-range: U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB; }
 @font-face { font-family: "Be Vietnam Pro"; font-weight: 500; font-display: swap; src: url(/fonts/bvp-vi-500.woff2) format("woff2"); unicode-range: U+0102-0103,U+0110-0111,U+0128-0129,U+0168-0169,U+01A0-01A1,U+01AF-01B0,U+0300-0301,U+0303-0304,U+0308-0309,U+0323,U+0329,U+1EA0-1EF9,U+20AB; }
@@ -108,7 +108,7 @@ a:hover { text-decoration: underline; }
 
 .boot { min-height: 100vh; display: grid; place-items: center; color: var(--muted-foreground); }
 
-/* ---------- Nút ---------- */
+/* ---------- Buttons ---------- */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   height: 36px; padding: 0 16px; border-radius: var(--r-md);
@@ -160,7 +160,7 @@ a:hover { text-decoration: underline; }
 .alert-success { color: var(--success); background: var(--success-soft); border-color: color-mix(in srgb, var(--success) 25%, transparent); }
 .alert p { color: var(--foreground); }
 .alert strong { font-weight: 600; }
-/* Link trong câu: nới vùng chạm lên 44px mà không đẩy dòng (padding dọc của phần tử inline không đổi chiều cao dòng) */
+/* Inline links: enlarge the touch target to 44px without pushing lines apart (vertical padding on inline elements doesn't change line height) */
 .alert a { padding: 13px 0; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---------- Badge ---------- */
@@ -242,7 +242,7 @@ a:hover { text-decoration: underline; }
 
 .banner { margin: 0; border-radius: 0; border-width: 0 0 1px; }
 
-/* ---------- Card, nhóm cài đặt ---------- */
+/* ---------- Cards, settings groups ---------- */
 .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); }
 .group-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
 .group-icon {
@@ -267,7 +267,7 @@ a:hover { text-decoration: underline; }
 .grid-2 { display: grid; gap: 16px; }
 @media (min-width: 1100px) { .grid-2 { grid-template-columns: 1fr 1fr; align-items: start; } }
 
-/* ---------- Ô trạng thái mạng ---------- */
+/* ---------- Network status hero ---------- */
 .hero {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 20px; border-radius: var(--r-lg);
@@ -277,7 +277,7 @@ a:hover { text-decoration: underline; }
 .hero-title { font-size: 18px; line-height: 26px; font-weight: 600; }
 .hero-icon { width: 48px; height: 48px; border-radius: var(--r-lg); display: grid; place-items: center; background: var(--card); color: var(--primary); box-shadow: var(--elev-xs); }
 
-/* ---------- Danh sách ---------- */
+/* ---------- Lists ---------- */
 .list { display: grid; }
 .list-item { display: flex; align-items: center; gap: 12px; padding: 12px 20px; min-height: 56px; }
 .list-item + .list-item { border-top: 1px solid var(--border); }
@@ -301,7 +301,7 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
   .list-item .chev { display: none; }
 }
 
-/* ---------- Bản đồ sóng ---------- */
+/* ---------- Signal map ---------- */
 .map-wrap { padding: 8px 12px 12px; }
 .map-canvas { min-height: 120px; }
 .map-canvas svg { display: block; }
@@ -315,7 +315,7 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .map-legend { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 4px 8px 0; font-size: 12px; color: var(--muted-foreground); }
 .map-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .map-legend i { width: 16px; height: 3px; border-radius: 2px; display: inline-block; }
-.map-legend i.dash { background: repeating-linear-gradient(90deg, var(--muted-foreground) 0 4px, transparent 4px 8px); opacity: 0.7; /* slop-ok: nét đứt của chú thích, không phải gradient trang trí */ }
+.map-legend i.dash { background: repeating-linear-gradient(90deg, var(--muted-foreground) 0 4px, transparent 4px 8px); opacity: 0.7; /* slop-ok: dashed legend line, not a decorative gradient */ }
 .map-tree { list-style: none; margin: 0; padding: 4px 0; display: grid; }
 .map-tree li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px 6px calc(8px + var(--depth) * 18px); position: relative; }
 .map-tree li + li { border-top: 1px solid var(--border); }
@@ -335,7 +335,7 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .map-weak { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 4px; }
 .map-weak .section-label { padding: 0 20px; }
 
-/* ---------- Trạng thái trống / skeleton ---------- */
+/* ---------- Empty state / skeleton ---------- */
 .empty {
   display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center;
   padding: 48px 24px; border: 1px dashed var(--input); border-radius: var(--r-lg); background: var(--card);
@@ -343,11 +343,18 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .empty-icon { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: var(--primary-soft); color: var(--primary); }
 .empty h2 { font-size: 18px; line-height: 26px; }
 .empty p { color: var(--muted-foreground); max-width: 420px; text-wrap: pretty; }
-.skeleton { border-radius: var(--r-sm); background: var(--muted); animation: pulse 1.6s ease-in-out infinite; /* slop-ok: skeleton khi đang tải */ }
+.skeleton { border-radius: var(--r-sm); background: var(--muted); animation: pulse 1.6s ease-in-out infinite; /* slop-ok: loading skeleton */ }
 @keyframes pulse { 50% { opacity: 0.55; } }
 
-/* ---------- Trang đơn (cài đặt lần đầu, đăng nhập) ---------- */
+/* ---------- Standalone pages (first-time setup, login) ---------- */
 .solo { min-height: 100vh; display: grid; justify-items: center; align-content: start; padding: 48px 16px; gap: 24px; }
+.solo-head { width: 100%; max-width: 480px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* Language switch (EN / VI) */
+.lang-switch { flex: none; display: inline-flex; padding: 2px; gap: 2px; background: var(--muted); border-radius: var(--r-md); }
+.lang-switch button { font: inherit; font-size: 12px; font-weight: 500; letter-spacing: 0.04em; color: var(--muted-foreground); background: none; border: 0; border-radius: var(--r-sm); min-height: 36px; min-width: 44px; padding: 0 10px; cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
+.lang-switch button:hover { color: var(--foreground); }
+.lang-switch button[aria-pressed="true"] { background: var(--card); color: var(--foreground); box-shadow: var(--elev-xs); }
+.lang-switch button:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 @media (min-width: 768px) { .solo { padding-top: 10vh; } }
 .solo .brand { font-size: 16px; }
 .solo-card { width: 100%; max-width: 480px; padding: 24px; display: grid; gap: 20px; box-shadow: var(--elev-sm); }
@@ -359,7 +366,7 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .steps li[data-state="done"]::before, .steps li[data-state="current"]::before { background: var(--primary); }
 .steps li[data-state="current"] { color: var(--foreground); font-weight: 500; }
 
-/* ---------- Danh sách WiFi ---------- */
+/* ---------- WiFi list ---------- */
 .wifi-list { display: grid; border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; background: var(--card); }
 .wifi-opt {
   display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 8px 14px;
@@ -390,7 +397,7 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .dlg-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px; display: grid; gap: 16px; align-content: start; }
 .dlg-foot { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 
-/* ---------- Ghép thiết bị ---------- */
+/* ---------- Device pairing ---------- */
 .countdown { display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: var(--r-lg); background: var(--primary-soft); }
 .countdown-ring { position: relative; width: 64px; height: 64px; flex-shrink: 0; }
 .countdown-ring svg { width: 64px; height: 64px; transform: rotate(-90deg); }
@@ -420,7 +427,7 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
-/* ---------- Cập nhật firmware ---------- */
+/* ---------- Firmware update ---------- */
 .file-pick {
   display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 4px 12px 4px 4px;
   border: 1px solid var(--input); border-radius: var(--r-md); background: var(--card); box-shadow: var(--elev-xs); cursor: pointer;
@@ -437,7 +444,7 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .progress-bar { height: 100%; border-radius: inherit; background: var(--primary); transition: width .15s linear; }
 .progress-meta { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
 
-/* ---------- Số đo cảm biến ---------- */
+/* ---------- Sensor readings ---------- */
 .text-warning { color: var(--warning); font-weight: 500; }
 .reading { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; line-height: 1.15; }
 .reading-main { font-size: 18px; font-weight: 600; color: var(--foreground); }
@@ -449,10 +456,10 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .metric-label .icon { width: 16px; height: 16px; color: var(--primary); }
 .metric-value { font-size: 22px; font-weight: 600; line-height: 1.2; }
 .metric .badge { justify-self: start; }
-/* Màn hẹp: dòng có số đo thì bỏ huy hiệu sóng cho đỡ chật (sóng vẫn xem trong hộp thoại) */
+/* Narrow screens: rows with readings drop the signal badge to save space (signal is still shown in the dialog) */
 @media (max-width: 559px) { .list-btn .reading + .badge.plain { display: none; } }
 
-/* ---------- Phần cứng hub ---------- */
+/* ---------- Hub hardware ---------- */
 .hw-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 16px 20px; border-top: 1px solid var(--border); }
 @media (min-width: 900px) { .hw-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
 .hw-tile { display: grid; gap: 6px; align-content: start; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--card); min-width: 0; }
@@ -461,7 +468,7 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .progress.is-warning .progress-bar { background: var(--warning); }
 .progress.is-error .progress-bar { background: var(--destructive); }
 
-/* ---------- Công tắc, ổ cắm ---------- */
+/* ---------- Switches, plugs ---------- */
 .item-icon.is-on { background: var(--primary-soft); color: var(--primary); }
 .dev-row { padding: 0; gap: 0; }
 .dev-row .dev-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 20px; min-height: 56px; align-self: stretch; }

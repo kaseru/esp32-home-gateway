@@ -1,37 +1,37 @@
-//! Tiện ích chung: thời gian, chuỗi C, thông tin chip, hẹn giờ.
+//! Common utilities: time, C strings, chip info, timers.
 
 use std::ffi::{c_char, CStr};
 
 use esp_idf_svc::sys;
 use esp_idf_svc::timer::{EspTaskTimerService, EspTimer};
 
-/// Micro giây từ lúc khởi động (esp_timer).
+/// Microseconds since boot (esp_timer).
 pub fn now_us() -> i64 {
     unsafe { sys::esp_timer_get_time() }
 }
 
-/// Giây đã trôi qua kể từ mốc `us` (theo now_us).
+/// Seconds elapsed since timestamp `us` (per now_us).
 pub fn ago_s(us: i64) -> i64 {
     (now_us() - us) / 1_000_000
 }
 
-/// Đọc chuỗi C trong mảng cố định (tên phân vùng, phiên bản…).
+/// Read a C string from a fixed-size array (partition name, version…).
 pub fn cstr(buf: &[c_char]) -> &str {
-    // SAFETY: c_char và u8 cùng kích thước
+    // SAFETY: c_char and u8 have the same size
     let bytes = unsafe { &*(buf as *const [c_char] as *const [u8]) };
     CStr::from_bytes_until_nul(bytes).ok().and_then(|s| s.to_str().ok()).unwrap_or("")
 }
 
-/// Đọc chuỗi C từ con trỏ (NULL → rỗng).
+/// Read a C string from a pointer (NULL → empty).
 pub fn cstr_ptr<'a>(p: *const c_char) -> &'a str {
     if p.is_null() {
         return "";
     }
-    // SAFETY: con trỏ tới chuỗi kết thúc bằng 0 do ESP-IDF trả về, sống suốt chương trình
+    // SAFETY: pointer to a NUL-terminated string returned by ESP-IDF, valid for the whole program
     unsafe { CStr::from_ptr(p) }.to_str().unwrap_or("")
 }
 
-/// Tên lỗi ESP-IDF, vd "ESP_ERR_TIMEOUT".
+/// ESP-IDF error name, e.g. "ESP_ERR_TIMEOUT".
 pub fn err_name(e: sys::esp_err_t) -> &'static str {
     cstr_ptr(unsafe { sys::esp_err_to_name(e) })
 }
@@ -55,11 +55,11 @@ struct ChipInfo {
 }
 
 extern "C" {
-    // esp_chip_info.h không có trong lớp nối của esp-idf-sys
+    // esp_chip_info.h is not in the esp-idf-sys bindings
     fn esp_chip_info(out: *mut ChipInfo);
 }
 
-/// Phiên bản chip dạng "ESP32-C6 rev v0.2".
+/// Chip revision in the form "ESP32-C6 rev v0.2".
 pub fn chip_desc() -> String {
     let mut c = ChipInfo { model: 0, features: 0, revision: 0, cores: 0 };
     unsafe { esp_chip_info(&mut c) };
@@ -71,34 +71,34 @@ pub fn reset_reason() -> (u32, &'static str) {
     (r, zgw_core::reset_reason_str(r))
 }
 
-/// Dịch vụ hẹn giờ chung (callback chạy trong task esp_timer).
+/// Shared timer service (callbacks run in the esp_timer task).
 pub fn timer_service() -> &'static EspTaskTimerService {
     use std::sync::OnceLock;
     static SVC: OnceLock<EspTaskTimerService> = OnceLock::new();
     SVC.get_or_init(|| EspTaskTimerService::new().expect("timer service"))
 }
 
-/// Tạo hẹn giờ một lần (chưa chạy). Gọi `.after(..)` để hẹn, `.cancel()` để huỷ.
+/// Create a one-shot timer (not started). Call `.after(..)` to schedule, `.cancel()` to cancel.
 pub fn timer(f: impl FnMut() + Send + 'static) -> EspTimer<'static> {
-    timer_service().timer(f).expect("tạo timer")
+    timer_service().timer(f).expect("create timer")
 }
 
-/// Khởi động lại sau `ms` mili giây (để kịp gửi phản hồi web).
+/// Restart after `ms` milliseconds (leaving time to send the web response).
 pub fn restart_after(ms: u64) {
     crate::sched::after(ms, || unsafe { sys::esp_restart() });
 }
 
-/// Tạo thread FreeRTOS có tên, cỡ stack, độ ưu tiên.
+/// Create a FreeRTOS thread with a name, stack size and priority.
 pub fn spawn(name: &'static CStr, stack: usize, prio: u8, f: impl FnOnce() + Send + 'static) {
     use esp_idf_svc::hal::task::thread::ThreadSpawnConfiguration;
     ThreadSpawnConfiguration { name: Some(name), stack_size: stack, priority: prio, ..Default::default() }
         .set()
-        .expect("cấu hình thread");
-    std::thread::Builder::new().stack_size(stack).spawn(f).expect("tạo thread");
-    ThreadSpawnConfiguration::default().set().expect("cấu hình thread");
+        .expect("configure thread");
+    std::thread::Builder::new().stack_size(stack).spawn(f).expect("spawn thread");
+    ThreadSpawnConfiguration::default().set().expect("configure thread");
 }
 
-/// Thông tin bản firmware đang chạy (đọc từ esp_app_desc).
+/// Info about the running firmware (read from esp_app_desc).
 pub struct AppInfo {
     pub version: &'static str,
     pub project: &'static str,
@@ -115,7 +115,7 @@ pub fn idf_version() -> &'static str {
     cstr_ptr(unsafe { sys::esp_get_idf_version() })
 }
 
-/// Mã SHA256 của file ELF, rút gọn theo CONFIG_APP_RETRIEVE_LEN_ELF_SHA (mặc định 9 ký tự) như bản C.
+/// SHA256 of the ELF file, truncated to CONFIG_APP_RETRIEVE_LEN_ELF_SHA (default 9 characters) like the C build.
 pub fn elf_sha() -> String {
     let mut sha = [0u8; 17];
     unsafe { sys::esp_app_get_elf_sha256(sha.as_mut_ptr() as *mut _, sha.len()) };
@@ -129,7 +129,7 @@ pub fn flash_size() -> u32 {
     flash
 }
 
-/// RAM: trống, trống thấp nhất từng có, tổng, khối liền lớn nhất (byte).
+/// RAM: free, lowest free ever, total, largest contiguous block (bytes).
 pub struct Heap {
     pub free: u32,
     pub min: u32,

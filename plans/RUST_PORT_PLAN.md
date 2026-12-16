@@ -1,146 +1,157 @@
-# Plan chuyển firmware gateway sang Rust
+# Plan: port the gateway firmware to Rust
 
-## Mục tiêu
+## Goal
 
-Firmware gateway viết bằng Rust. C chỉ còn là thư viện gọi tới: ESP-IDF (WiFi, TCP/IP, NVS, OTA, web server) và
-thư viện Zigbee của Espressif. Người dùng không phải làm lại gì: cùng giao diện web, cùng mạng Zigbee, thiết bị đã
-ghép không phải ghép lại, cài đặt WiFi và mật khẩu web giữ nguyên.
+The gateway firmware is written in Rust. C remains only as libraries it calls into: ESP-IDF (WiFi, TCP/IP, NVS, OTA,
+web server) and Espressif's Zigbee library. The user does not have to redo anything: same web UI, same Zigbee network,
+already-paired devices do not need re-pairing, WiFi settings and the web password are kept.
 
-Đo bằng:
-- Nạp bản Rust qua trang web (OTA) đè lên bản C. Sau khi khởi động, mọi thiết bị đã ghép vẫn hiện đủ, cảm biến vẫn báo số đo,
-  không phải ghép lại thiết bị nào.
-- Mọi trang và mọi API web chạy như bản C. Các file trong `web/` không phải sửa.
-- Có bảng so sánh với bản C đo trên cùng mạch: RAM trống, RAM trống thấp nhất, CPU %, dung lượng firmware.
-- Chạy liên tục 3 ngày: không khởi động lại ngoài ý muốn, RAM trống thấp nhất không giảm dần.
+Measured by:
+- Flash the Rust build via the web page (OTA) over the C build. After boot, every paired device still shows up, sensors
+  still report readings, no device needs re-pairing.
+- Every web page and every web API works as in the C build. Files in `web/` need no changes.
+- A comparison table against the C build measured on the same board: free RAM, minimum free RAM, CPU %, firmware size.
+- Runs continuously for 3 days: no unexpected reboots, minimum free RAM does not trend downward.
 
-## Hiện trạng (2026-12-16, commit d1b213f)
+## Current state (2026-12-16, commit d1b213f)
 
-- Firmware C khoảng 4.700 dòng trong `firmware/main/`. Phần lớn nhất là danh sách thiết bị, giải mã ZCL và bản đồ
-  sóng (khoảng 1.800 dòng), tiếp theo là web server (khoảng 850 dòng) và WiFi (khoảng 530 dòng).
-- Đo trên mạch ngày 2026-12-15: dùng 151 KB trong khoảng 346 KB heap. Trống 194 KB, thấp nhất 183 KB. CPU khoảng 1%.
-  Firmware 1,48 MB.
-- Máy đã có toolchain Rust cho ESP (`espup`, toolchain `esp`, `ldproxy`) và ESP-IDF v5.5.1.
-- Repo `kaseru/esp32-smart-home` đã chạy Rust trên ESP-IDF v5.5.1 với `esp-idf-svc`. Mẫu dùng lại được: cấu hình
-  cargo, cách thêm component ESP-IDF từ xa và sinh lớp nối cho header C, cách nạp kèm bảng phân vùng, OTA, các dòng
-  sdkconfig để tiết kiệm RAM.
-- Công tắc và ổ cắm (`plans/SWITCH_SOCKET_PLAN.md`) đã làm trên bản C (commit 1dc1218): hỏi endpoint, bật/tắt từ
-  web, báo trạng thái, đo điện. Giai đoạn 5 chuyển cả phần này.
+- The C firmware is about 4,700 lines in `firmware/main/`. The largest part is the device list, ZCL decoding and the
+  signal map (about 1,800 lines), followed by the web server (about 850 lines) and WiFi (about 530 lines).
+- Measured on the board on 2026-12-15: 151 KB used out of about 346 KB heap. 194 KB free, minimum 183 KB. CPU about 1%.
+  Firmware 1.48 MB.
+- The machine already has the Rust toolchain for ESP (`espup`, `esp` toolchain, `ldproxy`) and ESP-IDF v5.5.1.
+- The `kaseru/esp32-smart-home` repo already runs Rust on ESP-IDF v5.5.1 with `esp-idf-svc`. Reusable patterns: cargo
+  configuration, how to add remote ESP-IDF components and generate bindings for C headers, how to flash with the
+  partition table, OTA, sdkconfig lines that save RAM.
+- Switches and sockets (`plans/SWITCH_SOCKET_PLAN.md`) are done in the C build (commit 1dc1218): endpoint discovery,
+  on/off from the web, state reporting, power metering. Phase 5 ports this part too.
 
-## Ràng buộc chung
+## General constraints
 
-- Mạch đang chạy bản C không được hỏng. Bản C giữ nguyên trong `firmware/` cho tới giai đoạn cuối. Lúc nào cũng nạp
-  lại được bản C qua USB.
-- Dùng chung một bảng phân vùng, chung khoá NVS và chung cách lưu dữ liệu với bản C. Nạp qua lại giữa hai bản không
-  mất cài đặt, không mất mạng Zigbee.
-- Bản Rust phải qua được kiểm tra firmware của bản C khi nạp qua web (tên project, chip), để lần chuyển đầu tiên
-  làm qua OTA được.
-- Chỉ dùng `unsafe` trong các module nối với C. Phần logic (thiết bị, ZCL, bản đồ sóng, web API) không dùng `unsafe`.
-- Bí mật (mật khẩu WiFi, khoá mạng Zigbee, mật khẩu web) không vào repo, không in ra log.
-- Mỗi giai đoạn thử trên mạch thật rồi mới commit.
+- The board running the C build must not break. The C build stays unchanged in `firmware/` until the final phase. The
+  C build can always be reflashed over USB.
+- Share the same partition table, the same NVS keys and the same data storage format with the C build. Flashing back
+  and forth between the two builds loses no settings and no Zigbee network.
+- The Rust build must pass the C build's firmware check when flashed via the web (project name, chip), so the first
+  switch-over can be done via OTA.
+- Use `unsafe` only in the modules that bind to C. The logic (devices, ZCL, signal map, web API) uses no `unsafe`.
+- Secrets (WiFi password, Zigbee network key, web password) do not go into the repo and are not printed to logs.
+- Each phase is tested on the real board before committing.
 
-## Không làm
+## Out of scope
 
-- Không thay thư viện Zigbee của Espressif bằng stack Rust (zigbee-rs…). Có thể xét lại khi zigbee-rs có bản
-  coordinator chạy độc lập trên C6.
-- Không sửa giao diện web, không đổi API.
-- Không thêm tính năng mới trong lúc chuyển (Tuya EF00 làm sau). Công tắc, ổ cắm đã có ở bản C nên chuyển luôn.
-- Không làm Rust thuần không dùng ESP-IDF (esp-hal, esp-radio).
-- Không cố giảm RAM trong lúc chuyển. Giảm RAM là việc riêng, xem mục rủi ro.
+- Do not replace Espressif's Zigbee library with a Rust stack (zigbee-rs…). May be reconsidered when zigbee-rs has a
+  standalone coordinator running on the C6.
+- Do not change the web UI, do not change the API.
+- Do not add new features during the port (Tuya EF00 comes later). Switches and sockets already exist in the C build,
+  so they are ported too.
+- Do not go pure Rust without ESP-IDF (esp-hal, esp-radio).
+- Do not try to reduce RAM during the port. Reducing RAM is a separate task, see risks.
 
-## Các giai đoạn
+## Phases
 
-### 0. Gọn bảng phân vùng (làm trên bản C) (xong 2026-12-16)
+### 0. Trim the partition table (done on the C build) (done 2026-12-16)
 
-**Việc làm:** bỏ vùng `www` (web đã gói trong firmware) và vùng `zb_fct` (thư viện Zigbee lưu vào `nvs`, không dùng
-vùng này). Giữ `nvs` 128 KB vì mạng Zigbee và danh sách thiết bị lưu ở đây. Giữ `coredump` để đọc lỗi khi mạch bị
-sập. Hai vùng firmware giữ 4 MB (đã chốt 2026-12-16; cần thì tăng sau, tối đa khoảng 7,9 MB mỗi vùng). `nvs`, `otadata`
-và hai vùng firmware giữ nguyên vị trí để không mất dữ liệu và không đổi bản đang chạy.
+**Work:** drop the `www` partition (the web UI is bundled into the firmware) and the `zb_fct` partition (the Zigbee
+library stores into `nvs` and does not use it). Keep `nvs` at 128 KB because the Zigbee network and the device list
+live there. Keep `coredump` to read errors when the board crashes. The two firmware partitions stay at 4 MB (decided
+2026-12-16; can grow later if needed, up to about 7.9 MB each). `nvs`, `otadata` and the two firmware partitions keep
+their positions so no data is lost and the running build does not change.
 
-**Cách kiểm tra:** nạp USB toàn bộ (bảng phân vùng và firmware). Sau khi khởi động: WiFi tự vào, đăng nhập web bằng
-mật khẩu cũ, mọi thiết bị đã ghép còn đủ, cảm biến vẫn báo số. Nạp tiếp một bản qua web OTA thành công.
+**Verification:** full USB flash (partition table and firmware). After boot: WiFi connects automatically, web login
+with the old password works, every paired device is still there, sensors still report readings. A subsequent web OTA
+flash succeeds.
 
-### 1. Khung Rust chạy được trên C6 (xong 2026-12-16)
+### 1. Rust skeleton running on the C6 (done 2026-12-16)
 
-**Việc làm:** tạo project Rust trong `firmware-rs/` cho ESP32-C6 trên ESP-IDF v5.5.1, dùng `esp-idf-svc`. Dùng chung
-bảng phân vùng và các dòng sdkconfig của bản C. Có script build và script nạp. Firmware chỉ in log khởi động và đọc
-được NVS. Ghi lại các lệnh build, nạp vào README.
+**Work:** create a Rust project in `firmware-rs/` for the ESP32-C6 on ESP-IDF v5.5.1, using `esp-idf-svc`. Share the
+partition table and sdkconfig lines with the C build. Provide a build script and a flash script. The firmware only
+prints a boot log and can read NVS. Document the build and flash commands in the README.
 
-**Cách kiểm tra:** build không cảnh báo. Nạp USB, log in ra phiên bản và số khoá đọc được trong NVS. Nạp lại bản C
-thì chạy như cũ, không mất gì.
+**Verification:** build has no warnings. Flash over USB, the log prints the version and the number of keys read from
+NVS. Reflashing the C build runs as before, nothing lost.
 
-### 2. WiFi, cài đặt lần đầu, mDNS (xong 2026-12-16, còn thử chế độ cài đặt)
+### 2. WiFi, first-time setup, mDNS (done 2026-12-16, setup mode still to test)
 
-**Việc làm:** chuyển WiFi sang Rust: điểm phát cài đặt khi chưa có WiFi (kèm DNS dẫn về trang cài đặt), vào WiFi nhà
-bằng cài đặt có sẵn trong NVS, tự chuyển sang điểm phát mạnh hơn, mDNS `zgw.local`. Hành vi giống bản C.
+**Work:** port WiFi to Rust: setup access point when no WiFi is configured (with DNS redirecting to the setup page),
+join home WiFi using the settings stored in NVS, automatically switch to a stronger access point, mDNS `zgw.local`.
+Same behavior as the C build.
 
-**Cách kiểm tra:** nạp USB. Mạch tự vào WiFi nhà và nối vào điểm phát gần (sóng trên -67 dBm), `zgw.local` phân giải
-được. Xoá cài đặt WiFi thì mạch phát điểm cài đặt, điện thoại vào được và lưu được WiFi.
+**Verification:** flash over USB. The board joins home WiFi on its own and connects to the nearby access point (signal
+above -67 dBm), `zgw.local` resolves. Erasing the WiFi settings makes the board start the setup access point; a phone
+can join it and save WiFi settings.
 
-### 3. Web server, đăng nhập, OTA, thông tin phần cứng (xong 2026-12-16)
+### 3. Web server, login, OTA, hardware info (done 2026-12-16)
 
-**Việc làm:** chuyển web server, đăng nhập bằng cookie, giới hạn đăng nhập sai, nạp firmware qua web (kèm quay lại
-bản cũ khi lỗi), thông tin hệ thống (CPU, RAM, nhiệt độ chip, flash, NVS) và dòng lệnh qua cổng USB. Các API Zigbee
-tạm trả trạng thái "chưa bật Zigbee".
+**Work:** port the web server, cookie-based login, failed-login limiting, firmware flashing via the web (with rollback
+to the previous build on failure), system info (CPU, RAM, chip temperature, flash, NVS) and the command line over the
+USB port. Zigbee APIs temporarily return a "Zigbee not enabled" state.
 
-**Cách kiểm tra:** đăng nhập bằng mật khẩu cũ. Trang Cài đặt hiện đủ thông tin WiFi và phần cứng. `ota_upload.py`
-nạp được bản Rust mới. Nạp một bản hỏng (không đánh dấu chạy tốt) thì tự quay lại bản trước. Nạp từ bản C sang bản
-Rust qua web được.
+**Verification:** log in with the old password. The Settings page shows full WiFi and hardware info. `ota_upload.py`
+can flash a new Rust build. Flashing a broken build (not marked as good) automatically rolls back to the previous
+build. Flashing from the C build to the Rust build via the web works.
 
-### 4. Lớp nối thư viện Zigbee (xong 2026-12-16, còn thử ghép thiết bị mới)
+### 4. Zigbee library bindings (done 2026-12-16, pairing a new device still to test)
 
-**Việc làm:** sinh lớp nối Rust cho header của thư viện Zigbee. Viết một module an toàn bên trên: khởi động mạng
-coordinator theo cài đặt có sẵn trong NVS, mở ghép nối có hẹn giờ, nhận sự kiện (thiết bị vào, rời mạng, gói ZCL
-thô), gửi lệnh ZDO và ZCL (đọc thuộc tính, bind, hỏi bảng hàng xóm). Mọi lời gọi thư viện Zigbee đi qua đúng một
-task như bản C đang làm.
+**Work:** generate Rust bindings for the Zigbee library headers. Write a safe module on top: start the coordinator
+network from the settings stored in NVS, open permit join with a timer, receive events (device joined, left, raw ZCL
+frames), send ZDO and ZCL commands (read attributes, bind, query the neighbor table). Every Zigbee library call goes
+through exactly one task, as the C build does now.
 
-**Cách kiểm tra:** nạp bản Rust lên mạch đang có mạng. Log in đúng kênh 15, PAN 0x327A, không tạo mạng mới. Repeater
-và cảm biến gửi gói lên, log in ra. Mở ghép nối thì ghép được một thiết bị đã reset.
+**Verification:** flash the Rust build onto the board with an existing network. The log shows channel 15, PAN 0x327A,
+no new network is created. Repeater and sensor send frames, the log prints them. Opening permit join pairs a device
+that was reset.
 
-### 5. Danh sách thiết bị, số đo, bản đồ sóng (xong 2026-12-16, còn thử công tắc, ổ cắm thật)
+### 5. Device list, readings, signal map (done 2026-12-16, real switches and sockets still to test)
 
-**Việc làm:** chuyển phần thiết bị: lưu và đọc danh sách thiết bị trong NVS theo đúng định dạng của bản C, đọc hãng
-và model, giải mã báo cáo nhiệt độ, độ ẩm, pin, các bước bind cho cảm biến, quét bản đồ sóng 5 phút một lần, quy đổi
-LQI, bộ đệm gói thô cho API frames, đẩy sự kiện qua WebSocket. Công tắc, ổ cắm: hỏi endpoint, bind, cài báo cáo,
-bật/tắt từ web, đo điện. Phần giải mã ZCL có test chạy trên máy tính, dùng các gói thật đã ghi lại.
+**Work:** port the device part: store and read the device list in NVS in exactly the C build's format, read
+manufacturer and model, decode temperature, humidity and battery reports, the bind steps for sensors, scan the signal
+map every 5 minutes, LQI conversion, the raw frame buffer for the frames API, push events over WebSocket. Switches and
+sockets: endpoint discovery, bind, report configuration, on/off from the web, power metering. The ZCL decoding has
+tests that run on the host, using recorded real frames.
 
-**Cách kiểm tra:** test giải mã chạy qua trên máy. Trên mạch: trang Thiết bị hiện đủ thiết bị kèm tên đã đặt. Nhiệt
-độ, độ ẩm, pin khớp với bản C trong một chu kỳ báo. Bản đồ sóng có repeater làm cha của cảm biến. Đưa cảm biến sang
-phòng khác thì sóng đổi trong 5 phút.
+**Verification:** decoding tests pass on the host. On the board: the Devices page shows every device with its assigned
+name. Temperature, humidity and battery match the C build within one reporting cycle. The signal map shows the repeater
+as the sensor's parent. Moving the sensor to another room changes the signal within 5 minutes.
 
-**Kết quả 2026-12-16:** cả giai đoạn 2–5 viết xong trong một lượt (`firmware-rs/src/`, logic thuần ở
-`crates/zgw-core/`, 25 test chạy trên máy). Thử trên mạch:
-- Nạp qua web C → Rust, Rust → Rust, Rust → C, C → Rust đều được. Reset lúc bản mới chưa xác nhận thì bootloader
-  quay về bản trước. File không phải firmware, file hỏng checksum đều bị từ chối.
-- Vào WiFi nhà, `zgw.local`, đăng nhập bằng mật khẩu cũ, sai mật khẩu, thiếu header `X-Requested-With`, ETag/304,
-  gzip, WebSocket đẩy sự kiện, quét WiFi, mở/đóng ghép, đổi tên thiết bị: trả lời giống bản C.
-- Zigbee dùng lại mạng cũ (kênh 15, PAN 0x327A), đọc 2 thiết bị đã lưu, hỏi endpoint của repeater, bản đồ sóng đủ 3
-  liên kết (repeater là cha của cảm biến). Cảm biến báo nhiệt độ, gateway đọc lại số đo khi nó thức.
-- RAM trống khoảng 196 KB / 373 KB (thấp nhất 175 KB), CPU khoảng 1 %. Firmware 1,66 MB (bản C 1,49 MB).
+**Result 2026-12-16:** phases 2–5 were all written in one pass (`firmware-rs/src/`, pure logic in
+`crates/zgw-core/`, 25 tests running on the host). Tested on the board:
+- Web flashing C → Rust, Rust → Rust, Rust → C, C → Rust all work. Resetting while the new build is unconfirmed makes
+  the bootloader roll back to the previous build. Non-firmware files and files with a bad checksum are rejected.
+- Joining home WiFi, `zgw.local`, login with the old password, wrong password, missing `X-Requested-With` header,
+  ETag/304, gzip, WebSocket event push, WiFi scan, opening/closing permit join, renaming a device: responses match the
+  C build.
+- Zigbee reuses the old network (channel 15, PAN 0x327A), reads the 2 stored devices, queries the repeater's endpoints,
+  the signal map has all 3 links (repeater is the sensor's parent). The sensor reports temperature, the gateway reads
+  back readings when it wakes.
+- Free RAM about 196 KB / 373 KB (minimum 175 KB), CPU about 1 %. Firmware 1.66 MB (C build 1.49 MB).
 
-Chưa thử được, cần người làm: chế độ cài đặt (xoá WiFi, điện thoại vào `ZGW-xxxx`), ghép một thiết bị đã reset, công
-tắc / ổ cắm thật (chưa có thiết bị), console (chỉ nhận lệnh qua UART0, cổng USB chỉ in log, giống bản C).
+Not yet tested, needs a person: setup mode (erase WiFi, phone joins `ZGW-xxxx`), pairing a reset device, real
+switches / sockets (no devices yet), console (accepts commands only over UART0, the USB port only prints logs, same as
+the C build).
 
-### 6. 👤 Người làm: chạy thử dài ngày và so sánh
+### 6. 👤 Manual: long-running test and comparison
 
-**Việc làm:** để bản Rust chạy 3 ngày với đủ thiết bị. Agent đo RAM trống, RAM thấp nhất, CPU %, dung lượng firmware
-của cả hai bản trên cùng mạch, ghi bảng so sánh vào README.
+**Work:** let the Rust build run for 3 days with all devices. The agent measures free RAM, minimum RAM, CPU %, firmware
+size of both builds on the same board, and writes the comparison table into the README.
 
-**Cách kiểm tra:** sau 3 ngày, thời gian chạy trên web không bị reset, RAM trống thấp nhất không giảm dần, mọi thiết
-bị vẫn báo số. Có bảng so sánh.
+**Verification:** after 3 days, the uptime on the web shows no reset, minimum free RAM does not trend downward, every
+device still reports readings. The comparison table exists.
 
-### 7. Bỏ bản C
+### 7. Drop the C build
 
-**Việc làm:** xoá `firmware/` bản C, đổi tên `firmware-rs/` thành `firmware/`. Cập nhật README, các script trong
-`tools/` và các plan đang trỏ tới file C (`SWITCH_SOCKET_PLAN.md`).
+**Work:** delete the C build in `firmware/`, rename `firmware-rs/` to `firmware/`. Update the README, the scripts in
+`tools/` and the plans that point to C files (`SWITCH_SOCKET_PLAN.md`).
 
-**Cách kiểm tra:** clone repo mới, làm theo README thì build và nạp được. `ota_upload.py` vẫn chạy.
+**Verification:** a fresh clone of the repo builds and flashes by following the README. `ota_upload.py` still works.
 
-## Rủi ro / câu hỏi còn mở
+## Risks / open questions
 
-- Callback của thư viện Zigbee chạy trên task của nó. Truyền dữ liệu sang Rust sai cách sẽ gây lỗi bộ nhớ: phải chép
-  dữ liệu ra ngay trong callback, không giữ con trỏ.
-- Thư viện Zigbee cần chạy trên đúng task đã khởi động nó. Mọi lệnh từ web phải đẩy qua hàng đợi như bản C.
-- RAM có thể tăng 10–20 KB, firmware tăng 0,3–0,6 MB. Nếu sau này cần RAM: repo kia tắt nạp code WiFi và FreeRTOS lên
-  IRAM, tắt IPv6, được khoảng 35–40 KB. Đây là việc riêng, đo rồi mới quyết.
-- Định dạng danh sách thiết bị trong NVS là struct C. Bản Rust phải đọc đúng từng byte, hoặc chuyển sang định dạng
-  có số phiên bản và tự chuyển dữ liệu cũ khi khởi động lần đầu.
+- Zigbee library callbacks run on the library's task. Passing data to Rust incorrectly causes memory errors: data must
+  be copied out inside the callback, no pointers kept.
+- The Zigbee library must run on the same task that started it. Every command from the web must be pushed through a
+  queue, as in the C build.
+- RAM may grow by 10–20 KB, firmware by 0.3–0.6 MB. If RAM is needed later: the other repo disables placing WiFi and
+  FreeRTOS code in IRAM and disables IPv6, gaining about 35–40 KB. This is a separate task, measure before deciding.
+- The device list format in NVS is a C struct. The Rust build must read it byte-for-byte, or switch to a versioned
+  format and migrate old data automatically on first boot.

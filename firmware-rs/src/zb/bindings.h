@@ -1,4 +1,4 @@
-/* Header C của thư viện Zigbee mà Rust cần gọi. esp-idf-sys sinh lớp nối Rust từ file này
+/* C headers of the Zigbee library that Rust needs to call. esp-idf-sys generates Rust bindings from this file
  * (module esp_idf_svc::sys::zb). */
 #include "esp_zigbee.h"
 #include "esp_zigbee_version.h"

@@ -1,11 +1,11 @@
-//! Danh sách thiết bị và bản đồ sóng (bản Rust của zb_devices.c).
+//! Device list and signal map (Rust version of zb_devices.c).
 //!
-//! - Nhận diện: khi thiết bị vào mạng (hoặc lần đầu gateway nghe thấy nó), đọc một loạt thuộc tính của cluster Basic
-//!   trong một lệnh, giống gateway Tuya: nhiều thiết bị Tuya chỉ chạy đúng sau khi được đọc kiểu này.
-//! - Bản đồ sóng: đọc bảng hàng xóm của gateway, rồi hỏi lần lượt từng router (Mgmt_Lqi_req) xem nó nghe thấy ai,
-//!   chất lượng sóng (LQI 0–255) bao nhiêu. Thiết bị chạy pin không trả lời lệnh này; nó hiện qua router cha.
-//! - Hàm có hậu tố `_zb` phải chạy khi đang giữ khoá Zigbee (callback của stack, hoặc `zigbee::locked`).
-//!   Thứ tự khoá luôn là: Zigbee trước, `ST` sau.
+//! - Interview: when a device joins (or the gateway hears it for the first time), read a batch of Basic cluster
+//!   attributes in one command, like the Tuya gateway does: many Tuya devices only work properly after this read.
+//! - Signal map: read the gateway's neighbor table, then ask each router in turn (Mgmt_Lqi_req) which devices it hears
+//!   and at what link quality (LQI 0–255). Battery devices do not answer this request; they show up via their parent router.
+//! - Functions with the `_zb` suffix must run while holding the Zigbee lock (stack callback, or `zigbee::locked`).
+//!   Lock order is always: Zigbee first, then `ST`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -25,17 +25,17 @@ const NS: &str = "zbdev";
 const INTERVIEW_TRIES: u8 = 5;
 const INTERVIEW_GAP_US: i64 = 20_000_000;
 const MAP_FIRST_MS: u64 = 20_000;
-/// Mỗi router chỉ 1–2 gói nhỏ, quét dày để số sóng không bị cũ
+/// Only 1–2 small packets per router, so scan often to keep signal numbers fresh
 const MAP_PERIOD_MS: u64 = 5 * 60 * 1000;
 const MAP_REQ_TIMEOUT_MS: u64 = 6000;
 const TICK_MS: u64 = 30_000;
 const SETUP_GAP_US: i64 = 3_000_000;
-/// Một bước thiết lập không có trả lời thì bỏ thiết bị, thử lại sau
+/// If a setup step gets no answer, drop the device and retry later
 const MS_STEP_TIMEOUT_MS: u64 = 8000;
 const MS_RETRY_US: i64 = 5 * 60 * 1_000_000;
-/// Thiết bị cắm điện im lặng quá lâu thì đọc lại trạng thái
+/// Re-read the state of mains-powered devices that stay silent too long
 const POLL_STALE_US: i64 = 60_000_000;
-/// Chờ trả lời một lần đọc định kỳ
+/// Wait for the answer to a periodic read
 const READ_WAIT_US: i64 = 10_000_000;
 const OFFLINE_MISSES: u8 = 3;
 const CMD_TIMEOUT_MS: u64 = 3000;
@@ -55,27 +55,27 @@ const T_INT16: u8 = 0x29;
 
 #[derive(Clone, Copy)]
 pub struct Link {
-    /// Thiết bị đo (router/coordinator)
+    /// Measuring device (router/coordinator)
     pub from: u16,
-    /// Thiết bị nó nghe thấy
+    /// Device it hears
     pub to: u16,
-    /// 0–255, càng cao càng tốt
+    /// 0–255, higher is better
     pub lqi: u8,
-    /// 0 cha, 1 con, 2 anh em, 3 khác
+    /// 0 parent, 1 child, 2 sibling, 3 other
     pub relation: u8,
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct MapInfo {
     pub scanning: bool,
-    /// Lúc quét xong lần gần nhất, 0 = chưa quét
+    /// When the last scan finished, 0 = never scanned
     pub scanned_us: i64,
     pub routers_total: u8,
-    /// Router không trả lời
+    /// Routers that did not respond
     pub routers_failed: u8,
 }
 
-/// Gói ZCL nhận gần đây (để gỡ lỗi thiết bị lạ qua web)
+/// Recently received ZCL packets (for debugging unknown devices via the web)
 #[derive(Clone)]
 pub struct FrameLog {
     pub us: i64,
@@ -86,20 +86,20 @@ pub struct FrameLog {
     pub fc: u8,
     pub rssi: i8,
     pub lqi: u8,
-    /// Độ dài payload thật, `data` chỉ chép tối đa FRAME_BYTES
+    /// Actual payload length; `data` holds at most FRAME_BYTES
     pub len: u16,
     pub data: Vec<u8>,
 }
 
-/// Thiết bị cắm điện đang được thiết lập (mỗi lúc một thiết bị)
+/// Mains-powered device being set up (one device at a time)
 #[derive(Default)]
 struct Ms {
     busy: bool,
     addr: u16,
-    /// 0 hỏi endpoint, 1 bind
+    /// 0 query endpoints, 1 bind
     phase: u8,
     step: usize,
-    /// Chống callback / hết giờ của yêu cầu cũ
+    /// Guards against callbacks / timeouts of stale requests
     seq: u32,
 }
 
@@ -116,10 +116,14 @@ struct St {
     devs: Vec<Device>,
     links: Vec<Link>,
     map: MapInfo,
-    /// Router cần hỏi trong lần quét hiện tại
+    /// Routers to query in the current scan
     queue: Vec<u16>,
     queue_pos: usize,
     req_seq: u32,
+    /// Routers that did not return their neighbor table in the last scan
+    failed: Vec<u16>,
+    /// Device parent and signal before the scan: children of routers that did not respond keep their old values
+    prev: Vec<([u8; 8], u16, Option<u8>)>,
     frames: VecDeque<FrameLog>,
     ms: Ms,
     cmds: [Option<PendingCmd>; CMD_SLOTS],
@@ -133,6 +137,8 @@ static ST: Mutex<St> = Mutex::new(St {
     queue: Vec::new(),
     queue_pos: 0,
     req_seq: 0,
+    failed: Vec::new(),
+    prev: Vec::new(),
     frames: VecDeque::new(),
     ms: Ms { busy: false, addr: 0, phase: 0, step: 0, seq: 0 },
     cmds: [None; CMD_SLOTS],
@@ -147,10 +153,10 @@ fn emit_simple(t: &str) {
     zigbee::emit(&format!("{{\"type\":\"{t}\"}}"));
 }
 
-// ---------- Lưu / đọc flash ----------
+// ---------- Flash save / load ----------
 static SAVE_GEN: AtomicU32 = AtomicU32::new(0);
 
-/// Lưu sau 2 giây (gộp nhiều thay đổi liền nhau thành một lần ghi flash).
+/// Save after 2 seconds (coalescing consecutive changes into a single flash write).
 fn schedule_save() {
     let g = SAVE_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     sched::after(2000, move || {
@@ -170,17 +176,17 @@ fn save() {
     let r = if devs.is_empty() { h.erase_key("devs") } else { h.set_blob("devs", &devs) };
     let _ = h.set_u8("eps_ver", store::EPS_VERSION);
     if let Err(e) = if eps.is_empty() { h.erase_key("eps") } else { h.set_blob("eps", &eps) } {
-        warn!(target: TAG, "Lưu endpoint lỗi: {e}");
+        warn!(target: TAG, "Failed to save endpoints: {e}");
     }
     match r {
         Ok(()) => {
             let _ = h.commit();
         }
-        Err(e) => warn!(target: TAG, "Lưu danh sách thiết bị lỗi: {e}"),
+        Err(e) => warn!(target: TAG, "Failed to save device list: {e}"),
     }
 }
 
-/// Gọi trước khi bật Zigbee: đọc danh sách đã lưu.
+/// Call before starting Zigbee: load the saved list.
 pub fn init() {
     let mut s = st();
     if let Ok(h) = Nvs::open(NS, false) {
@@ -198,10 +204,10 @@ pub fn init() {
             }
         }
     }
-    info!(target: TAG, "Đã nhớ {} thiết bị", s.devs.len());
+    info!(target: TAG, "Loaded {} saved devices", s.devs.len());
 }
 
-// ---------- Bảng thiết bị ----------
+// ---------- Device table ----------
 impl St {
     fn find_short(&self, a: u16) -> Option<usize> {
         self.devs.iter().position(|d| d.short_addr == a)
@@ -211,7 +217,7 @@ impl St {
         self.devs.iter().position(|d| &d.ieee == ieee)
     }
 
-    /// Thêm hoặc cập nhật thiết bị theo IEEE. None nếu đầy. `changed` = có gì cần lưu.
+    /// Add or update a device by IEEE. None if full. `changed` = something needs saving.
     fn upsert(&mut self, ieee: [u8; 8], short_addr: u16, typ: DevType, changed: &mut bool) -> Option<usize> {
         let i = match self.find_ieee(&ieee) {
             Some(i) => i,
@@ -225,7 +231,7 @@ impl St {
             }
         };
         if self.devs[i].short_addr != short_addr {
-            // Địa chỉ ngắn đổi (thiết bị vào lại mạng): bỏ bản ghi cũ trùng địa chỉ nếu có
+            // Short address changed (device rejoined): drop any old entry with the same address
             if let Some(o) = self.find_short(short_addr).filter(|&o| o != i) {
                 self.devs[o].short_addr = NO_ADDR;
             }
@@ -248,19 +254,19 @@ fn map_nwk_type(t: u8) -> DevType {
     }
 }
 
-// ---------- Nhận diện (đọc cluster Basic) ----------
+// ---------- Interview (read the Basic cluster) ----------
 fn send_interview_zb(d: &mut Device) {
-    // Đọc nhiều thuộc tính trong một lần như gateway Tuya: hãng, phiên bản ZCL, phiên bản app, model, nguồn điện,
-    // 0xFFFE (thuộc tính riêng Tuya hay hỏi)
+    // Read several attributes at once like the Tuya gateway: manufacturer, ZCL version, app version, model, power source,
+    // 0xFFFE (Tuya-specific attribute it often asks for)
     d.interview_tries += 1;
     d.interview_sent_us = now_us();
     let ok = zigbee::read_attrs(d.short_addr, 1, CL_BASIC, &[0x0004, 0x0000, 0x0001, 0x0005, 0x0007, 0xFFFE]);
     info!(
         target: TAG,
-        "Nhận diện thiết bị 0x{:04x} (lần {}){}",
+        "Interviewing device 0x{:04x} (attempt {}){}",
         d.short_addr,
         d.interview_tries,
-        if ok { "" } else { ": gửi lỗi" }
+        if ok { "" } else { ": send failed" }
     );
 }
 
@@ -271,9 +277,9 @@ fn interview_due(d: &Device) -> bool {
         && now_us() - d.interview_sent_us > INTERVIEW_GAP_US
 }
 
-// ---------- Cảm biến chạy pin: bind và đọc giá trị ban đầu ----------
-/// Mỗi lần cảm biến thức làm một bước (thiết bị ngủ không nhận được nhiều lệnh dồn): bind cluster về gateway để nó
-/// gửi báo cáo về đây, rồi đọc giá trị ban đầu. (bind?, cluster, thuộc tính cần đọc)
+// ---------- Battery sensors: bind and read initial values ----------
+/// One step each time the sensor wakes up (sleepy devices cannot take many queued commands): bind the cluster to the
+/// gateway so it sends reports here, then read the initial value. (bind?, cluster, attributes to read)
 const SETUP_STEPS: &[(bool, u16, &[u16])] = &[
     (true, CL_TEMP, &[]),
     (true, CL_HUMIDITY, &[]),
@@ -295,16 +301,16 @@ fn bind_rsp_cb(res: Option<u8>, ctx: u32) {
     let cluster = SETUP_STEPS[step as usize].1;
     match res {
         Some(status) => {
-            info!(target: TAG, "Bind cluster 0x{cluster:04x} của 0x{addr:04x}: trạng thái 0x{status:02x}");
-            d.setup_step += 1; // kể cả thiết bị báo không hỗ trợ: bỏ qua bước này
-            d.setup_sent_us = 0; // nó đang thức: làm bước sau luôn
+            info!(target: TAG, "Bind cluster 0x{cluster:04x} of 0x{addr:04x}: status 0x{status:02x}");
+            d.setup_step += 1; // even if the device reports unsupported: skip this step
+            d.setup_sent_us = 0; // it is awake: do the next step right away
             setup_next_zb(d);
         }
-        None => warn!(target: TAG, "Bind cluster 0x{cluster:04x} của 0x{addr:04x} không có trả lời, thử lại lần thức sau"),
+        None => warn!(target: TAG, "Bind cluster 0x{cluster:04x} of 0x{addr:04x} got no answer, retrying at next wake-up"),
     }
 }
 
-/// Gọi khi đang giữ khoá Zigbee và ST, ngay lúc vừa nghe thấy thiết bị (nó đang thức).
+/// Call while holding the Zigbee lock and ST, right after hearing from the device (it is awake).
 fn setup_next_zb(d: &mut Device) {
     if !d.interviewed
         || d.dev_type != DevType::EndDevice
@@ -321,36 +327,36 @@ fn setup_next_zb(d: &mut Device) {
         let ok = zigbee::bind_req(d.short_addr, d.ieee, 1, cluster, bind_rsp_cb, ctx);
         info!(
             target: TAG,
-            "Bind cluster 0x{cluster:04x} của 0x{:04x} về gateway{}",
+            "Bind cluster 0x{cluster:04x} of 0x{:04x} to gateway{}",
             d.short_addr,
-            if ok { "" } else { ": gửi lỗi" }
+            if ok { "" } else { ": send failed" }
         );
     } else {
         zigbee::read_attrs(d.short_addr, 1, cluster, attrs);
-        info!(target: TAG, "Đọc số đo cluster 0x{cluster:04x} của 0x{:04x}", d.short_addr);
-        d.setup_step += 1; // đọc không cần chờ: giá trị về lúc nào nhận lúc đó, thiết bị cũng tự báo định kỳ
+        info!(target: TAG, "Reading measurements of cluster 0x{cluster:04x} of 0x{:04x}", d.short_addr);
+        d.setup_step += 1; // no need to wait for reads: values are handled whenever they arrive, and the device also reports periodically
     }
 }
 
-// ---------- Thiết bị cắm điện: endpoint, bind, báo cáo ----------
-// Công tắc, ổ cắm luôn thức nên làm hết các bước một lượt, mỗi lúc một thiết bị:
-// 1. Chưa biết endpoint: Active_EP_req, rồi Simple_Desc_req từng endpoint, lưu flash.
-// 2. Mỗi endpoint có On/Off, và endpoint đầu tiên có 0x0B04 / 0x0702: bind về gateway, cài báo cáo, đọc giá trị ban
-//    đầu. Làm lại mỗi lần gateway khởi động để web có trạng thái ngay.
+// ---------- Mains-powered devices: endpoints, bind, reporting ----------
+// Switches and plugs are always awake, so all steps run in one go, one device at a time:
+// 1. Endpoints unknown: Active_EP_req, then Simple_Desc_req for each endpoint, save to flash.
+// 2. Every endpoint with On/Off, and the first endpoint with 0x0B04 / 0x0702: bind to the gateway, configure reporting,
+//    read initial values. Redone on every gateway boot so the web has the state right away.
 
 fn send_read_zb(addr: u16, ep: u8, cluster: u16, attrs: &[u16]) {
     if !zigbee::read_attrs(addr, ep, cluster, attrs) {
-        warn!(target: TAG, "Gửi lệnh đọc cluster 0x{cluster:04x} tới 0x{addr:04x}/{ep} lỗi");
+        warn!(target: TAG, "Failed to send read of cluster 0x{cluster:04x} to 0x{addr:04x}/{ep}");
     }
 }
 
 fn send_report_cfg_zb(addr: u16, ep: u8, cluster: u16, recs: &[zigbee::ReportCfg]) {
     if !zigbee::config_report(addr, ep, cluster, recs) {
-        warn!(target: TAG, "Gửi lệnh cài báo cáo cluster 0x{cluster:04x} tới 0x{addr:04x}/{ep} lỗi");
+        warn!(target: TAG, "Failed to send configure reporting of cluster 0x{cluster:04x} to 0x{addr:04x}/{ep}");
     }
 }
 
-/// Cài báo cáo và đọc giá trị ban đầu của một cluster (sau khi bind)
+/// Configure reporting and read initial values of a cluster (after bind)
 fn configure_cluster_zb(addr: u16, ep: u8, cluster: u16) {
     match cluster {
         CL_ONOFF => {
@@ -358,7 +364,7 @@ fn configure_cluster_zb(addr: u16, ep: u8, cluster: u16) {
             send_read_zb(addr, ep, cluster, READ_ONOFF);
         }
         CL_ELEC => {
-            // Ngưỡng tính theo đơn vị thô của thiết bị (TS011F: 1 W, 1 V, 1 mA)
+            // Thresholds are in the device's raw units (TS011F: 1 W, 1 V, 1 mA)
             send_report_cfg_zb(
                 addr,
                 ep,
@@ -379,7 +385,7 @@ fn configure_cluster_zb(addr: u16, ep: u8, cluster: u16) {
 
 fn ms_fail(s: &mut St, i: usize, why: &str) {
     let d = &mut s.devs[i];
-    warn!(target: TAG, "Thiết lập thiết bị 0x{:04x} dừng: {why}, thử lại sau 5 phút", d.short_addr);
+    warn!(target: TAG, "Setup of device 0x{:04x} stopped: {why}, retrying in 5 minutes", d.short_addr);
     d.ms_state = MsState::Failed;
     d.ms_us = now_us();
     s.ms.busy = false;
@@ -390,7 +396,7 @@ fn ms_timeout(seq: u32) {
         let mut s = st();
         if s.ms.busy && s.ms.seq == seq {
             if let Some(i) = s.find_short(s.ms.addr) {
-                ms_fail(&mut s, i, "không có trả lời");
+                ms_fail(&mut s, i, "no answer");
             }
             s.ms.busy = false;
             ms_kick_zb(&mut s);
@@ -398,7 +404,7 @@ fn ms_timeout(seq: u32) {
     });
 }
 
-/// Gửi bước hiện tại của thiết bị đang thiết lập. false nếu thiết bị đã xong / dừng (ms.busy = false).
+/// Send the current step of the device being set up. false if the device is done / stopped (ms.busy = false).
 fn ms_step_zb(s: &mut St, i: usize) -> bool {
     s.ms.seq += 1;
     let ctx = s.ms.seq;
@@ -408,7 +414,7 @@ fn ms_step_zb(s: &mut St, i: usize) -> bool {
         let step = s.ms.step;
         if step == 0 {
             ok = zigbee::active_ep_req(addr, active_ep_cb, ctx);
-            info!(target: TAG, "Hỏi endpoint của 0x{addr:04x}");
+            info!(target: TAG, "Querying endpoints of 0x{addr:04x}");
         } else if step - 1 < s.devs[i].eps.len() {
             ok = zigbee::simple_desc_req(addr, s.devs[i].eps[step - 1].ep, simple_desc_cb, ctx);
         } else {
@@ -416,10 +422,10 @@ fn ms_step_zb(s: &mut St, i: usize) -> bool {
             d.eps_done = true;
             info!(
                 target: TAG,
-                "Thiết bị 0x{addr:04x}: {} endpoint, On/Off {}, đo điện {}",
+                "Device 0x{addr:04x}: {} endpoints, On/Off {}, metering {}",
                 d.eps.len(),
-                if d.has_cluster(CL_ONOFF) { "có" } else { "không" },
-                if d.has_cluster(CL_ELEC) || d.has_cluster(CL_METER) { "có" } else { "không" }
+                if d.has_cluster(CL_ONOFF) { "yes" } else { "no" },
+                if d.has_cluster(CL_ELEC) || d.has_cluster(CL_METER) { "yes" } else { "no" }
             );
             schedule_save();
             emit_simple("devices");
@@ -432,22 +438,22 @@ fn ms_step_zb(s: &mut St, i: usize) -> bool {
         if s.ms.step >= t.len() {
             s.devs[i].ms_state = MsState::Done;
             s.ms.busy = false;
-            info!(target: TAG, "Thiết lập xong thiết bị 0x{addr:04x}");
+            info!(target: TAG, "Setup of device 0x{addr:04x} done");
             return false;
         }
         let (ep, cluster) = t[s.ms.step];
         ok = zigbee::bind_req(addr, s.devs[i].ieee, ep, cluster, ms_bind_cb, ctx);
-        info!(target: TAG, "Bind cluster 0x{cluster:04x} endpoint {ep} của 0x{addr:04x} về gateway");
+        info!(target: TAG, "Bind cluster 0x{cluster:04x} endpoint {ep} of 0x{addr:04x} to gateway");
     }
     if !ok {
-        ms_fail(s, i, "gửi lệnh lỗi");
+        ms_fail(s, i, "send failed");
         return false;
     }
     sched::after(MS_STEP_TIMEOUT_MS, move || ms_timeout(ctx));
     true
 }
 
-/// Bắt đầu thiết lập thiết bị cắm điện kế tiếp nếu đang rảnh. Gọi khi giữ khoá Zigbee và ST.
+/// Start setting up the next mains-powered device if idle. Call while holding the Zigbee lock and ST.
 fn ms_kick_zb(s: &mut St) {
     let now = now_us();
     while !s.ms.busy {
@@ -466,7 +472,7 @@ fn ms_kick_zb(s: &mut St) {
     }
 }
 
-/// Thiết bị đang thiết lập, nếu callback còn đúng yêu cầu đang chờ.
+/// The device being set up, if the callback still matches the pending request.
 fn ms_current(s: &mut St, ctx: u32) -> Option<usize> {
     if !s.ms.busy || ctx != s.ms.seq {
         return None;
@@ -494,15 +500,15 @@ fn active_ep_cb(res: Option<Vec<u8>>, ctx: u32) {
     };
     match res {
         None => {
-            ms_fail(&mut s, i, "không trả lời danh sách endpoint");
+            ms_fail(&mut s, i, "no answer to endpoint list");
             ms_kick_zb(&mut s);
         }
         Some(list) => {
             let d = &mut s.devs[i];
-            // 242 là Green Power, không dùng
+            // 242 is Green Power, unused
             d.eps = list.iter().filter(|&&ep| (1..=240).contains(&ep)).take(EP_MAX).map(|&ep| Ep::new(ep)).collect();
             if list.len() > EP_MAX {
-                warn!(target: TAG, "Thiết bị 0x{:04x} có {} endpoint, chỉ nhớ {EP_MAX}", d.short_addr, list.len());
+                warn!(target: TAG, "Device 0x{:04x} has {} endpoints, only keeping {EP_MAX}", d.short_addr, list.len());
             }
             s.ms.step = 1;
             ms_continue_zb(&mut s, i);
@@ -520,7 +526,7 @@ fn simple_desc_cb(res: Option<zigbee::Clusters>, ctx: u32) {
     };
     match res {
         None => {
-            ms_fail(&mut s, i, "không trả lời cluster của endpoint");
+            ms_fail(&mut s, i, "no answer to endpoint clusters");
             ms_kick_zb(&mut s);
         }
         Some((inputs, outputs)) => {
@@ -530,7 +536,7 @@ fn simple_desc_cb(res: Option<zigbee::Clusters>, ctx: u32) {
                 e.set_clusters(&inputs, &outputs);
                 info!(
                     target: TAG,
-                    "Endpoint {} của 0x{:04x}: {} cluster vào, {} cluster ra",
+                    "Endpoint {} of 0x{:04x}: {} input clusters, {} output clusters",
                     e.ep,
                     d.short_addr,
                     inputs.len(),
@@ -553,15 +559,15 @@ fn ms_bind_cb(res: Option<u8>, ctx: u32) {
     };
     match res {
         None => {
-            ms_fail(&mut s, i, "không trả lời lệnh bind");
+            ms_fail(&mut s, i, "no answer to bind");
             ms_kick_zb(&mut s);
         }
         Some(status) => {
             let t = s.devs[i].bind_targets();
             if let Some(&(ep, cluster)) = t.get(s.ms.step) {
                 let addr = s.devs[i].short_addr;
-                info!(target: TAG, "Bind cluster 0x{cluster:04x} endpoint {ep} của 0x{addr:04x}: trạng thái 0x{status:02x}");
-                // Kể cả thiết bị báo không hỗ trợ bind: vẫn cài báo cáo và đọc giá trị ban đầu
+                info!(target: TAG, "Bind cluster 0x{cluster:04x} endpoint {ep} of 0x{addr:04x}: status 0x{status:02x}");
+                // Even if the device reports bind unsupported: still configure reporting and read initial values
                 configure_cluster_zb(addr, ep, cluster);
             }
             s.ms.step += 1;
@@ -570,7 +576,7 @@ fn ms_bind_cb(res: Option<u8>, ctx: u32) {
     }
 }
 
-/// Định kỳ: đọc lại thiết bị cắm điện im lặng lâu, đếm lần không trả lời. true nếu có thiết bị vừa mất kết nối.
+/// Periodic: re-read mains-powered devices that have been silent long, count missed answers. true if a device just went offline.
 fn poll_mains_zb(s: &mut St) -> bool {
     let now = now_us();
     let mut changed = false;
@@ -586,7 +592,7 @@ fn poll_mains_zb(s: &mut St) -> bool {
                 changed = true;
                 warn!(
                     target: TAG,
-                    "Thiết bị 0x{:04x} không trả lời {OFFLINE_MISSES} lần đọc liên tiếp: mất kết nối",
+                    "Device 0x{:04x} missed {OFFLINE_MISSES} consecutive reads: offline",
                     d.short_addr
                 );
             }
@@ -598,7 +604,7 @@ fn poll_mains_zb(s: &mut St) -> bool {
                 sent = true;
             }
         }
-        // Ổ đo điện: đọc lại khi đang bật (hoặc công suất chưa về 0) mà lâu không có số đo mới
+        // Metering plug: re-read when on (or power not yet 0) and no new measurement for a long time
         if d.has_load() && !d.offline && (d.meas_us == 0 || now - d.meas_us >= POLL_STALE_US) {
             if let Some(ep) = d.first_ep_with(CL_ELEC) {
                 send_read_zb(d.short_addr, ep, CL_ELEC, READ_ELEC);
@@ -617,7 +623,7 @@ fn poll_mains_zb(s: &mut St) -> bool {
     changed
 }
 
-// ---------- Lệnh bật/tắt ----------
+// ---------- On/off commands ----------
 fn emit_onoff_result(ieee: &[u8; 8], ep: u8, ok: bool, error: &str) {
     zigbee::emit(
         &serde_json::json!({"type": "onoff_result", "ieee": eui64::format(ieee), "ep": ep, "ok": ok, "error": error})
@@ -632,12 +638,12 @@ fn cmd_timeout(seq: u32) {
         slot.and_then(|c| c.take())
     };
     if let Some(c) = found {
-        warn!(target: TAG, "Thiết bị 0x{:04x} endpoint {} không trả lời lệnh bật/tắt sau {CMD_TIMEOUT_MS} ms", c.addr, c.ep);
-        emit_onoff_result(&c.ieee, c.ep, false, "Thiết bị không trả lời");
+        warn!(target: TAG, "Device 0x{:04x} endpoint {} did not answer the on/off command within {CMD_TIMEOUT_MS} ms", c.addr, c.ep);
+        emit_onoff_result(&c.ieee, c.ep, false, "Device did not respond");
     }
 }
 
-/// Thiết bị đã trả lời lệnh đang chờ của (addr, ep): bỏ khỏi danh sách chờ.
+/// The device answered the pending command for (addr, ep): remove it from the pending list.
 fn take_cmd(s: &mut St, addr: u16, ep: u8) -> Option<PendingCmd> {
     s.cmds.iter_mut().find(|c| c.is_some_and(|c| c.addr == addr && c.ep == ep)).and_then(|c| c.take())
 }
@@ -645,14 +651,14 @@ fn take_cmd(s: &mut St, addr: u16, ep: u8) -> Option<PendingCmd> {
 pub enum CmdErr {
     NotFound,
     NotSupported,
-    /// Đang chờ trả lời quá nhiều lệnh
+    /// Waiting for answers to too many commands
     Full,
     Busy,
     Failed,
 }
 
-/// Gửi lệnh bật/tắt/đảo tới một endpoint. Trả về ngay khi đã gửi; kết quả đẩy qua sự kiện "onoff_result",
-/// không trả lời trong 3 giây thì báo lỗi.
+/// Send on/off/toggle to an endpoint. Returns as soon as it is sent; the result is pushed via the "onoff_result" event,
+/// with an error if there is no answer within 3 seconds.
 pub fn onoff(ieee: &[u8; 8], ep: u8, cmd: OnOff) -> Result<(), CmdErr> {
     let Some(_zb) = zigbee::lock(Some(2000)) else { return Err(CmdErr::Busy) };
     let mut s = st();
@@ -663,7 +669,7 @@ pub fn onoff(ieee: &[u8; 8], ep: u8, cmd: OnOff) -> Result<(), CmdErr> {
         if !d.ep_index(ep).is_some_and(|k| d.eps[k].has_in(CL_ONOFF)) {
             return Err(CmdErr::NotSupported);
         }
-        // Lệnh mới thay lệnh cũ chưa có trả lời
+        // A new command replaces an older unanswered one
         let slot = s
             .cmds
             .iter()
@@ -683,17 +689,17 @@ pub fn onoff(ieee: &[u8; 8], ep: u8, cmd: OnOff) -> Result<(), CmdErr> {
     drop(s);
     match ret {
         Ok(addr) => {
-            info!(target: TAG, "Gửi lệnh {} tới 0x{addr:04x} endpoint {ep}", cmd.name());
+            info!(target: TAG, "Sent {} command to 0x{addr:04x} endpoint {ep}", cmd.name());
             Ok(())
         }
         Err(e) => {
-            warn!(target: TAG, "Không gửi được lệnh {} endpoint {ep}", cmd.name());
+            warn!(target: TAG, "Could not send {} command to endpoint {ep}", cmd.name());
             Err(e)
         }
     }
 }
 
-// ---------- Gói nhận được ----------
+// ---------- Received packets ----------
 fn log_frame(s: &mut St, f: &Frame) {
     if s.frames.len() >= FRAME_LOG {
         s.frames.pop_back();
@@ -712,12 +718,12 @@ fn log_frame(s: &mut St, f: &Frame) {
     });
 }
 
-/// Mọi gói ZCL nhận được (trong task Zigbee): cập nhật "lần cuối thấy", sóng nếu nối thẳng, nhận diện nếu chưa.
+/// Every received ZCL packet (in the Zigbee task): update "last seen", signal if directly linked, interview if not yet done.
 pub fn on_frame(f: &Frame) {
     let src = f.src;
     let direct = zigbee::neighbors().into_iter().find(|n| n.short_addr == src);
     let (mut changed, mut added) = (false, false);
-    let mut result: Option<(PendingCmd, bool, String)> = None; // lệnh bật/tắt vừa có trả lời
+    let mut result: Option<(PendingCmd, bool, String)> = None; // on/off command that just got an answer
     let mut values = false;
     let ep = f.src_ep;
 
@@ -743,17 +749,17 @@ pub fn on_frame(f: &Frame) {
             if d.offline {
                 d.offline = false;
                 values = true;
-                info!(target: TAG, "Thiết bị 0x{src:04x} đã trả lời lại");
+                info!(target: TAG, "Device 0x{src:04x} is responding again");
             }
         }
         if general && f.cmd == 0x07 && !f.payload.is_empty() {
-            // Configure Reporting Response: một số model Tuya không nhận nhưng vẫn tự báo sau khi bind
+            // Configure Reporting Response: some Tuya models reject it but still report on their own after bind
             if f.payload[0] == 0 {
-                info!(target: TAG, "0x{src:04x}/{ep} nhận cài báo cáo cluster 0x{:04x}", f.cluster);
+                info!(target: TAG, "0x{src:04x}/{ep} accepted reporting config for cluster 0x{:04x}", f.cluster);
             } else {
                 info!(
                     target: TAG,
-                    "0x{src:04x}/{ep} không nhận cài báo cáo cluster 0x{:04x} (mã 0x{:02x}), vẫn chờ nó tự báo",
+                    "0x{src:04x}/{ep} rejected reporting config for cluster 0x{:04x} (code 0x{:02x}), still waiting for it to report on its own",
                     f.cluster,
                     f.payload[0]
                 );
@@ -761,7 +767,7 @@ pub fn on_frame(f: &Frame) {
         }
         if f.cluster == CL_ONOFF && general {
             if f.cmd == 0x0B && f.payload.len() >= 2 && f.payload[0] <= 0x02 {
-                // Default Response cho lệnh Off(0)/On(1)/Toggle(2)
+                // Default Response to the Off(0)/On(1)/Toggle(2) commands
                 if let Some(c) = take_cmd(&mut s, src, ep) {
                     let d = &mut s.devs[i];
                     if f.payload[1] == 0 {
@@ -775,11 +781,11 @@ pub fn on_frame(f: &Frame) {
                         }
                         result = Some((c, true, String::new()));
                     } else {
-                        result = Some((c, false, format!("Thiết bị từ chối lệnh (mã 0x{:02x})", f.payload[1])));
+                        result = Some((c, false, format!("Device rejected the command (code 0x{:02x})", f.payload[1])));
                     }
                 }
             } else if values {
-                // Thiết bị báo trạng thái mới thay cho Default Response
+                // The device reports the new state instead of a Default Response
                 result = take_cmd(&mut s, src, ep).map(|c| (c, true, String::new()));
             }
         }
@@ -807,7 +813,7 @@ pub fn on_frame(f: &Frame) {
     }
 }
 
-/// Trả lời đọc cluster Basic (trong task Zigbee).
+/// Basic cluster read response (in the Zigbee task).
 pub fn on_basic_rsp(src: u16, manuf: &str, model: &str, power: Option<u8>) {
     let mut changed = false;
     let mut s = st();
@@ -829,13 +835,13 @@ pub fn on_basic_rsp(src: u16, manuf: &str, model: &str, power: Option<u8>) {
             d.interviewed = true;
             changed = true;
         }
-        setup_next_zb(d); // vừa trả lời nên đang thức
-        ms_kick_zb(&mut s); // thiết bị cắm điện: hỏi endpoint, bind, đọc trạng thái
+        setup_next_zb(d); // it just answered, so it is awake
+        ms_kick_zb(&mut s); // mains-powered device: query endpoints, bind, read state
     }
     drop(s);
     info!(
         target: TAG,
-        "Thiết bị 0x{src:04x}: hãng \"{manuf}\", model \"{model}\", nguồn 0x{:02x}",
+        "Device 0x{src:04x}: manufacturer \"{manuf}\", model \"{model}\", power source 0x{:02x}",
         power.unwrap_or(0xFF)
     );
     if changed {
@@ -844,7 +850,7 @@ pub fn on_basic_rsp(src: u16, manuf: &str, model: &str, power: Option<u8>) {
     }
 }
 
-// ---------- Bản đồ sóng ----------
+// ---------- Signal map ----------
 fn add_link(s: &mut St, from: u16, to: u16, lqi: u8, relation: u8) {
     if let Some(l) = s.links.iter_mut().find(|l| l.from == from && l.to == to) {
         l.lqi = lqi;
@@ -860,19 +866,36 @@ fn enqueue_router(s: &mut St, a: u16) {
     }
 }
 
-/// LQI liên kết giữa a và b: lấy chiều yếu hơn nếu đo được cả hai chiều.
+/// LQI of the link between a and b: the weaker direction if both were measured.
 fn link_lqi(links: &[Link], a: u16, b: u16) -> Option<u8> {
     links.iter().filter(|l| (l.from == a && l.to == b) || (l.from == b && l.to == a)).map(|l| l.lqi).min()
 }
 
-/// Quét xong: tính sóng của từng thiết bị không nối thẳng gateway (theo router cha / router tốt nhất).
+/// Scan finished: compute the signal of each device not directly linked to the gateway (via parent / best router).
 fn finish_scan_zb(s: &mut St) {
+    // If a router does not respond, its children are unknown: a device previously linked via that router that nobody
+    // claims as a child this time keeps its old parent and signal, so the map does not draw it hanging off the gateway.
+    let prev = std::mem::take(&mut s.prev);
+    let failed = s.failed.clone();
+    let mut kept = 0;
+    for d in s.devs.iter_mut().filter(|d| d.parent == NO_ADDR && d.short_addr != NO_ADDR) {
+        if let Some(&(_, p, lqi)) = prev.iter().find(|(ieee, p, _)| *ieee == d.ieee && failed.contains(p)) {
+            d.parent = p;
+            if d.lqi.is_none() {
+                d.lqi = lqi;
+            }
+            kept += 1;
+        }
+    }
+    if kept > 0 {
+        info!(target: TAG, "Kept the old links of {kept} devices (parent router did not respond)");
+    }
     let links = s.links.clone();
     for d in s.devs.iter_mut().filter(|d| d.short_addr != NO_ADDR) {
         let best = if d.dev_type == DevType::EndDevice && d.parent != NO_ADDR {
             link_lqi(&links, d.short_addr, d.parent)
         } else {
-            // Router: liên kết tốt nhất tới router khác hoặc gateway
+            // Router: best link to another router or the gateway
             links
                 .iter()
                 .filter(|l| l.from == d.short_addr || l.to == d.short_addr)
@@ -890,14 +913,14 @@ fn finish_scan_zb(s: &mut St) {
     s.map.routers_total = s.queue.len() as u8;
     info!(
         target: TAG,
-        "Quét bản đồ xong: {} thiết bị, {} liên kết, {}/{} router không trả lời",
+        "Map scan done: {} devices, {} links, {}/{} routers did not respond",
         s.devs.len(),
         s.links.len(),
         s.map.routers_failed,
         s.map.routers_total
     );
     emit_simple("map");
-    // Thiết bị cắm điện chưa nhận diện: hỏi luôn
+    // Mains-powered devices not yet interviewed: query them now
     for d in s.devs.iter_mut() {
         if d.dev_type != DevType::EndDevice && interview_due(d) {
             send_interview_zb(d);
@@ -914,6 +937,9 @@ fn next_router_zb(s: &mut St) {
 
 fn router_failed_zb(s: &mut St) {
     s.map.routers_failed += 1;
+    if let Some(&r) = s.queue.get(s.queue_pos) {
+        s.failed.push(r);
+    }
     s.queue_pos += 1;
     next_router_zb(s);
 }
@@ -924,7 +950,7 @@ fn lqi_timeout(seq: u32) {
         if seq != s.req_seq || !s.map.scanning {
             return;
         }
-        warn!(target: TAG, "Router 0x{:04x} không trả lời bảng hàng xóm", s.queue[s.queue_pos]);
+        warn!(target: TAG, "Router 0x{:04x} did not return its neighbor table", s.queue[s.queue_pos]);
         s.req_seq += 1;
         router_failed_zb(&mut s);
     });
@@ -935,12 +961,12 @@ fn lqi_rsp_cb(res: Option<LqiRsp>, seq: u32) {
     let mut changed = false;
     let mut s = st();
     if seq != s.req_seq || !s.map.scanning {
-        return; // đã hết giờ chờ, bỏ
+        return; // already timed out, drop
     }
     s.req_seq += 1;
     let router = s.queue[s.queue_pos];
     let Some(rsp) = res else {
-        warn!(target: TAG, "Router 0x{router:04x} trả lỗi bảng hàng xóm");
+        warn!(target: TAG, "Router 0x{router:04x} returned an error for its neighbor table");
         router_failed_zb(&mut s);
         return;
     };
@@ -966,7 +992,7 @@ fn lqi_rsp_cb(res: Option<LqiRsp>, seq: u32) {
     }
     let next = rsp.start_index as usize + rsp.list.len();
     if !rsp.list.is_empty() && next < rsp.entries as usize {
-        send_lqi_req_zb(&mut s, router, next as u8); // còn trang sau
+        send_lqi_req_zb(&mut s, router, next as u8); // more pages follow
     } else {
         s.queue_pos += 1;
         next_router_zb(&mut s);
@@ -977,7 +1003,7 @@ fn send_lqi_req_zb(s: &mut St, dst: u16, start: u8) {
     s.req_seq += 1;
     let seq = s.req_seq;
     if !zigbee::lqi_req(dst, start, lqi_rsp_cb, seq) {
-        warn!(target: TAG, "Gửi Mgmt_Lqi_req tới 0x{dst:04x} lỗi");
+        warn!(target: TAG, "Failed to send Mgmt_Lqi_req to 0x{dst:04x}");
         router_failed_zb(s);
         return;
     }
@@ -993,6 +1019,8 @@ fn start_scan_zb() {
     }
     s.map.scanning = true;
     s.map.routers_failed = 0;
+    s.failed.clear();
+    s.prev = s.devs.iter().filter(|d| d.parent != NO_ADDR).map(|d| (d.ieee, d.parent, d.lqi)).collect();
     s.links.clear();
     s.queue.clear();
     s.queue_pos = 0;
@@ -1003,7 +1031,7 @@ fn start_scan_zb() {
         }
         d.rssi = None;
     }
-    // Hàng xóm của chính gateway: đo trực tiếp, có cả RSSI
+    // The gateway's own neighbors: measured directly, including RSSI
     for nb in &nbs {
         let lqi = gw_lqi(nb.rssi, nb.lqi);
         add_link(&mut s, 0x0000, nb.short_addr, lqi, nb.relationship);
@@ -1012,7 +1040,7 @@ fn start_scan_zb() {
                 let d = &mut s.devs[i];
                 d.lqi = Some(lqi);
                 d.rssi = Some(nb.rssi);
-                // Nằm trong bảng hàng xóm của gateway = nối thẳng vào gateway (con hoặc router cạnh)
+                // In the gateway's neighbor table = linked directly to the gateway (child or adjacent router)
                 d.parent = 0x0000;
             }
         }
@@ -1020,13 +1048,13 @@ fn start_scan_zb() {
             enqueue_router(&mut s, nb.short_addr);
         }
     }
-    // Router đã biết mà không nằm trong bảng hàng xóm của gateway cũng hỏi luôn
+    // Also query known routers that are not in the gateway's neighbor table
     let routers: Vec<u16> =
         s.devs.iter().filter(|d| d.dev_type == DevType::Router && d.short_addr != NO_ADDR).map(|d| d.short_addr).collect();
     for r in routers {
         enqueue_router(&mut s, r);
     }
-    info!(target: TAG, "Bắt đầu quét bản đồ sóng ({} router cần hỏi)", s.queue.len());
+    info!(target: TAG, "Starting signal map scan ({} routers to query)", s.queue.len());
     if changed {
         schedule_save();
         emit_simple("devices");
@@ -1040,8 +1068,8 @@ fn scan_alarm() {
     sched::after(MAP_PERIOD_MS, scan_alarm);
 }
 
-/// Định kỳ: thử nhận diện lại thiết bị cắm điện chưa nhận diện được, thiết lập thiết bị cắm điện còn thiếu,
-/// đọc lại công tắc / ổ cắm im lặng quá 60 giây.
+/// Periodic: retry interviewing mains-powered devices not yet interviewed, finish setup of mains-powered devices,
+/// re-read switches / plugs silent for more than 60 seconds.
 fn tick() {
     let offline_changed = zigbee::locked(|| {
         let mut s = st();
@@ -1060,29 +1088,29 @@ fn tick() {
 }
 
 // ---------- API ----------
-/// Mạng đã chạy (gọi một lần, trong task Zigbee): hẹn quét bản đồ, tick, thiết lập lại công tắc / ổ cắm để web có
-/// trạng thái ngay.
+/// Network is up (called once, in the Zigbee task): schedule the map scan and tick, set up switches / plugs again so
+/// the web has their state right away.
 pub fn on_network_ready() {
     sched::after(MAP_FIRST_MS, scan_alarm);
     sched::after(TICK_MS, tick);
     sched::after(5000, || zigbee::locked(|| ms_kick_zb(&mut st())));
 }
 
-/// Thiết bị vào mạng / vào lại (trong task Zigbee).
+/// Device joined / rejoined (in the Zigbee task).
 pub fn on_announce(short_addr: u16, ieee: [u8; 8]) {
     let mut changed = false;
     let mut s = st();
     let Some(i) = s.upsert(ieee, short_addr, DevType::Unknown, &mut changed) else {
-        warn!(target: TAG, "Danh sách thiết bị đã đầy ({DEV_MAX})");
+        warn!(target: TAG, "Device list is full ({DEV_MAX})");
         return;
     };
     let d = &mut s.devs[i];
     d.last_seen_us = now_us();
     d.interview_tries = 0;
     d.interview_sent_us = 0;
-    d.setup_step = 0; // vào lại mạng (thường sau reset): bảng bind trên thiết bị đã mất, làm lại
+    d.setup_step = 0; // rejoined (usually after a reset): the device's bind table is gone, redo it
     d.setup_sent_us = 0;
-    d.eps_done = false; // có thể đã đổi firmware / là thiết bị khác: hỏi lại endpoint
+    d.eps_done = false; // may have new firmware / be a different device: query endpoints again
     d.eps.clear();
     d.ms_state = MsState::Idle;
     d.onoff_known = 0;
@@ -1090,14 +1118,14 @@ pub fn on_announce(short_addr: u16, ieee: [u8; 8]) {
     d.miss = 0;
     d.read_pending = false;
     if s.ms.busy && s.ms.addr == short_addr {
-        s.ms.busy = false; // bỏ lượt thiết lập dở, làm lại từ đầu
+        s.ms.busy = false; // drop the unfinished setup, start over
     }
     drop(s);
     if changed {
         schedule_save();
     }
     emit_simple("devices");
-    // Chờ thiết bị xong bước vào mạng (nhận khoá, xin địa chỉ) rồi mới hỏi
+    // Wait for the device to finish joining (get the key, request an address) before querying
     sched::after(1500, move || {
         zigbee::locked(|| {
             let mut s = st();
@@ -1136,11 +1164,16 @@ pub fn rename(ieee: &[u8; 8], name: &str) -> Result<(), RenameErr> {
     Ok(())
 }
 
-/// Bắt đầu quét bản đồ sóng (chạy ngầm vài giây tới vài chục giây). Err nếu Zigbee bận.
+/// Start a signal map scan (runs in the background for a few to a few dozen seconds). Err if Zigbee is busy.
 pub fn scan_map() -> Result<(), ()> {
     let _g = zigbee::lock(Some(2000)).ok_or(())?;
     start_scan_zb();
     Ok(())
+}
+
+/// Routers that did not return their neighbor table in the last scan.
+pub fn failed_routers() -> Vec<u16> {
+    st().failed.clone()
 }
 
 pub fn get_map() -> (Vec<Link>, MapInfo) {
@@ -1152,7 +1185,7 @@ pub fn get_map() -> (Vec<Link>, MapInfo) {
     (s.links.clone(), info)
 }
 
-/// Gói ZCL nhận gần đây, mới nhất trước.
+/// Recently received ZCL packets, newest first.
 pub fn get_frames() -> Vec<FrameLog> {
     st().frames.iter().cloned().collect()
 }

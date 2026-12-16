@@ -1,6 +1,6 @@
 /*
- * Zigbee Coordinator: lập mạng lần đầu, các lần sau dùng lại mạng cũ.
- * Dựa trên ví dụ on_off_light / zigbee_gateway của ESP Zigbee SDK 2.x.
+ * Zigbee Coordinator: forms the network on first boot, reuses the existing network afterwards.
+ * Based on the on_off_light / zigbee_gateway examples of ESP Zigbee SDK 2.x.
  */
 
 #include <stdio.h>
@@ -23,7 +23,7 @@
 
 static const char *TAG = "ZB_GW";
 
-/* Thông tin chia sẻ với task khác (web, console), bảo vệ bằng mutex. */
+/* Info shared with other tasks (web, console), protected by a mutex. */
 static SemaphoreHandle_t     s_lock;
 static zb_gateway_info_t     s_info;
 static int64_t               s_permit_deadline_us;
@@ -47,7 +47,7 @@ static void bdb_commissioning_retry(alarm_timer_arg_t mode)
     esp_zigbee_lock_release();
 }
 
-/* Gọi trong task Zigbee: chép thông số mạng sang s_info. */
+/* Called in the Zigbee task: copy network parameters into s_info. */
 static void update_network_info(const char *prefix)
 {
     ezb_extpanid_t ext_panid;
@@ -62,7 +62,7 @@ static void update_network_info(const char *prefix)
     info_unlock();
 
     zb_devices_on_network_ready();
-    ESP_LOGI(TAG, "%s: PAN ID 0x%04hx, Ext PAN ID 0x%016llx, kênh %d, địa chỉ 0x%04hx", prefix, s_info.pan_id,
+    ESP_LOGI(TAG, "%s: PAN ID 0x%04hx, Ext PAN ID 0x%016llx, channel %d, address 0x%04hx", prefix, s_info.pan_id,
              ext_panid.u64, s_info.channel, s_info.short_addr);
 }
 
@@ -70,7 +70,7 @@ static void record_join(uint16_t short_addr, const uint8_t ieee[8])
 {
     info_lock();
     size_t n = s_info.join_count;
-    /* Bỏ bản ghi cũ cùng địa chỉ, chèn mới lên đầu */
+    /* Drop the old entry with the same address, insert the new one at the front */
     for (size_t i = 0; i < n; i++) {
         if (s_info.joins[i].short_addr == short_addr) {
             memmove(&s_info.joins[i], &s_info.joins[i + 1], (n - i - 1) * sizeof(zb_gateway_join_t));
@@ -118,7 +118,7 @@ static bool app_signal_handler(const ezb_app_signal_t *app_signal)
 
     switch (signal_type) {
     case EZB_ZDO_SIGNAL_SKIP_STARTUP:
-        ESP_LOGI(TAG, "Khởi tạo Zigbee stack");
+        ESP_LOGI(TAG, "Initializing Zigbee stack");
         ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_INITIALIZATION);
         break;
 
@@ -126,32 +126,32 @@ static bool app_signal_handler(const ezb_app_signal_t *app_signal)
     case EZB_BDB_SIGNAL_DEVICE_REBOOT: {
         ezb_bdb_comm_status_t status = *((ezb_bdb_comm_status_t *)ezb_app_signal_get_params(app_signal));
         if (status != EZB_BDB_STATUS_SUCCESS) {
-            ESP_LOGW(TAG, "%s lỗi (0x%02x), thử lại sau 1 giây", ezb_app_signal_to_string(signal_type), status);
+            ESP_LOGW(TAG, "%s failed (0x%02x), retrying in 1 second", ezb_app_signal_to_string(signal_type), status);
             alarm_timer_schedule(bdb_commissioning_retry, EZB_BDB_MODE_INITIALIZATION, 1000);
             break;
         }
         if (ezb_bdb_is_factory_new()) {
-            ESP_LOGI(TAG, "Chưa có mạng, bắt đầu lập mạng mới");
+            ESP_LOGI(TAG, "No network yet, forming a new network");
             ezb_bdb_start_top_level_commissioning(EZB_BDB_MODE_NETWORK_FORMATION);
         } else {
-            /* Không tự mở ghép khi khởi động lại: chỉ mở khi người dùng yêu cầu. */
-            update_network_info("Dùng lại mạng cũ");
+            /* Do not open pairing automatically on restart: only when the user asks. */
+            update_network_info("Reusing existing network");
         }
     } break;
 
     case EZB_BDB_SIGNAL_FORMATION: {
         ezb_bdb_comm_status_t status = *((ezb_bdb_comm_status_t *)ezb_app_signal_get_params(app_signal));
         if (status == EZB_BDB_STATUS_SUCCESS) {
-            update_network_info("Đã lập mạng mới");
+            update_network_info("New network formed");
         } else {
-            ESP_LOGW(TAG, "Lập mạng lỗi (0x%02x), thử lại sau 1 giây", status);
+            ESP_LOGW(TAG, "Network formation failed (0x%02x), retrying in 1 second", status);
             alarm_timer_schedule(bdb_commissioning_retry, EZB_BDB_MODE_NETWORK_FORMATION, 1000);
         }
     } break;
 
     case EZB_ZDO_SIGNAL_DEVICE_ANNCE: {
         const ezb_zdo_signal_device_annce_params_t *p = ezb_app_signal_get_params(app_signal);
-        ESP_LOGI(TAG, "Thiết bị vào mạng / vào lại (địa chỉ 0x%04hx, IEEE 0x%016llx)", p->short_addr,
+        ESP_LOGI(TAG, "Device joined / rejoined (address 0x%04hx, IEEE 0x%016llx)", p->short_addr,
                  p->device_addr.u64);
         record_join(p->short_addr, p->device_addr.u8);
         zb_devices_on_announce(p->short_addr, p->device_addr.u8);
@@ -160,15 +160,15 @@ static bool app_signal_handler(const ezb_app_signal_t *app_signal)
     case EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS: {
         uint8_t duration = *(uint8_t *)ezb_app_signal_get_params(app_signal);
         if (duration) {
-            ESP_LOGI(TAG, "Mở ghép thiết bị trong %d giây", duration);
+            ESP_LOGI(TAG, "Device pairing open for %d seconds", duration);
         } else {
-            ESP_LOGI(TAG, "Đã đóng ghép thiết bị");
+            ESP_LOGI(TAG, "Device pairing closed");
         }
         record_permit(duration);
     } break;
 
     default:
-        ESP_LOGI(TAG, "Tín hiệu Zigbee: %s (0x%02x)", ezb_app_signal_to_string(signal_type), signal_type);
+        ESP_LOGI(TAG, "Zigbee signal: %s (0x%02x)", ezb_app_signal_to_string(signal_type), signal_type);
         break;
     }
     return true;
@@ -187,8 +187,8 @@ static esp_err_t create_gateway_endpoint(void)
     ezb_zcl_basic_cluster_desc_add_attr(basic_desc, EZB_ZCL_ATTR_BASIC_MODEL_IDENTIFIER_ID,
                                         (void *)ZB_GATEWAY_MODEL_IDENTIFIER);
 
-    ESP_RETURN_ON_ERROR(ezb_af_device_add_endpoint_desc(dev_desc, ep_desc), TAG, "Thêm endpoint lỗi");
-    ESP_RETURN_ON_ERROR(ezb_af_device_desc_register(dev_desc), TAG, "Đăng ký thiết bị lỗi");
+    ESP_RETURN_ON_ERROR(ezb_af_device_add_endpoint_desc(dev_desc, ep_desc), TAG, "Failed to add endpoint");
+    ESP_RETURN_ON_ERROR(ezb_af_device_desc_register(dev_desc), TAG, "Failed to register device");
     return ESP_OK;
 }
 
@@ -209,7 +209,7 @@ static void zigbee_task(void *arg)
     };
 
     if (esp_zigbee_init(&config) != ESP_OK) {
-        ESP_LOGE(TAG, "Khởi tạo Zigbee lỗi");
+        ESP_LOGE(TAG, "Zigbee initialization failed");
         s_info.state = ZB_GATEWAY_ERROR;
         vTaskDelete(NULL);
     }
@@ -231,7 +231,7 @@ static void zigbee_task(void *arg)
 esp_err_t zb_gateway_start(void)
 {
     s_lock = xSemaphoreCreateMutex();
-    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Không tạo được mutex");
+    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Could not create mutex");
     s_info.state          = ZB_GATEWAY_STARTING;
     s_info.permit_total_s = 180;
     BaseType_t ok         = xTaskCreate(zigbee_task, "zigbee_main", 6144, NULL, 5, NULL);
@@ -240,7 +240,7 @@ esp_err_t zb_gateway_start(void)
 
 void zb_gateway_get_info(zb_gateway_info_t *out)
 {
-    if (!s_lock) { /* chưa start */
+    if (!s_lock) { /* not started yet */
         *out = s_info;
         return;
     }
@@ -253,15 +253,15 @@ void zb_gateway_get_info(zb_gateway_info_t *out)
 
 esp_err_t zb_gateway_permit_join(uint8_t seconds)
 {
-    ESP_RETURN_ON_FALSE(s_info.state == ZB_GATEWAY_RUNNING, ESP_ERR_INVALID_STATE, TAG, "Zigbee chưa chạy");
-    ESP_RETURN_ON_FALSE(esp_zigbee_lock_acquire(pdMS_TO_TICKS(2000)), ESP_ERR_TIMEOUT, TAG, "Zigbee bận");
+    ESP_RETURN_ON_FALSE(s_info.state == ZB_GATEWAY_RUNNING, ESP_ERR_INVALID_STATE, TAG, "Zigbee not running");
+    ESP_RETURN_ON_FALSE(esp_zigbee_lock_acquire(pdMS_TO_TICKS(2000)), ESP_ERR_TIMEOUT, TAG, "Zigbee busy");
     ezb_err_t err = seconds ? ezb_bdb_open_network(seconds) : ezb_bdb_close_network();
     esp_zigbee_lock_release();
     if (err != EZB_ERR_NONE) {
-        ESP_LOGE(TAG, "%s ghép lỗi (0x%04x)", seconds ? "Mở" : "Đóng", err);
+        ESP_LOGE(TAG, "%s pairing failed (0x%04x)", seconds ? "Opening" : "Closing", err);
         return ESP_FAIL;
     }
-    /* Cập nhật ngay, không chờ tín hiệu từ stack để API trả về đúng trạng thái */
+    /* Update right away, without waiting for the stack signal, so the API returns the correct state */
     info_lock();
     s_permit_deadline_us = seconds ? esp_timer_get_time() + (int64_t)seconds * 1000000 : 0;
     if (seconds) {

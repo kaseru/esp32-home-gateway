@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Nạp firmware Rust qua USB. Chạy tools/build.sh trước.
-#   tools/flash.sh        nạp mọi thứ (bootloader, bảng phân vùng, otadata, app vào ota_0)
-#   tools/flash.sh app    chỉ nạp app vào ota_0
-# Không xoá NVS: cài đặt WiFi, mật khẩu web, mạng Zigbee và danh sách thiết bị giữ nguyên.
+# Flash the Rust firmware over USB. Run tools/build.sh first.
+#   tools/flash.sh        flash everything (bootloader, partition table, otadata, app to ota_0)
+#   tools/flash.sh app    flash only the app to ota_0
+# Does not erase NVS: WiFi settings, web password, Zigbee network and device list are kept.
 set -e
 cd "$(dirname "$0")/.."
 . tools/env.sh

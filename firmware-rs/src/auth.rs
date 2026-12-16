@@ -1,6 +1,6 @@
-//! Mật khẩu quản trị và phiên đăng nhập web.
-//! - Mật khẩu: PBKDF2-HMAC-SHA256, salt 16 byte ngẫu nhiên, lưu trong NVS "auth" (cùng chỗ, cùng định dạng bản C).
-//! - Phiên: tối đa 4 token ngẫu nhiên, lưu NVS để khởi động lại không phải đăng nhập lại, hết hạn sau 30 ngày dùng.
+//! Admin password and web login sessions.
+//! - Password: PBKDF2-HMAC-SHA256, random 16-byte salt, stored in NVS "auth" (same place and format as the C build).
+//! - Sessions: up to 4 random tokens, stored in NVS so a restart does not require logging in again; expire after 30 days of use.
 
 use std::sync::Mutex;
 
@@ -27,7 +27,7 @@ struct State {
     sessions: [Session; SESSIONS],
     fails: u32,
     locked_until_us: i64,
-    /// Thời gian chạy tích luỹ của các lần khởi động trước (đủ để hết hạn phiên, không cần đồng hồ thật)
+    /// Accumulated uptime of previous boots (enough to expire sessions without a real-time clock)
     uptime_base_s: u32,
 }
 
@@ -42,7 +42,7 @@ static ST: Mutex<State> = Mutex::new(State {
 });
 
 pub enum CheckErr {
-    /// Sai nhiều lần, chờ bấy nhiêu giây
+    /// After too many wrong attempts, wait this many seconds
     Locked(u32),
     Wrong,
 }
@@ -101,7 +101,7 @@ pub fn init() {
         }
         s.uptime_base_s = h.get_u32("uptime").unwrap_or(0);
     }
-    info!(target: TAG, "Mật khẩu quản trị: {}", if s.has_pw { "đã đặt" } else { "chưa đặt" });
+    info!(target: TAG, "Admin password: {}", if s.has_pw { "set" } else { "not set" });
 }
 
 pub fn has_password() -> bool {
@@ -112,7 +112,7 @@ pub fn valid_len(pw: &str) -> bool {
     (MIN_PASSWORD..=MAX_PASSWORD).contains(&pw.len())
 }
 
-/// Đặt mật khẩu mới, xoá mọi phiên cũ.
+/// Set a new password and remove all old sessions.
 pub fn set_password(pw: &str) -> Result<(), ()> {
     if !valid_len(pw) {
         return Err(());
@@ -130,7 +130,7 @@ pub fn set_password(pw: &str) -> Result<(), ()> {
     s.has_pw = true;
     s.sessions = Default::default();
     save_sessions(&s);
-    info!(target: TAG, "Đã đặt mật khẩu quản trị mới");
+    info!(target: TAG, "New admin password set");
     Ok(())
 }
 
@@ -144,7 +144,7 @@ pub fn check_password(pw: Option<&str>) -> Result<(), CheckErr> {
         (s.has_pw, s.salt, s.hash)
     };
     let Some(pw) = pw.filter(|_| has_pw) else { return Err(CheckErr::Wrong) };
-    // Tính PBKDF2 ngoài khoá (mất ~100 ms)
+    // Compute PBKDF2 outside the lock (takes ~100 ms)
     let ok = ct_equal(&derive(pw, &salt), &hash);
     let mut s = ST.lock().unwrap();
     if ok {
@@ -155,7 +155,7 @@ pub fn check_password(pw: Option<&str>) -> Result<(), CheckErr> {
     if s.fails >= LOCK_AFTER {
         s.fails = 0;
         s.locked_until_us = now + LOCK_SECONDS * 1_000_000;
-        warn!(target: TAG, "Nhập sai mật khẩu {LOCK_AFTER} lần, khóa đăng nhập {LOCK_SECONDS} giây");
+        warn!(target: TAG, "Wrong password entered {LOCK_AFTER} times, login locked for {LOCK_SECONDS} seconds");
     }
     Err(CheckErr::Wrong)
 }
@@ -165,7 +165,7 @@ pub fn session_create() -> String {
     random(&mut rnd);
     let token: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
     let mut s = ST.lock().unwrap();
-    // Thay phiên trống hoặc lâu không dùng nhất
+    // Replace an empty or the least recently used session
     let mut slot = 0;
     for i in 0..SESSIONS {
         if s.sessions[i].token.is_empty() {
@@ -198,7 +198,7 @@ pub fn session_valid(token: &str) -> bool {
         save_sessions(&s);
         return false;
     }
-    // Ghi lại mốc dùng tối đa mỗi giờ một lần để đỡ ghi flash
+    // Save the last-used timestamp at most once an hour to reduce flash writes
     if age > 3600 {
         s.sessions[i].last_used_s = now;
         save_sessions(&s);
@@ -218,7 +218,7 @@ pub fn session_delete(token: &str) {
     }
 }
 
-/// Xoá mật khẩu (quên mật khẩu, gõ lệnh qua cổng serial).
+/// Clear the password (forgotten password, command typed over the serial port).
 pub fn reset() {
     if let Ok(h) = Nvs::open(NS, true) {
         let _ = h.erase_all();
@@ -227,5 +227,5 @@ pub fn reset() {
     let mut s = ST.lock().unwrap();
     s.has_pw = false;
     s.sessions = Default::default();
-    warn!(target: TAG, "Đã xóa mật khẩu quản trị, mở trang web để đặt lại");
+    warn!(target: TAG, "Admin password cleared, open the web page to set a new one");
 }

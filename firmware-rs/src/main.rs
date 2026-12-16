@@ -1,7 +1,7 @@
-//! Zigbee Gateway trên ESP32-C6, bản Rust. Thứ tự khởi động giống bản C (firmware/main/main.c).
+//! Zigbee Gateway on ESP32-C6, Rust build. Startup order matches the C build (firmware/main/main.c).
 //!
-//! Logic thuần (giải mã ZCL, định dạng lưu NVS, số đo…) nằm ở crate `zgw-core`, test trên máy tính.
-//! Ở đây là phần gọi ESP-IDF và thư viện Zigbee C.
+//! Pure logic (ZCL decoding, NVS storage format, measurements…) lives in the `zgw-core` crate, tested on the host.
+//! This crate is the part that calls ESP-IDF and the Zigbee C library.
 
 mod app_desc;
 mod auth;
@@ -29,7 +29,7 @@ const TAG: &str = "MAIN";
 fn init_nvs() {
     let mut err = unsafe { sys::nvs_flash_init() };
     if err == sys::ESP_ERR_NVS_NO_FREE_PAGES || err == sys::ESP_ERR_NVS_NEW_VERSION_FOUND {
-        warn!(target: TAG, "NVS hỏng hoặc khác phiên bản, xóa và khởi tạo lại");
+        warn!(target: TAG, "NVS corrupted or version mismatch, erasing and reinitializing");
         sys::esp!(unsafe { sys::nvs_flash_erase() }).unwrap();
         err = unsafe { sys::nvs_flash_init() };
     }
@@ -43,7 +43,7 @@ fn main() {
     let app = unsafe { &*sys::esp_app_get_description() };
     info!(
         target: TAG,
-        "Zigbee Gateway phiên bản {} (build {} {}, bản Rust)",
+        "Zigbee Gateway version {} (build {} {}, Rust build)",
         cstr(&app.version),
         cstr(&app.date),
         cstr(&app.time)
@@ -60,7 +60,7 @@ fn main() {
     web::start();
     console::start();
 
-    // Zigbee chạy thì điện thoại không vào được WiFi cài đặt, nên chờ cài WiFi xong mới bật
+    // While Zigbee runs, phones cannot join the setup WiFi, so start it only after WiFi setup is done
     wifi::wait_setup_done();
     zigbee::start();
 }

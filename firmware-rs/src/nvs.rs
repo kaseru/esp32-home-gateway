@@ -1,4 +1,4 @@
-//! Lớp mỏng quanh NVS của ESP-IDF: mở namespace, đọc/ghi chuỗi, blob, số. Đóng khi ra khỏi phạm vi.
+//! Thin wrapper around ESP-IDF NVS: open a namespace, read/write strings, blobs, numbers. Closed when dropped.
 
 use std::ffi::CString;
 
@@ -7,7 +7,7 @@ use esp_idf_svc::sys::{self, esp, EspError};
 pub struct Nvs(sys::nvs_handle_t);
 
 fn key(k: &str) -> CString {
-    CString::new(k).expect("khoá NVS")
+    CString::new(k).expect("NVS key")
 }
 
 impl Nvs {
@@ -73,7 +73,7 @@ impl Nvs {
         esp!(unsafe { sys::nvs_set_u8(self.0, key(k).as_ptr(), v) })
     }
 
-    /// Xoá khoá; khoá không có cũng coi là xong.
+    /// Erase a key; a missing key also counts as success.
     pub fn erase_key(&self, k: &str) -> Result<(), EspError> {
         match unsafe { sys::nvs_erase_key(self.0, key(k).as_ptr()) } {
             sys::ESP_ERR_NVS_NOT_FOUND => Ok(()),
@@ -96,7 +96,7 @@ impl Drop for Nvs {
     }
 }
 
-/// Số ô NVS đã dùng / tổng.
+/// NVS entries used / total.
 pub fn stats() -> Option<(usize, usize)> {
     let mut st = sys::nvs_stats_t::default();
     (unsafe { sys::nvs_get_stats(std::ptr::null(), &mut st) } == sys::ESP_OK).then(|| (st.used_entries, st.total_entries))

@@ -1,39 +1,39 @@
-# Giữ giống firmware/sdkconfig.defaults (bản C) để hai bản chạy như nhau.
-# Bảng phân vùng không đặt ở đây: esp-idf-sys bỏ qua CONFIG_PARTITION_TABLE_CUSTOM,
-# tools/build.sh tự sinh partition-table.bin từ ../firmware/partitions.csv.
+# Keep in sync with firmware/sdkconfig.defaults (C build) so both builds behave the same.
+# The partition table is not set here: esp-idf-sys ignores CONFIG_PARTITION_TABLE_CUSTOM,
+# tools/build.sh generates partition-table.bin from ../firmware/partitions.csv.
 
-# Chip và flash
+# Chip and flash
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
 
-# Stack: Rust std dùng stack nhiều hơn C một chút
+# Stack: Rust std uses a bit more stack than C
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
 CONFIG_ESP_TIMER_TASK_STACK_SIZE=4096
 
-# Console qua UART0 (cổng UART trên mạch)
+# Console on UART0 (the board's UART port)
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 
-# Ghi lỗi crash vào flash để đọc lại sau
+# Save crash dumps to flash for later reading
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 
-# Web server: WebSocket, header dài (cookie), nhiều kết nối hơn
+# Web server: WebSocket, long headers (cookies), more connections
 CONFIG_HTTPD_WS_SUPPORT=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
 CONFIG_LWIP_MAX_SOCKETS=16
 
-# WiFi và Zigbee dùng chung radio
+# WiFi and Zigbee share the radio
 CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
 
-# Cập nhật firmware qua web: tự quay về bản cũ nếu bản mới không chạy ổn
+# Firmware update via web: roll back automatically if the new firmware does not run properly
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
-# Đo % CPU theo task
+# Per-task CPU % measurement
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 
-# Zigbee: Coordinator/Router, radio trong chip
+# Zigbee: Coordinator/Router, on-chip radio
 CONFIG_ZB_ENABLED=y
 CONFIG_ZB_ZCZR=y
 CONFIG_ZB_RADIO_NATIVE=y

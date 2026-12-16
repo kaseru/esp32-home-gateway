@@ -5,17 +5,17 @@
 const char *sys_reset_reason_str(esp_reset_reason_t r)
 {
     switch (r) {
-    case ESP_RST_POWERON: return "Cắm điện";
-    case ESP_RST_SW: return "Khởi động lại bằng lệnh";
-    case ESP_RST_PANIC: return "Lỗi crash";
+    case ESP_RST_POWERON: return "Power on";
+    case ESP_RST_SW: return "Software restart";
+    case ESP_RST_PANIC: return "Crash";
     case ESP_RST_INT_WDT:
     case ESP_RST_TASK_WDT:
-    case ESP_RST_WDT: return "Watchdog (treo)";
-    case ESP_RST_BROWNOUT: return "Sụt nguồn";
-    case ESP_RST_EXT: return "Nút reset";
-    case ESP_RST_USB: return "Cổng USB";
-    case ESP_RST_DEEPSLEEP: return "Thức dậy từ ngủ sâu";
-    default: return "Khác";
+    case ESP_RST_WDT: return "Watchdog";
+    case ESP_RST_BROWNOUT: return "Brownout";
+    case ESP_RST_EXT: return "Reset button";
+    case ESP_RST_USB: return "USB";
+    case ESP_RST_DEEPSLEEP: return "Wake from deep sleep";
+    default: return "Other";
     }
 }
 

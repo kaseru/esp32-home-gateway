@@ -1,13 +1,13 @@
 /*
- * Quản lý WiFi:
- *  - WiFi và Zigbee dùng chung radio. Theo bảng coexistence của ESP-IDF, khi Zigbee chạy vai trò
- *    Coordinator/Router thì SoftAP chỉ phát được beacon, điện thoại KHÔNG vào được. Vì vậy chia 2 chế độ:
- *  - Chế độ cài đặt (chưa có WiFi nhà, hoặc mất WiFi nhà quá 5 phút): phát WiFi cài đặt "ZGW-xxxx"
- *    (mạng mở, 192.168.4.1), Zigbee chưa bật. Vào được WiFi nhà thì 2 phút sau tắt WiFi cài đặt
- *    rồi mới bật Zigbee (xem wifi_mgr_wait_setup_done).
- *  - Chế độ thường: chỉ nối WiFi nhà (STA), mất mạng thì tự thử lại. Quá 5 phút không vào được thì
- *    khởi động lại vào chế độ cài đặt (Zigbee không tắt được giữa chừng nên phải khởi động lại).
- *  - Bật coexistence và chế độ tiết kiệm MIN_MODEM theo khuyến nghị của Espressif.
+ * WiFi management:
+ *  - WiFi and Zigbee share the radio. Per the ESP-IDF coexistence table, when Zigbee runs as
+ *    Coordinator/Router the SoftAP can only send beacons, phones can NOT join it. Hence 2 modes:
+ *  - Setup mode (no home WiFi yet, or home WiFi lost for over 5 minutes): broadcast the setup WiFi "ZGW-xxxx"
+ *    (open network, 192.168.4.1), Zigbee not started. Once home WiFi is joined, turn the setup WiFi off
+ *    2 minutes later and only then start Zigbee (see wifi_mgr_wait_setup_done).
+ *  - Normal mode: home WiFi only (STA), retry automatically when the connection drops. If it cannot
+ *    reconnect for over 5 minutes, restart into setup mode (Zigbee cannot be stopped midway, so a restart is needed).
+ *  - Enable coexistence and MIN_MODEM power saving as recommended by Espressif.
  */
 
 #include <stdio.h>
@@ -37,7 +37,7 @@
 static const char *TAG = "WIFI";
 
 #define NVS_NS                "wifi"
-#define SETUP_AFTER_US        (5LL * 60 * 1000000) /* mất WiFi nhà bao lâu thì về chế độ cài đặt */
+#define SETUP_AFTER_US        (5LL * 60 * 1000000) /* how long without home WiFi before going back to setup mode */
 #define AP_OFF_AFTER_US       (120LL * 1000000)
 #define FAILS_BEFORE_FAILED   3
 
@@ -57,7 +57,7 @@ static EventGroupHandle_t   s_events;
 #define EV_SETUP_DONE BIT0
 #define EV_GOT_IP     BIT1
 
-/* Giữ qua lần khởi động lại mềm (esp_restart), mất khi rút điện */
+/* Survives a soft restart (esp_restart), lost on power loss */
 #define SETUP_MAGIC 0x5e7a9b01u
 static RTC_NOINIT_ATTR uint32_t s_boot_setup_magic;
 
@@ -84,17 +84,17 @@ static const char *reason_str(uint8_t reason)
 {
     switch (reason) {
     case WIFI_REASON_AUTH_FAIL:
-    case WIFI_REASON_MIC_FAILURE: return "Sai mật khẩu WiFi";
+    case WIFI_REASON_MIC_FAILURE: return "Wrong WiFi password";
     case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
-    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "Router không xác nhận mật khẩu (sai mật khẩu hoặc router bận)";
+    case WIFI_REASON_HANDSHAKE_TIMEOUT: return "Router did not confirm the password (wrong password or router busy)";
     case WIFI_REASON_NO_AP_FOUND:
     case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
     case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
-    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return "Không thấy mạng này (gateway chỉ dùng được WiFi 2,4 GHz)";
+    case WIFI_REASON_NO_AP_FOUND_IN_RSSI_THRESHOLD: return "Network not found (the gateway only supports 2.4 GHz WiFi)";
     case WIFI_REASON_ASSOC_FAIL:
-    case WIFI_REASON_CONNECTION_FAIL: return "Router từ chối kết nối";
-    case WIFI_REASON_BEACON_TIMEOUT: return "Mất tín hiệu router";
-    default: return "Mất kết nối";
+    case WIFI_REASON_CONNECTION_FAIL: return "Router refused the connection";
+    case WIFI_REASON_BEACON_TIMEOUT: return "Lost the router's signal";
+    default: return "Connection lost";
     }
 }
 
@@ -119,7 +119,7 @@ static void load_credentials(void)
 static esp_err_t save_credentials(const char *ssid, const char *pass)
 {
     nvs_handle_t h;
-    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "Mở NVS lỗi");
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "Failed to open NVS");
     esp_err_t err = ssid ? nvs_set_str(h, "ssid", ssid) : nvs_erase_key(h, "ssid");
     if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
         err = pass ? nvs_set_str(h, "pass", pass) : nvs_erase_key(h, "pass");
@@ -134,7 +134,7 @@ static esp_err_t save_credentials(const char *ssid, const char *pass)
     return err;
 }
 
-/* ---------- WiFi cài đặt (AP) ---------- */
+/* ---------- Setup WiFi (AP) ---------- */
 static void ap_start(void)
 {
     if (s_st.ap_active) {
@@ -152,7 +152,7 @@ static void ap_start(void)
     lock();
     s_st.ap_active = true;
     unlock();
-    ESP_LOGI(TAG, "Bật WiFi cài đặt \"%s\" (mở trình duyệt vào http://%s)", s_st.ap_ssid, s_st.ap_ip);
+    ESP_LOGI(TAG, "Setup WiFi \"%s\" on (open http://%s in a browser)", s_st.ap_ssid, s_st.ap_ip);
     notify();
 }
 
@@ -166,7 +166,7 @@ static void ap_stop(void)
     lock();
     s_st.ap_active = false;
     unlock();
-    ESP_LOGI(TAG, "Tắt WiFi cài đặt");
+    ESP_LOGI(TAG, "Setup WiFi off");
     notify();
 }
 
@@ -176,14 +176,14 @@ static void reboot_to_setup(void)
     esp_restart();
 }
 
-/* Đã vào WiFi nhà được 2 phút: tắt WiFi cài đặt, rời chế độ cài đặt để bật Zigbee */
+/* Connected to home WiFi for 2 minutes: turn off the setup WiFi, leave setup mode so Zigbee can start */
 static void ap_off_timer_cb(void *arg)
 {
     if (s_st.state == WIFI_MGR_CONNECTED) {
         ap_stop();
         if (s_setup_mode) {
             s_setup_mode = false;
-            ESP_LOGI(TAG, "Xong chế độ cài đặt");
+            ESP_LOGI(TAG, "Setup mode finished");
             xEventGroupSetBits(s_events, EV_SETUP_DONE);
         }
     }
@@ -192,21 +192,22 @@ static void ap_off_timer_cb(void *arg)
 static void fallback_timer_cb(void *arg)
 {
     if (!s_setup_mode && s_st.state != WIFI_MGR_CONNECTED) {
-        ESP_LOGW(TAG, "5 phút chưa vào được WiFi nhà, khởi động lại vào chế độ cài đặt");
+        ESP_LOGW(TAG, "No home WiFi for 5 minutes, restarting into setup mode");
         reboot_to_setup();
     }
 }
 
-/* ---------- Kết nối WiFi nhà (STA) ---------- */
-/* Chuyển điểm phát: WiFi mesh có nhiều điểm phát cùng tên. Mạch bị reset đột ngột thì router còn giữ kết nối cũ,
- * lần bắt tay đầu hay hỏng (lỗi 204) và driver nhảy sang điểm phát kế tiếp, có khi ở rất xa, rồi bám luôn ở đó.
- * Định kỳ: sóng yếu mà có điểm phát cùng tên mạnh hơn hẳn thì chuyển sang (khoá BSSID vài lần thử). */
+/* ---------- Home WiFi connection (STA) ---------- */
+/* Access point roaming: mesh WiFi has several access points with the same name. After a sudden board reset the router
+ * still holds the old connection, the first handshake often fails (error 204) and the driver jumps to the next access
+ * point, sometimes very far away, and sticks there. Periodically: if the signal is weak and an access point with the
+ * same name is much stronger, switch to it (lock the BSSID for a few attempts). */
 #define ROAM_CHECK_MS     (3 * 60 * 1000)
 #define ROAM_WEAK_DBM     (-67)
 #define ROAM_GAIN_DB      10
 #define ROAM_LOCK_TRIES   3
 static uint8_t s_roam_bssid[6];
-static int     s_roam_tries; /* > 0: đang khoá vào s_roam_bssid, còn bấy nhiêu lần thử */
+static int     s_roam_tries; /* > 0: locked to s_roam_bssid, this many attempts left */
 static void    roam_task(void *arg);
 
 static void sta_connect(void)
@@ -240,7 +241,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         const wifi_event_sta_disconnected_t *d = data;
         bool was_connected = s_st.state == WIFI_MGR_CONNECTED;
         if (!s_st.ssid[0]) {
-            return; /* đã quên mạng */
+            return; /* network was forgotten */
         }
         s_fail_count++;
         lock();
@@ -248,14 +249,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         strlcpy(s_st.error, reason_str(d->reason), sizeof(s_st.error));
         s_st.state = s_fail_count >= FAILS_BEFORE_FAILED ? WIFI_MGR_FAILED : WIFI_MGR_CONNECTING;
         unlock();
-        ESP_LOGW(TAG, "Mất kết nối \"%s\" (lý do %d: %s), lần %d", s_st.ssid, d->reason, s_st.error, s_fail_count);
+        ESP_LOGW(TAG, "Disconnected from \"%s\" (reason %d: %s), attempt %d", s_st.ssid, d->reason, s_st.error, s_fail_count);
         if (was_connected) {
-            /* Vừa rớt mạng: 5 phút chưa có lại thì về chế độ cài đặt */
+            /* Just disconnected: if not back within 5 minutes, go to setup mode */
             esp_timer_stop(s_fallback_timer);
             esp_timer_start_once(s_fallback_timer, SETUP_AFTER_US);
             esp_timer_stop(s_ap_off_timer);
         }
-        /* Thử lại: nhanh lúc đầu, sau đó thưa dần để không làm phiền điện thoại đang nối WiFi cài đặt */
+        /* Retry: quickly at first, then less often so phones connected to the setup WiFi are not disturbed */
         uint64_t delay_ms = s_fail_count < 3 ? 2000 : (s_fail_count < 10 ? 10000 : 30000);
         esp_timer_stop(s_retry_timer);
         esp_timer_start_once(s_retry_timer, delay_ms * 1000);
@@ -276,11 +277,11 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         s_fail_count = 0;
         esp_timer_stop(s_fallback_timer);
         xEventGroupSetBits(s_events, EV_GOT_IP);
-        ESP_LOGI(TAG, "Đã vào WiFi \"%s\", IP %s, mở http://%s.local", s_st.ssid, s_st.ip, WIFI_MGR_HOSTNAME);
+        ESP_LOGI(TAG, "Connected to WiFi \"%s\", IP %s, open http://%s.local", s_st.ssid, s_st.ip, WIFI_MGR_HOSTNAME);
         if (have_ap) {
-            ESP_LOGI(TAG, "Điểm phát " MACSTR ", kênh %d, sóng %d dBm", MAC2STR(ap.bssid), ap.primary, ap.rssi);
+            ESP_LOGI(TAG, "Access point " MACSTR ", channel %d, signal %d dBm", MAC2STR(ap.bssid), ap.primary, ap.rssi);
         }
-        s_roam_tries = 0; /* đã vào: lần mất mạng sau lại cho chọn điểm phát tự do */
+        s_roam_tries = 0; /* connected: on the next disconnect, any access point may be chosen again */
         if (s_st.ap_active) {
             esp_timer_stop(s_ap_off_timer);
             esp_timer_start_once(s_ap_off_timer, AP_OFF_AFTER_US);
@@ -294,7 +295,7 @@ esp_err_t wifi_mgr_start(void)
 {
     s_lock   = xSemaphoreCreateMutex();
     s_events = xEventGroupCreate();
-    ESP_RETURN_ON_FALSE(s_lock && s_events, ESP_ERR_NO_MEM, TAG, "Không tạo được mutex");
+    ESP_RETURN_ON_FALSE(s_lock && s_events, ESP_ERR_NO_MEM, TAG, "Could not create mutex");
 
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -337,24 +338,24 @@ esp_err_t wifi_mgr_start(void)
 #endif
 
     if (s_st.ssid[0]) {
-        ESP_LOGI(TAG, "Kết nối WiFi nhà \"%s\"", s_st.ssid);
+        ESP_LOGI(TAG, "Connecting to home WiFi \"%s\"", s_st.ssid);
     } else {
-        ESP_LOGI(TAG, "Chưa cài WiFi nhà");
+        ESP_LOGI(TAG, "Home WiFi not set up");
     }
     if (s_setup_mode) {
-        ESP_LOGI(TAG, "Chế độ cài đặt: Zigbee tạm tắt tới khi vào được WiFi nhà");
+        ESP_LOGI(TAG, "Setup mode: Zigbee paused until home WiFi is connected");
         ap_start();
     } else {
         esp_timer_start_once(s_fallback_timer, SETUP_AFTER_US);
     }
 
-    /* mDNS: mở http://zgw.local trong mạng nhà */
+    /* mDNS: open http://zgw.local on the home network */
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(WIFI_MGR_HOSTNAME);
         mdns_instance_name_set("Zigbee Gateway");
         mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
     } else {
-        ESP_LOGW(TAG, "Khởi động mDNS lỗi");
+        ESP_LOGW(TAG, "Failed to start mDNS");
     }
     return ESP_OK;
 }
@@ -376,9 +377,9 @@ void wifi_mgr_get_status(wifi_mgr_status_t *out)
 
 esp_err_t wifi_mgr_set_credentials(const char *ssid, const char *password)
 {
-    ESP_RETURN_ON_FALSE(ssid && ssid[0] && strlen(ssid) <= 32, ESP_ERR_INVALID_ARG, TAG, "Tên mạng không hợp lệ");
-    ESP_RETURN_ON_FALSE(!password || strlen(password) <= 64, ESP_ERR_INVALID_ARG, TAG, "Mật khẩu quá dài");
-    ESP_RETURN_ON_ERROR(save_credentials(ssid, password ? password : ""), TAG, "Lưu WiFi lỗi");
+    ESP_RETURN_ON_FALSE(ssid && ssid[0] && strlen(ssid) <= 32, ESP_ERR_INVALID_ARG, TAG, "Invalid network name");
+    ESP_RETURN_ON_FALSE(!password || strlen(password) <= 64, ESP_ERR_INVALID_ARG, TAG, "Password too long");
+    ESP_RETURN_ON_ERROR(save_credentials(ssid, password ? password : ""), TAG, "Failed to save WiFi");
 
     lock();
     strlcpy(s_st.ssid, ssid, sizeof(s_st.ssid));
@@ -388,19 +389,19 @@ esp_err_t wifi_mgr_set_credentials(const char *ssid, const char *password)
     s_st.error[0] = 0;
     unlock();
     s_fail_count = 0;
-    ESP_LOGI(TAG, "Đổi sang WiFi \"%s\"", ssid);
+    ESP_LOGI(TAG, "Switching to WiFi \"%s\"", ssid);
     notify();
 
     esp_timer_stop(s_retry_timer);
     esp_timer_stop(s_ap_off_timer);
-    esp_wifi_disconnect(); /* sự kiện DISCONNECTED sẽ hẹn thử lại; kết nối ngay luôn */
+    esp_wifi_disconnect(); /* the DISCONNECTED event would schedule a retry; connect right away instead */
     sta_connect();
     return ESP_OK;
 }
 
 esp_err_t wifi_mgr_forget(void)
 {
-    ESP_RETURN_ON_ERROR(save_credentials(NULL, NULL), TAG, "Xóa WiFi lỗi");
+    ESP_RETURN_ON_ERROR(save_credentials(NULL, NULL), TAG, "Failed to clear WiFi");
     lock();
     s_st.ssid[0]  = 0;
     s_pass[0]     = 0;
@@ -412,7 +413,7 @@ esp_err_t wifi_mgr_forget(void)
     esp_wifi_disconnect();
     notify();
     if (!s_setup_mode) {
-        vTaskDelay(pdMS_TO_TICKS(500)); /* cho kịp in/gửi phản hồi */
+        vTaskDelay(pdMS_TO_TICKS(500)); /* give time to print/send the response */
         reboot_to_setup();
     }
     return ESP_OK;
@@ -426,10 +427,11 @@ bool wifi_mgr_in_setup_mode(void)
 void wifi_mgr_wait_setup_done(void)
 {
     xEventGroupWaitBits(s_events, EV_SETUP_DONE, pdFALSE, pdTRUE, portMAX_DELAY);
-    /* Chờ vào WiFi nhà xong rồi mới bật Zigbee: coordinator nghe Zigbee liên tục, chiếm sóng chung làm lỡ gói
-     * bắt tay WPA2 (lỗi 204), mạch bỏ điểm phát gần để vào điểm xa. Không vào được sau 30 giây thì vẫn bật Zigbee. */
+    /* Wait for home WiFi to connect before starting Zigbee: the coordinator listens to Zigbee continuously, hogging the
+     * shared radio so WPA2 handshake packets get missed (error 204) and the board skips the nearby access point for a
+     * distant one. If not connected after 30 seconds, start Zigbee anyway. */
     if (!(xEventGroupWaitBits(s_events, EV_GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(30000)) & EV_GOT_IP)) {
-        ESP_LOGW(TAG, "Chưa vào được WiFi nhà sau 30 giây, vẫn bật Zigbee");
+        ESP_LOGW(TAG, "Home WiFi not connected after 30 seconds, starting Zigbee anyway");
     }
 }
 
@@ -451,20 +453,20 @@ static void roam_task(void *arg)
         if (!list) {
             continue;
         }
-        int n = wifi_mgr_scan(list, 20); /* đã xếp theo sóng, mỗi tên mạng lấy điểm phát mạnh nhất */
+        int n = wifi_mgr_scan(list, 20); /* sorted by signal, strongest access point per network name */
         for (int i = 0; i < n; i++) {
             if (strcmp((char *)list[i].ssid, s_st.ssid) != 0) {
                 continue;
             }
             if (memcmp(list[i].bssid, cur.bssid, 6) != 0 && list[i].rssi >= cur.rssi + ROAM_GAIN_DB) {
-                ESP_LOGW(TAG, "Chuyển điểm phát " MACSTR " (%d dBm) -> " MACSTR " (kênh %d, %d dBm)", MAC2STR(cur.bssid),
+                ESP_LOGW(TAG, "Switching access point " MACSTR " (%d dBm) -> " MACSTR " (channel %d, %d dBm)", MAC2STR(cur.bssid),
                          cur.rssi, MAC2STR(list[i].bssid), list[i].primary, list[i].rssi);
                 memcpy(s_roam_bssid, list[i].bssid, 6);
                 s_roam_tries = ROAM_LOCK_TRIES;
                 lock();
                 s_st.roams++;
                 unlock();
-                esp_wifi_disconnect(); /* sự kiện mất kết nối sẽ nối lại, lần này khoá vào điểm phát mới */
+                esp_wifi_disconnect(); /* the disconnect event reconnects, this time locked to the new access point */
             }
             break;
         }
@@ -474,7 +476,7 @@ static void roam_task(void *arg)
 
 int wifi_mgr_scan(wifi_ap_record_t *out, int max)
 {
-    /* Đang cố kết nối thì dừng lại để quét (WiFi không cho quét khi đang kết nối) */
+    /* Stop any connection attempt to scan (WiFi does not allow scanning while connecting) */
     s_scanning = true;
     if (s_st.state != WIFI_MGR_CONNECTED) {
         esp_timer_stop(s_retry_timer);
@@ -484,7 +486,7 @@ int wifi_mgr_scan(wifi_ap_record_t *out, int max)
     esp_err_t          err = esp_wifi_scan_start(&sc, true);
     s_scanning             = false;
     if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Quét WiFi lỗi: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "WiFi scan failed: %s", esp_err_to_name(err));
         if (s_st.state != WIFI_MGR_CONNECTED) {
             esp_timer_start_once(s_retry_timer, 1000 * 1000);
         }

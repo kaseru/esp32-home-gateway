@@ -1,7 +1,7 @@
 /*
- * Mật khẩu quản trị và phiên đăng nhập web.
- * - Mật khẩu: PBKDF2-HMAC-SHA256, salt 16 byte ngẫu nhiên, lưu trong NVS "auth".
- * - Phiên: tối đa 4 token ngẫu nhiên, lưu NVS để khởi động lại không phải đăng nhập lại, hết hạn sau 30 ngày dùng.
+ * Admin password and web login sessions.
+ * - Password: PBKDF2-HMAC-SHA256 with a random 16-byte salt, stored in NVS "auth".
+ * - Sessions: up to 4 random tokens, stored in NVS so a restart does not require logging in again; expire after 30 days of non-use.
  */
 
 #include <stdio.h>
@@ -31,7 +31,7 @@ static const char *TAG = "AUTH";
 
 typedef struct {
     char     token[AUTH_TOKEN_LEN + 1];
-    uint32_t last_used_s; /* giây chạy tích lũy (xem uptime_total) */
+    uint32_t last_used_s; /* accumulated run seconds (see uptime_total) */
 } session_t;
 
 static SemaphoreHandle_t s_lock;
@@ -42,7 +42,7 @@ static session_t         s_sessions[MAX_SESSIONS];
 static int               s_fail;
 static int64_t           s_locked_until_us;
 
-/* Thời gian chạy tích lũy qua các lần khởi động (đủ để hết hạn phiên, không cần đồng hồ thật). */
+/* Run time accumulated across boots (enough to expire sessions without a real clock). */
 static uint32_t s_uptime_base_s;
 static uint32_t uptime_total(void) { return s_uptime_base_s + (uint32_t)(esp_timer_get_time() / 1000000); }
 
@@ -76,10 +76,10 @@ static void save_sessions(void)
 esp_err_t auth_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
-    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Không tạo được mutex");
+    ESP_RETURN_ON_FALSE(s_lock, ESP_ERR_NO_MEM, TAG, "Could not create mutex");
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
-        return ESP_OK; /* chưa có gì */
+        return ESP_OK; /* nothing stored yet */
     }
     size_t len = sizeof(s_salt);
     size_t len2 = sizeof(s_hash);
@@ -91,7 +91,7 @@ esp_err_t auth_init(void)
     }
     nvs_get_u32(h, "uptime", &s_uptime_base_s);
     nvs_close(h);
-    ESP_LOGI(TAG, "Mật khẩu quản trị: %s", s_has_pw ? "đã đặt" : "chưa đặt");
+    ESP_LOGI(TAG, "Admin password: %s", s_has_pw ? "set" : "not set");
     return ESP_OK;
 }
 
@@ -100,18 +100,18 @@ bool auth_has_password(void) { return s_has_pw; }
 esp_err_t auth_set_password(const char *password)
 {
     size_t n = strlen(password);
-    ESP_RETURN_ON_FALSE(n >= AUTH_MIN_PASSWORD && n <= AUTH_MAX_PASSWORD, ESP_ERR_INVALID_ARG, TAG, "Độ dài mật khẩu sai");
+    ESP_RETURN_ON_FALSE(n >= AUTH_MIN_PASSWORD && n <= AUTH_MAX_PASSWORD, ESP_ERR_INVALID_ARG, TAG, "Invalid password length");
     uint8_t salt[16], hash[32];
     esp_fill_random(salt, sizeof(salt));
     derive(password, salt, hash);
 
     nvs_handle_t h;
-    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "Mở NVS lỗi");
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "Failed to open NVS");
     esp_err_t err = nvs_set_blob(h, "salt", salt, sizeof(salt));
     if (err == ESP_OK) err = nvs_set_blob(h, "hash", hash, sizeof(hash));
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
-    ESP_RETURN_ON_ERROR(err, TAG, "Lưu mật khẩu lỗi");
+    ESP_RETURN_ON_ERROR(err, TAG, "Failed to save password");
 
     lock();
     memcpy(s_salt, salt, sizeof(salt));
@@ -120,7 +120,7 @@ esp_err_t auth_set_password(const char *password)
     memset(s_sessions, 0, sizeof(s_sessions));
     save_sessions();
     unlock();
-    ESP_LOGI(TAG, "Đã đặt mật khẩu quản trị mới");
+    ESP_LOGI(TAG, "New admin password set");
     return ESP_OK;
 }
 
@@ -143,7 +143,7 @@ esp_err_t auth_check_password(const char *password, uint32_t *retry_after_s)
     if (++s_fail >= LOCK_AFTER) {
         s_fail            = 0;
         s_locked_until_us = now + (int64_t)LOCK_SECONDS * 1000000;
-        ESP_LOGW(TAG, "Nhập sai mật khẩu %d lần, khóa đăng nhập %d giây", LOCK_AFTER, LOCK_SECONDS);
+        ESP_LOGW(TAG, "Wrong password %d times, login locked for %d seconds", LOCK_AFTER, LOCK_SECONDS);
     }
     return ESP_FAIL;
 }
@@ -156,7 +156,7 @@ esp_err_t auth_session_create(char *out)
         sprintf(out + i * 2, "%02x", rnd[i]);
     }
     lock();
-    /* Thay phiên trống hoặc lâu không dùng nhất */
+    /* Replace an empty or the least recently used session */
     int slot = 0;
     for (int i = 0; i < MAX_SESSIONS; i++) {
         if (!s_sessions[i].token[0]) { slot = i; break; }
@@ -182,7 +182,7 @@ bool auth_session_valid(const char *token)
                 memset(s, 0, sizeof(*s));
                 save_sessions();
             } else {
-                /* Ghi lại mốc dùng tối đa mỗi giờ một lần để đỡ ghi flash */
+                /* Save the last-used time at most once an hour to reduce flash writes */
                 if (now - s->last_used_s > 3600) {
                     s->last_used_s = now;
                     save_sessions();
@@ -212,7 +212,7 @@ void auth_session_delete(const char *token)
 esp_err_t auth_reset(void)
 {
     nvs_handle_t h;
-    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "Mở NVS lỗi");
+    ESP_RETURN_ON_ERROR(nvs_open(NVS_NS, NVS_READWRITE, &h), TAG, "Failed to open NVS");
     nvs_erase_all(h);
     nvs_commit(h);
     nvs_close(h);
@@ -220,6 +220,6 @@ esp_err_t auth_reset(void)
     s_has_pw = false;
     memset(s_sessions, 0, sizeof(s_sessions));
     unlock();
-    ESP_LOGW(TAG, "Đã xóa mật khẩu quản trị, mở trang web để đặt lại");
+    ESP_LOGW(TAG, "Admin password cleared, open the web page to set a new one");
     return ESP_OK;
 }

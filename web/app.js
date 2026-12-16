@@ -1,4 +1,4 @@
-/* Zigbee Gateway – giao diện web nhúng trong firmware. JS thuần, không thư viện. */
+/* Zigbee Gateway – web UI embedded in the firmware. Plain JS, no libraries. UI strings are English, wrapped in t() (see i18n.js). */
 'use strict';
 
 /* ---------- Icon (Lucide, ISC) ---------- */
@@ -49,30 +49,30 @@ const ic = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" ari
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (sel, root = document) => root.querySelector(sel);
 
-/* ---------- Trạng thái ---------- */
+/* ---------- State ---------- */
 const S = {
   session: null,          // {setup_required, authenticated, ap_mode}
   status: null,           // /api/status
-  statusFailed: false,    // mất kết nối tới gateway
+  statusFailed: false,    // lost connection to the gateway
   rebooting: false,
   route: 'devices',
-  permitUntil: 0,         // mốc (ms) đóng ghép, tính ở trình duyệt
+  permitUntil: 0,         // time (ms) when pairing closes, computed in the browser
   setup: { step: 1 },
-  wifi: null,             // trạng thái bộ chọn WiFi đang mở (cài đặt lần đầu hoặc dialog)
-  dialog: null,           // tên dialog đang mở
-  dialogArg: null,        // tham số dialog (vd IEEE thiết bị đang xem)
+  wifi: null,             // state of the open WiFi picker (first-time setup or dialog)
+  dialog: null,           // name of the open dialog
+  dialogArg: null,        // dialog argument (e.g. IEEE of the device being viewed)
   devices: null,          // /api/devices
   devicesError: '',
   map: null,              // /api/zigbee/map
   mapError: '',
   busy: false,
-  ota: null,              // {file, info, error, sending, sent, total} khi dialog cập nhật firmware đang mở
-  pending: new Map(),     // lệnh bật/tắt đang chờ thiết bị trả lời: "ieee/ep" -> {prev, want}
+  ota: null,              // {file, info, error, sending, sent, total} while the firmware update dialog is open
+  pending: new Map(),     // on/off commands waiting for the device to answer: "ieee/ep" -> {prev, want}
 };
 
 /* ---------- API ---------- */
 class ApiError extends Error {
-  constructor(status, data) { super(data?.error || `HTTP ${status}`); this.status = status; this.data = data || {}; }
+  constructor(status, data) { super(tServer(data?.error) || `HTTP ${status}`); this.status = status; this.data = data || {}; }
 }
 async function api(method, path, body) {
   let res;
@@ -84,10 +84,10 @@ async function api(method, path, body) {
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch (e) {
-    throw new ApiError(0, { error: 'Không kết nối được tới gateway.' });
+    throw new ApiError(0, { error: t('Could not connect to the gateway.') });
   }
   let data = null;
-  try { data = await res.json(); } catch { /* không có thân */ }
+  try { data = await res.json(); } catch { /* no body */ }
   if (res.status === 401 && path !== '/api/login' && path !== '/api/password') {
     S.session = { ...(S.session || {}), authenticated: false };
     render();
@@ -96,49 +96,50 @@ async function api(method, path, body) {
   return data;
 }
 
-/* ---------- Định dạng ---------- */
-const nf = new Intl.NumberFormat('vi-VN');
+/* ---------- Formatting ---------- */
+// Number formats (nf, nf0…nf3) follow the UI language; created by makeFormats() in i18n.js.
 const hex4 = (n) => '0x' + Number(n).toString(16).toUpperCase().padStart(4, '0');
 function fmtUptime(s) {
   s = Math.floor(s);
   const d = Math.floor(s / 86400), h = Math.floor(s / 3600) % 24, m = Math.floor(s / 60) % 60;
-  if (d) return `${d} ngày ${h} giờ`;
-  if (h) return `${h} giờ ${m} phút`;
-  if (m) return `${m} phút`;
-  return `${s} giây`;
+  if (d) return t('{d} d {h} h', { d, h });
+  if (h) return t('{h} h {m} min', { h, m });
+  if (m) return t('{m} min', { m });
+  return t('{s} s', { s });
 }
 const fmtKB = (b) => `${nf.format(Math.round(b / 1024))} KB`;
 const fmtClock = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 function signal(rssi) {
-  if (rssi >= -55) return { icon: 'wifi', text: 'Mạnh' };
-  if (rssi >= -67) return { icon: 'wifi-high', text: 'Tốt' };
-  if (rssi >= -75) return { icon: 'wifi-low', text: 'Yếu' };
-  return { icon: 'wifi-zero', text: 'Rất yếu' };
+  if (rssi >= -55) return { icon: 'wifi', text: t('Strong') };
+  if (rssi >= -67) return { icon: 'wifi-high', text: t('Good') };
+  if (rssi >= -75) return { icon: 'wifi-low', text: t('Weak') };
+  return { icon: 'wifi-zero', text: t('Very weak') };
 }
 const permitLeft = () => Math.max(0, Math.ceil((S.permitUntil - Date.now()) / 1000));
 function timeAgo(sec) {
-  if (sec < 60) return 'vừa xong';
-  if (sec < 3600) return `${Math.floor(sec / 60)} phút trước`;
-  return `${Math.floor(sec / 3600)} giờ trước`;
+  if (sec < 60) return t('just now');
+  if (sec < 3600) return t('{n} min ago', { n: Math.floor(sec / 60) });
+  return tn(Math.floor(sec / 3600), '{n} hour ago', '{n} hours ago');
 }
 
-/* Chất lượng sóng Zigbee (LQI 0–255) */
+/* Zigbee signal quality (LQI 0–255) */
 function lqiLevel(lqi) {
-  if (lqi == null) return { cls: '', text: 'Chưa đo', bars: 0, color: 'var(--muted-foreground)' };
-  if (lqi >= 120) return { cls: 'badge-success', text: 'Mạnh', bars: 3, color: 'var(--success)' };
-  if (lqi >= 60) return { cls: 'badge-warning', text: 'Trung bình', bars: 2, color: 'var(--warning)' };
-  return { cls: 'badge-error', text: 'Yếu', bars: 1, color: 'var(--destructive)' };
+  if (lqi == null) return { cls: '', text: t('Not measured'), bars: 0, color: 'var(--muted-foreground)' };
+  if (lqi >= 120) return { cls: 'badge-success', text: t('Strong'), bars: 3, color: 'var(--success)' };
+  if (lqi >= 60) return { cls: 'badge-warning', text: t('Fair'), bars: 2, color: 'var(--warning)' };
+  return { cls: 'badge-error', text: t('Weak'), bars: 1, color: 'var(--destructive)' };
 }
 const bars = (n) => `<svg class="icon bars" viewBox="0 0 16 16" aria-hidden="true">${[0, 1, 2].map((i) =>
   `<rect x="${1 + i * 5}" y="${10 - i * 4}" width="3.5" height="${5 + i * 4}" rx="1" ${i < n ? 'fill="currentColor"' : 'class="off"'}/>`).join('')}</svg>`;
 const signalBadge = (lqi) => { const l = lqiLevel(lqi); return `<span class="badge plain ${l.cls}">${bars(l.bars)}${l.text}</span>`; };
-const POWER = { 1: 'Điện lưới', 2: 'Điện lưới 3 pha', 3: 'Pin', 4: 'Nguồn DC', 5: 'Pin dự phòng', 6: 'Nguồn khác' };
+// Translated at use: t(POWER[x])
+const POWER = { 1: 'Mains', 2: 'Mains (3-phase)', 3: 'Battery', 4: 'DC source', 5: 'Backup battery', 6: 'Other source' };
 const isBattery = (d) => (d.power_source & 0x7f) === 3 || (d.type === 'end_device' && d.power_source < 0);
 function devName(d) {
-  if (!d) return 'Thiết bị lạ';
+  if (!d) return t('Unknown device');
   if (d.name) return d.name;
   if (d.model) return d.model;
-  return `Thiết bị ${hex4(d.short_addr)}`;
+  return t('Device {addr}', { addr: hex4(d.short_addr) });
 }
 const devByShort = (sa) => (sa === 0 ? null : (S.devices || []).find((d) => d.short_addr === sa));
 const nodeName = (sa) => (sa === 0 ? 'Gateway' : devName(devByShort(sa)) || hex4(sa));
@@ -148,21 +149,20 @@ function devIcon(d) {
   if (isBattery(d)) return 'battery';
   return 'cable';
 }
-/* Số đo cảm biến */
-const nf1 = new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const nf0 = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 0 });
+/* Sensor readings */
 const isClimate = (d) => !!(d.sensor && (d.sensor.temperature != null || d.sensor.humidity != null)) || /^TS0201|^SNZB-02|weather|sensor_ht/.test(d.model || '');
 const lowBattery = (d) => d.sensor?.battery != null && d.sensor.battery <= 20;
 function readingRow(d) {
   const v = d.sensor;
   if (!v || (v.temperature == null && v.humidity == null)) return '';
-  return `<span class="reading" aria-label="Số đo">${v.temperature != null ? `<span class="reading-main num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>`;
+  return `<span class="reading" aria-label="${t('Readings')}">${v.temperature != null ? `<span class="reading-main num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>`;
 }
-/* Công tắc, ổ cắm: endpoint có On/Off (0x0006), đo điện (0x0B04 / 0x0702) */
+/* Switches, plugs: endpoints with On/Off (0x0006), metering (0x0B04 / 0x0702) */
+// Cluster names, translated at use: t(CLUSTERS[c])
 const CLUSTERS = {
-  0x0000: 'Basic', 0x0001: 'Pin', 0x0003: 'Identify', 0x0004: 'Groups', 0x0005: 'Scenes', 0x0006: 'On/Off',
-  0x0007: 'On/Off config', 0x0008: 'Độ sáng', 0x000a: 'Time', 0x0019: 'OTA', 0x0102: 'Rèm', 0x0300: 'Màu',
-  0x0402: 'Nhiệt độ', 0x0405: 'Độ ẩm', 0x0500: 'IAS Zone', 0x0702: 'Đo điện năng', 0x0b04: 'Đo điện',
+  0x0000: 'Basic', 0x0001: 'Power config', 0x0003: 'Identify', 0x0004: 'Groups', 0x0005: 'Scenes', 0x0006: 'On/Off',
+  0x0007: 'On/Off config', 0x0008: 'Level', 0x000a: 'Time', 0x0019: 'OTA', 0x0102: 'Window covering', 0x0300: 'Color',
+  0x0402: 'Temperature', 0x0405: 'Humidity', 0x0500: 'IAS Zone', 0x0702: 'Metering', 0x0b04: 'Electrical measurement',
   0x1000: 'Touchlink', 0xe000: 'Tuya', 0xe001: 'Tuya', 0xef00: 'Tuya',
 };
 const onoffEps = (d) => (d.endpoints || []).filter((e) => e.in.includes(0x0006));
@@ -170,14 +170,12 @@ const hasMeter = (d) => (d.endpoints || []).some((e) => e.in.includes(0x0b04) ||
 function devKind(d) {
   const n = onoffEps(d).length;
   if (!n) return '';
-  if (hasMeter(d)) return 'Ổ cắm có đo điện';
-  return n > 1 ? `Công tắc ${n} nút` : 'Ổ cắm hoặc công tắc 1 nút';
+  if (hasMeter(d)) return t('Plug with power metering');
+  return n > 1 ? t('{n}-gang switch', { n }) : t('Plug or 1-gang switch');
 }
-const nf2 = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 2 });
-const nf3 = new Intl.NumberFormat('vi-VN', { maximumFractionDigits: 3 });
 const fmtW = (w) => `${(w && Math.abs(w) < 10 ? nf1 : nf0).format(w)} W`;
-const epLabel = (d, e) => (onoffEps(d).length > 1 ? `Nút ${onoffEps(d).indexOf(e) + 1}` : 'Bật/tắt');
-// Nút gạt cho một endpoint; trong danh sách thiết bị nhiều nút thì hiện kèm nhãn "Nút 1"…
+const epLabel = (d, e) => (onoffEps(d).length > 1 ? t('Button {n}', { n: onoffEps(d).indexOf(e) + 1 }) : t('On/off'));
+// Toggle switch for one endpoint; in the device list, multi-button devices also show a label ("Button 1"…)
 function switchBtn(d, e, withLabel) {
   const key = `${d.ieee}/${e.ep}`;
   const busy = S.pending.has(key);
@@ -185,17 +183,17 @@ function switchBtn(d, e, withLabel) {
   return `<button type="button" class="switch-item${withLabel ? '' : ' bare'}" role="switch" aria-checked="${e.on === true}"
     ${e.on == null ? 'data-unknown' : ''} ${busy ? 'aria-busy="true" disabled' : ''}
     data-action="toggle-onoff" data-ieee="${esc(d.ieee)}" data-ep="${e.ep}"
-    aria-label="${esc(label)} – ${esc(devName(d))}${e.on == null ? ', chưa biết trạng thái' : ''}">
+    aria-label="${esc(label)} – ${esc(devName(d))}${e.on == null ? t(', state unknown') : ''}">
     ${withLabel ? `<span class="switch-text">${esc(label)}</span>` : ''}<span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span>
   </button>`;
 }
 function powerReading(d) {
   if (d.power?.power == null) return '';
-  return `<span class="reading" aria-label="Công suất"><span class="reading-main num">${fmtW(d.power.power)}</span></span>`;
+  return `<span class="reading" aria-label="${t('Power')}"><span class="reading-main num">${fmtW(d.power.power)}</span></span>`;
 }
 function lastSeen(d) {
-  if (d.last_seen_s == null || d.last_seen_s < 0) return 'chưa thấy từ lần khởi động này';
-  return `thấy ${timeAgo(d.last_seen_s)}`;
+  if (d.last_seen_s == null || d.last_seen_s < 0) return t('not seen since this boot');
+  return t('seen {ago}', { ago: timeAgo(d.last_seen_s) });
 }
 
 /* ---------- Toast ---------- */
@@ -203,20 +201,20 @@ function toast(text, kind = 'ok') {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.innerHTML = `${ic(kind === 'ok' ? 'circle-check' : 'circle-alert')}<div class="grow">${esc(text)}</div>
-    <button class="btn btn-ghost btn-sm btn-icon" aria-label="Đóng thông báo">${ic('x')}</button>`;
+    <button class="btn btn-ghost btn-sm btn-icon" aria-label="${t('Dismiss notification')}">${ic('x')}</button>`;
   el.querySelector('button').onclick = () => el.remove();
   $('#toasts').append(el);
   if (kind === 'ok') setTimeout(() => el.remove(), 4000);
 }
 
-/* ---------- Thành phần dùng chung ---------- */
+/* ---------- Shared components ---------- */
 function passwordField({ id, label, hint = '', autocomplete = 'current-password', error = '' }) {
   return `<div class="field">
     <label class="label" for="${id}">${label}</label>
     <div class="input-wrap">
       <input class="input" id="${id}" name="${id}" type="password" autocomplete="${autocomplete}"
         ${error ? `aria-invalid="true" aria-describedby="${id}-err"` : hint ? `aria-describedby="${id}-hint"` : ''}>
-      <button type="button" class="btn btn-ghost reveal" data-action="reveal" data-for="${id}" aria-label="Hiện mật khẩu" aria-pressed="false">${ic('eye')}</button>
+      <button type="button" class="btn btn-ghost reveal" data-action="reveal" data-for="${id}" aria-label="${t('Show password')}" aria-pressed="false">${ic('eye')}</button>
     </div>
     ${error ? `<p class="error-text" id="${id}-err">${ic('circle-alert')}<span>${esc(error)}</span></p>` : hint ? `<p class="hint" id="${id}-hint">${hint}</p>` : ''}
   </div>`;
@@ -244,7 +242,7 @@ function setBusy(btn, busy, busyText) {
   else if (btn.dataset.label) { btn.innerHTML = btn.dataset.label; btn.disabled = false; }
 }
 
-/* ---------- Bộ chọn WiFi (dùng cho cài đặt lần đầu và dialog đổi mạng) ---------- */
+/* ---------- WiFi picker (used by first-time setup and the change-network dialog) ---------- */
 function newWifiState() { return { networks: null, scanning: false, scanError: '', selected: '', secure: true, manual: false, error: '' }; }
 async function scanWifi() {
   const w = S.wifi;
@@ -263,13 +261,13 @@ function wifiPickerHtml() {
   let list;
   if (w.scanning && !w.networks) {
     list = `<div class="wifi-list" aria-busy="true">${[0, 1, 2, 3].map(() => `<div class="wifi-opt"><span class="skeleton" style="width:20px;height:20px"></span><span class="skeleton" style="width:55%;height:14px"></span></div>`).join('')}</div>
-      <p class="hint" role="status">Đang tìm mạng WiFi…</p>`;
+      <p class="hint" role="status">${t('Searching for WiFi networks…')}</p>`;
   } else if (w.scanError) {
-    list = alertBox('error', `Chưa tìm được mạng WiFi: ${esc(w.scanError)} Bấm “Tìm lại” để thử lần nữa.`);
+    list = alertBox('error', t('Could not find WiFi networks: {err} Press “Rescan” to try again.', { err: esc(w.scanError) }));
   } else if (w.networks && w.networks.length === 0) {
-    list = alertBox('info', 'Không thấy mạng WiFi nào. Kiểm tra router đang bật và ở gần gateway, rồi bấm “Tìm lại”, hoặc nhập tên mạng.');
+    list = alertBox('info', t('No WiFi networks found. Check that the router is on and near the gateway, then press “Rescan”, or enter the network name.'));
   } else if (w.networks) {
-    list = `<div class="wifi-list" role="radiogroup" aria-label="Mạng WiFi tìm thấy">${w.networks.map((n) => {
+    list = `<div class="wifi-list" role="radiogroup" aria-label="${t('WiFi networks found')}">${w.networks.map((n) => {
       const sig = signal(n.rssi);
       const on = !w.manual && w.selected === n.ssid;
       return `<button type="button" class="wifi-opt" role="radio" aria-checked="${on}" data-action="pick-wifi" data-ssid="${esc(n.ssid)}" data-secure="${n.secure ? 1 : 0}">
@@ -285,17 +283,17 @@ function wifiPickerHtml() {
   return `
     <div class="field">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <span class="label" id="wifi-list-label">Mạng WiFi</span>
-        <button type="button" class="btn btn-ghost btn-sm" data-action="scan-wifi" ${w.scanning ? 'disabled' : ''}>${w.scanning ? spinnerLabel('Đang tìm…') : `${ic('refresh')}Tìm lại`}</button>
+        <span class="label" id="wifi-list-label">${t('WiFi network')}</span>
+        <button type="button" class="btn btn-ghost btn-sm" data-action="scan-wifi" ${w.scanning ? 'disabled' : ''}>${w.scanning ? spinnerLabel(t('Searching…')) : `${ic('refresh')}${t('Rescan')}`}</button>
       </div>
       ${list}
-      <button type="button" class="btn btn-ghost btn-sm" style="justify-self:start" data-action="manual-wifi" aria-expanded="${w.manual}">${ic('pen')}${w.manual ? 'Chọn từ danh sách' : 'Nhập tên mạng ẩn'}</button>
+      <button type="button" class="btn btn-ghost btn-sm" style="justify-self:start" data-action="manual-wifi" aria-expanded="${w.manual}">${ic('pen')}${w.manual ? t('Choose from the list') : t('Enter a hidden network')}</button>
     </div>
     ${w.manual ? `<div class="field">
-      <label class="label" for="wifi-ssid">Tên mạng (SSID)</label>
-      <input class="input" id="wifi-ssid" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(w.selected)}" placeholder="VD: Nha-Minh-5G">
+      <label class="label" for="wifi-ssid">${t('Network name (SSID)')}</label>
+      <input class="input" id="wifi-ssid" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(w.selected)}" placeholder="${t('e.g. MyHome-2.4G')}">
     </div>` : ''}
-    ${showPass ? passwordField({ id: 'wifi-pass', label: 'Mật khẩu WiFi', autocomplete: 'off', hint: w.manual ? 'Để trống nếu mạng không đặt mật khẩu.' : '' }) : ''}
+    ${showPass ? passwordField({ id: 'wifi-pass', label: t('WiFi password'), autocomplete: 'off', hint: w.manual ? t('Leave empty if the network has no password.') : '' }) : ''}
     ${w.error ? alertBox('error', esc(w.error)) : ''}`;
 }
 function renderWifiPicker() {
@@ -311,8 +309,8 @@ function readWifiChoice() {
   const w = S.wifi;
   const ssid = (w.manual ? ($('#wifi-ssid')?.value || '') : w.selected).trim();
   const password = $('#wifi-pass')?.value || '';
-  if (!ssid) { w.error = w.manual ? 'Nhập tên mạng WiFi.' : 'Chọn một mạng WiFi trong danh sách.'; renderWifiPicker(); return null; }
-  if (password && password.length < 8) { w.error = 'Mật khẩu WiFi có ít nhất 8 ký tự.'; renderWifiPicker(); return null; }
+  if (!ssid) { w.error = w.manual ? t('Enter the WiFi network name.') : t('Choose a WiFi network from the list.'); renderWifiPicker(); return null; }
+  if (password && password.length < 8) { w.error = t('WiFi passwords have at least 8 characters.'); renderWifiPicker(); return null; }
   w.error = '';
   return { ssid, password };
 }
@@ -324,22 +322,29 @@ async function waitWifi(ssid, timeoutMs = 30000) {
       const st = await api('GET', '/api/status');
       S.status = st;
       if (st.wifi.ssid === ssid && st.wifi.state === 'connected') return { ok: true, wifi: st.wifi };
-      if (st.wifi.ssid === ssid && st.wifi.state === 'failed') return { ok: false, error: st.wifi.error };
-    } catch { /* gateway có thể đang đổi kênh, thử lại */ }
+      if (st.wifi.ssid === ssid && st.wifi.state === 'failed') return { ok: false, error: tServer(st.wifi.error) };
+    } catch { /* the gateway may be switching channels, try again */ }
     await new Promise((r) => setTimeout(r, 1500));
   }
-  return { ok: false, error: 'Hết thời gian chờ kết nối.' };
+  return { ok: false, error: t('Timed out waiting for the connection.') };
 }
 
-/* ---------- Cài đặt lần đầu ---------- */
+/* ---------- First-time setup ---------- */
 function soloBrand() {
   return `<div class="brand"><span class="brand-mark">${ic('tower', 'icon-20')}</span><span>Zigbee Gateway</span></div>`;
 }
+// EN / VI language switch
+function langSwitch() {
+  return `<div class="lang-switch" role="group" aria-label="Language / Ngôn ngữ">${Object.entries(LANGS).map(([k, l]) =>
+    `<button type="button" data-action="set-lang" data-lang="${k}" lang="${k}" aria-pressed="${LANG === k}" title="${l.name}">${l.short}</button>`).join('')}</div>`;
+}
+// Header of the standalone pages (setup, login): brand + language switch
+const soloHead = () => `<div class="solo-head">${soloBrand()}${langSwitch()}</div>`;
 function stepsHtml(step) {
-  const names = ['Mật khẩu', 'Mạng WiFi', 'Hoàn tất'];
-  return `<ol class="steps" aria-label="Các bước cài đặt">${names.map((n, i) => {
+  const names = [t('Password'), t('WiFi network'), t('Done')];
+  return `<ol class="steps" aria-label="${t('Setup steps')}">${names.map((n, i) => {
     const st = i + 1 < step ? 'done' : i + 1 === step ? 'current' : 'todo';
-    return `<li data-state="${st}" ${st === 'current' ? 'aria-current="step"' : ''}>Bước ${i + 1}: ${n}</li>`;
+    return `<li data-state="${st}" ${st === 'current' ? 'aria-current="step"' : ''}>${t('Step {n}: {name}', { n: i + 1, name: n })}</li>`;
   }).join('')}</ol>`;
 }
 function renderSetup() {
@@ -347,43 +352,43 @@ function renderSetup() {
   let body;
   if (st.step === 1) {
     body = `<form class="card solo-card" id="setup-pass-form" novalidate>
-      <div><h1>Đặt mật khẩu quản trị</h1><p class="lead">Mật khẩu này dùng để đăng nhập trang quản lý gateway từ mọi thiết bị trong nhà.</p></div>
-      ${passwordField({ id: 'np', label: 'Mật khẩu', autocomplete: 'new-password', hint: 'Ít nhất 8 ký tự.' })}
-      ${passwordField({ id: 'np2', label: 'Nhập lại mật khẩu', autocomplete: 'new-password' })}
+      <div><h1>${t('Set the admin password')}</h1><p class="lead">${t('This password is used to sign in to the gateway admin page from any device at home.')}</p></div>
+      ${passwordField({ id: 'np', label: t('Password'), autocomplete: 'new-password', hint: t('At least 8 characters.') })}
+      ${passwordField({ id: 'np2', label: t('Confirm password'), autocomplete: 'new-password' })}
       <div id="form-error"></div>
-      <button class="btn btn-primary btn-block" type="submit">Lưu mật khẩu</button>
+      <button class="btn btn-primary btn-block" type="submit">${t('Save password')}</button>
     </form>`;
   } else if (st.step === 2) {
     const cur = S.status?.wifi;
     body = `<form class="card solo-card" id="setup-wifi-form" novalidate>
-      <div><h1>Kết nối WiFi nhà</h1><p class="lead">Gateway cần vào mạng WiFi nhà để điện thoại, máy tính trong nhà mở được trang quản lý.</p></div>
-      ${cur?.state === 'connected' ? alertBox('success', `Gateway đang ở mạng <strong>${esc(cur.ssid)}</strong>. Có thể giữ mạng này hoặc chọn mạng khác.`) : ''}
+      <div><h1>${t('Connect to home WiFi')}</h1><p class="lead">${t('The gateway needs to join your home WiFi so phones and computers at home can open the admin page.')}</p></div>
+      ${cur?.state === 'connected' ? alertBox('success', t('The gateway is on <strong>{ssid}</strong>. You can keep this network or choose another one.', { ssid: esc(cur.ssid) })) : ''}
       <div id="wifi-picker" class="stack"></div>
       <div style="display:grid;gap:8px">
-        <button class="btn btn-primary btn-block" type="submit">Kết nối</button>
-        ${cur?.state === 'connected' ? '<button class="btn btn-ghost btn-block" type="button" data-action="setup-keep-wifi">Giữ mạng hiện tại</button>' : ''}
+        <button class="btn btn-primary btn-block" type="submit">${t('Connect')}</button>
+        ${cur?.state === 'connected' ? `<button class="btn btn-ghost btn-block" type="button" data-action="setup-keep-wifi">${t('Keep current network')}</button>` : ''}
       </div>
     </form>`;
   } else if (st.step === 3) {
     body = `<div class="card solo-card" role="status" aria-live="polite">
-      <div><h1>Đang kết nối WiFi</h1><p class="lead">Gateway đang vào mạng <strong>${esc(st.ssid)}</strong>. Mất khoảng 10–20 giây.</p></div>
-      <p class="muted" style="display:flex;gap:8px;align-items:center">${ic('loader', 'spin')}Đang chờ gateway nhận địa chỉ IP…</p>
+      <div><h1>${t('Connecting to WiFi')}</h1><p class="lead">${t('The gateway is joining <strong>{ssid}</strong>. This takes about 10–20 seconds.', { ssid: esc(st.ssid) })}</p></div>
+      <p class="muted" style="display:flex;gap:8px;align-items:center">${ic('loader', 'spin')}${t('Waiting for the gateway to get an IP address…')}</p>
     </div>`;
   } else {
     const w = st.result?.wifi || S.status?.wifi || {};
     const host = w.hostname ? `http://${w.hostname}.local` : '';
     const ipUrl = w.ip ? `http://${w.ip}` : '';
     body = `<div class="card solo-card">
-      <div><h1>Đã cài đặt xong</h1><p class="lead">Gateway đã vào mạng <strong>${esc(w.ssid)}</strong>.</p></div>
+      <div><h1>${t('Setup complete')}</h1><p class="lead">${t('The gateway has joined <strong>{ssid}</strong>.', { ssid: esc(w.ssid) })}</p></div>
       <div class="rows card">
-        ${host ? `<div class="row"><dt class="muted">Địa chỉ</dt><dd><a href="${host}">${host}</a></dd></div>` : ''}
-        ${ipUrl ? `<div class="row"><dt class="muted">Địa chỉ IP</dt><dd><a class="mono" href="${ipUrl}">${ipUrl}</a></dd></div>` : ''}
+        ${host ? `<div class="row"><dt class="muted">${t('Address')}</dt><dd><a href="${host}">${host}</a></dd></div>` : ''}
+        ${ipUrl ? `<div class="row"><dt class="muted">${t('IP address')}</dt><dd><a class="mono" href="${ipUrl}">${ipUrl}</a></dd></div>` : ''}
       </div>
-      ${S.session?.ap_mode ? alertBox('info', `Điện thoại đang nối vào WiFi cài đặt của gateway. Chuyển điện thoại về mạng <strong>${esc(w.ssid)}</strong> rồi mở một trong các địa chỉ trên. WiFi cài đặt tự tắt sau 2 phút, sau đó Zigbee mới bật.`) : ''}
-      <button class="btn btn-primary btn-block" data-action="setup-finish">Mở trang quản lý</button>
+      ${S.session?.ap_mode ? alertBox('info', t('Your phone is connected to the gateway’s setup WiFi. Switch your phone back to <strong>{ssid}</strong>, then open one of the addresses above. The setup WiFi turns off after 2 minutes, then Zigbee starts.', { ssid: esc(w.ssid) })) : ''}
+      <button class="btn btn-primary btn-block" data-action="setup-finish">${t('Open the admin page')}</button>
     </div>`;
   }
-  $('#app').innerHTML = `<main class="solo">${soloBrand()}${stepsHtml(st.step)}${body}</main>`;
+  $('#app').innerHTML = `<main class="solo">${soloHead()}${stepsHtml(st.step)}${body}</main>`;
   if (st.step === 2) {
     if (!S.wifi) { S.wifi = newWifiState(); scanWifi(); }
     renderWifiPicker();
@@ -394,31 +399,31 @@ function renderSetup() {
 async function onSetupPassword(form) {
   const p1 = $('#np').value, p2 = $('#np2').value;
   setFieldError('np', ''); setFieldError('np2', '');
-  if (p1.length < 8) { setFieldError('np', 'Mật khẩu cần ít nhất 8 ký tự.'); $('#np').focus(); return; }
-  if (p1 !== p2) { setFieldError('np2', 'Hai mật khẩu chưa khớp nhau.'); $('#np2').focus(); return; }
+  if (p1.length < 8) { setFieldError('np', t('The password needs at least 8 characters.')); $('#np').focus(); return; }
+  if (p1 !== p2) { setFieldError('np2', t('The two passwords do not match.')); $('#np2').focus(); return; }
   const btn = form.querySelector('[type=submit]');
-  setBusy(btn, true, 'Đang lưu…');
+  setBusy(btn, true, t('Saving…'));
   try {
     await api('POST', '/api/setup', { password: p1 });
     S.session = await api('GET', '/api/session');
-    try { S.status = await api('GET', '/api/status'); } catch { /* vẫn sang bước sau */ }
+    try { S.status = await api('GET', '/api/status'); } catch { /* still go to the next step */ }
     S.setup.step = 2;
     renderSetup();
   } catch (e) {
     setBusy(btn, false);
-    $('#form-error').innerHTML = alertBox('error', `Chưa lưu được mật khẩu: ${esc(e.message)}`);
+    $('#form-error').innerHTML = alertBox('error', t('Could not save the password: {err}', { err: esc(e.message) }));
   }
 }
 async function onSetupWifi(form) {
   const choice = readWifiChoice();
   if (!choice) return;
   const btn = form.querySelector('[type=submit]');
-  setBusy(btn, true, 'Đang gửi…');
+  setBusy(btn, true, t('Sending…'));
   try {
     await api('POST', '/api/wifi', choice);
   } catch (e) {
     setBusy(btn, false);
-    S.wifi.error = `Chưa gửi được thông tin WiFi: ${e.message}`;
+    S.wifi.error = t('Could not send the WiFi settings: {err}', { err: e.message });
     renderWifiPicker();
     return;
   }
@@ -429,64 +434,65 @@ async function onSetupWifi(form) {
   S.setup = { step: 2 };
   renderSetup();
   S.wifi.selected = choice.ssid;
-  S.wifi.error = `Chưa vào được mạng “${choice.ssid}”: ${r.error || 'lỗi không rõ'}. Kiểm tra lại mật khẩu, router có bật băng tần 2,4 GHz không, rồi thử lại.`;
+  S.wifi.error = t('Could not join “{ssid}”: {err}. Check the password and that the router has the 2.4 GHz band enabled, then try again.', { ssid: choice.ssid, err: r.error || t('unknown error') });
   renderWifiPicker();
 }
 
-/* ---------- Đăng nhập ---------- */
+/* ---------- Login ---------- */
 function renderLogin(errorMsg = '') {
-  $('#app').innerHTML = `<main class="solo">${soloBrand()}
+  $('#app').innerHTML = `<main class="solo">${soloHead()}
     <form class="card solo-card" id="login-form" novalidate>
-      <div><h1>Đăng nhập</h1><p class="lead">Nhập mật khẩu quản trị đã đặt khi cài đặt gateway.</p></div>
-      ${passwordField({ id: 'lp', label: 'Mật khẩu', error: errorMsg })}
-      <button class="btn btn-primary btn-block" type="submit">Đăng nhập</button>
-      <p class="hint">Quên mật khẩu: nối gateway vào máy tính qua cổng USB và gõ lệnh <span class="mono">web_reset</span> trên console để đặt lại.</p>
+      <div><h1>${t('Sign in')}</h1><p class="lead">${t('Enter the admin password you set when setting up the gateway.')}</p></div>
+      ${passwordField({ id: 'lp', label: t('Password'), error: errorMsg })}
+      <button class="btn btn-primary btn-block" type="submit">${t('Sign in')}</button>
+      <p class="hint">${t('Forgot the password: connect the gateway to a computer over USB and type <span class="mono">web_reset</span> in the console to reset it.')}</p>
     </form></main>`;
   $('#lp').focus();
 }
 async function onLogin(form) {
   const pw = $('#lp').value;
-  if (!pw) { setFieldError('lp', 'Nhập mật khẩu để đăng nhập.'); return; }
+  if (!pw) { setFieldError('lp', t('Enter the password to sign in.')); return; }
   const btn = form.querySelector('[type=submit]');
-  setBusy(btn, true, 'Đang đăng nhập…');
+  setBusy(btn, true, t('Signing in…'));
   try {
     await api('POST', '/api/login', { password: pw });
     S.session = await api('GET', '/api/session');
     startApp();
   } catch (e) {
     setBusy(btn, false);
-    if (e.status === 401) setFieldError('lp', 'Mật khẩu chưa đúng.');
-    else if (e.status === 429) setFieldError('lp', `Nhập sai nhiều lần. Thử lại sau ${e.data.retry_after || 30} giây.`);
+    if (e.status === 401) setFieldError('lp', t('Wrong password.'));
+    else if (e.status === 429) setFieldError('lp', t('Too many wrong attempts. Try again in {n} seconds.', { n: e.data.retry_after || 30 }));
     else setFieldError('lp', e.message);
     $('#lp').select();
   }
 }
 
-/* ---------- Khung app ---------- */
+/* ---------- App shell ---------- */
+// Labels are translated at use: t(r.label)
 const ROUTES = {
-  devices: { label: 'Thiết bị', icon: 'cable' },
-  network: { label: 'Mạng Zigbee', icon: 'tower' },
-  settings: { label: 'Cài đặt', icon: 'settings' },
+  devices: { label: 'Devices', icon: 'cable' },
+  network: { label: 'Zigbee network', icon: 'tower' },
+  settings: { label: 'Settings', icon: 'settings' },
 };
 function navLinks() {
   return Object.entries(ROUTES).map(([k, r]) =>
-    `<a href="#/${k}" ${S.route === k ? 'aria-current="page"' : ''}>${ic(r.icon, 'icon-20')}<span>${r.label}</span></a>`).join('');
+    `<a href="#/${k}" ${S.route === k ? 'aria-current="page"' : ''}>${ic(r.icon, 'icon-20')}<span>${t(r.label)}</span></a>`).join('');
 }
 function gatewayBadge() {
-  if (S.rebooting) return '<span class="badge badge-warning">Đang khởi động lại</span>';
-  if (S.statusFailed) return '<span class="badge badge-error">Mất kết nối</span>';
-  if (!S.status) return '<span class="badge">Đang tải</span>';
-  if (S.status.zigbee?.state === 'off') return '<span class="badge badge-warning">Đang cài WiFi</span>';
-  if (S.status.zigbee?.state === 'error') return '<span class="badge badge-error">Zigbee lỗi</span>';
-  return '<span class="badge badge-success">Đang chạy</span>';
+  if (S.rebooting) return `<span class="badge badge-warning">${t('Restarting')}</span>`;
+  if (S.statusFailed) return `<span class="badge badge-error">${t('Disconnected')}</span>`;
+  if (!S.status) return `<span class="badge">${t('Loading')}</span>`;
+  if (S.status.zigbee?.state === 'off') return `<span class="badge badge-warning">${t('WiFi setup')}</span>`;
+  if (S.status.zigbee?.state === 'error') return `<span class="badge badge-error">${t('Zigbee error')}</span>`;
+  return `<span class="badge badge-success">${t('Running')}</span>`;
 }
 function renderApp() {
   const page = S.route === 'network' ? pageNetwork() : S.route === 'settings' ? pageSettings() : pageDevices();
   const banner = S.rebooting
-    ? alertBox('warning', 'Gateway đang khởi động lại. Trang tự kết nối lại khi gateway chạy xong.')
-    : S.statusFailed ? alertBox('error', 'Mất kết nối với gateway. Đang thử kết nối lại…') : '';
+    ? alertBox('warning', t('The gateway is restarting. This page reconnects automatically when it is back.'))
+    : S.statusFailed ? alertBox('error', t('Lost connection to the gateway. Reconnecting…')) : '';
   $('#app').innerHTML = `<div class="shell">
-    <aside class="sidebar" aria-label="Điều hướng">
+    <aside class="sidebar" aria-label="${t('Navigation')}">
       ${soloBrand()}
       <nav class="nav">${navLinks()}</nav>
       <div class="sidebar-foot">${gatewayBadge()}<span class="hint">${esc(S.status?.firmware?.version || '')}</span></div>
@@ -496,116 +502,116 @@ function renderApp() {
       ${banner ? `<div class="banner">${banner.replace('class="alert', 'class="alert banner')}</div>` : ''}
       <main class="main" id="main">${page}</main>
     </div>
-    <nav class="tabbar" aria-label="Điều hướng">${Object.entries(ROUTES).map(([k, r]) =>
-      `<a class="tab" href="#/${k}" ${S.route === k ? 'aria-current="page"' : ''}>${ic(r.icon, 'icon-20')}<span>${r.label}</span></a>`).join('')}</nav>
+    <nav class="tabbar" aria-label="${t('Navigation')}">${Object.entries(ROUTES).map(([k, r]) =>
+      `<a class="tab" href="#/${k}" ${S.route === k ? 'aria-current="page"' : ''}>${ic(r.icon, 'icon-20')}<span>${t(r.label)}</span></a>`).join('')}</nav>
   </div>`;
-  document.title = `${ROUTES[S.route].label} – Zigbee Gateway`;
+  document.title = `${t(ROUTES[S.route].label)} – Zigbee Gateway`;
   drawMap();
 }
 
-/* ---------- Trang Thiết bị ---------- */
+/* ---------- Devices page ---------- */
 function pairButton(size = '') {
   const left = permitLeft();
   return left
-    ? `<button class="btn btn-outline ${size}" data-action="open-pair">${ic('radar')}<span>Đang ghép · <span class="num" data-countdown>${fmtClock(left)}</span></span></button>`
-    : `<button class="btn btn-primary ${size}" data-action="open-pair">${ic('plus')}Ghép thiết bị</button>`;
+    ? `<button class="btn btn-outline ${size}" data-action="open-pair">${ic('radar')}<span>${t('Pairing')} · <span class="num" data-countdown>${fmtClock(left)}</span></span></button>`
+    : `<button class="btn btn-primary ${size}" data-action="open-pair">${ic('plus')}${t('Pair device')}</button>`;
 }
 function deviceSub(d) {
   if (d.interviewed) return [d.manufacturer, d.model && d.name ? d.model : ''].filter(Boolean).map(esc).join(' · ');
-  return d.interview_tries >= 5 ? 'Chưa đọc được tên hãng, thiết bị không trả lời' : 'Đang hỏi tên hãng và model…';
+  return d.interview_tries >= 5 ? t('Could not read the manufacturer, the device does not respond') : t('Asking for manufacturer and model…');
 }
 function deviceRow(d) {
   const eps = onoffEps(d);
-  const status = !d.interviewed ? ' <span class="badge badge-warning">Chưa nhận diện</span>'
-    : d.offline ? ' <span class="badge badge-error">Mất kết nối</span>' : '';
+  const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>`
+    : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
   const main = `<span class="item-icon${eps.some((e) => e.on) ? ' is-on' : ''}">${ic(devIcon(d))}</span>
     <span class="grow">
       <span class="title">${esc(devName(d))}${status}</span>
       <span class="sub">${deviceSub(d)}</span>
-      <span class="sub">${lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">pin ${nf0.format(d.sensor.battery)}%</span>` : ''}</span>
+      <span class="sub">${lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : ''}</span>
     </span>
     ${readingRow(d)}${powerReading(d)}
     ${signalBadge(d.lqi)}`;
   if (!eps.length) {
     return `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}${ic('chevron-right', 'muted chev')}</button>`;
   }
-  // Có nút bật/tắt: nút gạt nằm ngoài vùng bấm mở chi tiết (không lồng nút trong nút)
+  // Has on/off buttons: the switches sit outside the click area that opens details (no button inside a button)
   const multi = eps.length > 1;
   return `<div class="list-item dev-row${multi ? ' multi' : ''}">
     <button class="list-btn dev-open" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}</button>
-    <div class="dev-switches" role="group" aria-label="Bật/tắt ${esc(devName(d))}">${eps.map((e) => switchBtn(d, e, multi)).join('')}</div>
+    <div class="dev-switches" role="group" aria-label="${t('On/off {name}', { name: esc(devName(d)) })}">${eps.map((e) => switchBtn(d, e, multi)).join('')}</div>
   </div>`;
 }
 function pageDevices() {
   const z = S.status?.zigbee;
-  const headText = `<div><h1>Thiết bị</h1><p>Thiết bị Zigbee đã ghép với gateway</p></div>`;
+  const headText = `<div><h1>${t('Devices')}</h1><p>${t('Zigbee devices paired with the gateway')}</p></div>`;
   const head = `<div class="page-head">${headText}${z && z.state === 'running' ? pairButton() : ''}</div>`;
-  if (z?.state === 'off') return head + alertBox('info', ZB_OFF_MSG);
-  if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', `Chưa tải được danh sách thiết bị: ${esc(S.devicesError)}`)}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}Tải lại</button></div></div>`;
+  if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
+  if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', t('Could not load the device list: {err}', { err: esc(S.devicesError) }))}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}${t('Reload')}</button></div></div>`;
   if (!S.status || !S.devices) return head + `<div class="card" aria-busy="true">${[0, 1, 2].map(() => `<div class="list-item"><span class="skeleton" style="width:36px;height:36px;border-radius:50%"></span><div class="grow" style="display:grid;gap:6px"><span class="skeleton" style="width:40%;height:14px"></span><span class="skeleton" style="width:25%;height:12px"></span></div></div>`).join('')}</div>`;
   const devs = S.devices;
   if (!devs.length) {
-    // Trống: chỉ để một nút ghép (trong ô trống), trừ khi đang mở ghép
+    // Empty: only one pair button (inside the empty state), unless pairing is open
     return (permitLeft() ? head : `<div class="page-head">${headText}</div>`) + `<div class="empty">
       <div class="empty-icon">${ic('radar', 'icon-24')}</div>
-      <h2>Chưa có thiết bị</h2>
-      <p>Bấm “Ghép thiết bị”, rồi reset thiết bị Zigbee về chế độ ghép (thường là giữ nút 5 giây đến khi đèn nháy nhanh). Thiết bị vào mạng sẽ hiện ở đây.</p>
+      <h2>${t('No devices yet')}</h2>
+      <p>${t('Press “Pair device”, then reset the Zigbee device into pairing mode (usually hold the button for 5 seconds until the light blinks fast). Devices that join will appear here.')}</p>
       ${pairButton()}
     </div>`;
   }
   const weak = devs.filter((d) => d.lqi != null && d.lqi < 60).length;
-  const sorted = [...devs].sort((a, b) => devName(a).localeCompare(devName(b), 'vi'));
-  return head + `${weak ? alertBox('warning', `${weak} thiết bị sóng yếu, dễ mất lệnh. Xem trang <a href="#/network">Mạng Zigbee</a> để biết nó nối qua đâu; thường chỉ cần thêm một ổ cắm Zigbee ở giữa.`) : ''}
+  const sorted = [...devs].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
+  return head + `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. See the <a href="#/network">Zigbee network</a> page for how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
     <section class="card" aria-labelledby="dev-title">
-      <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title">${devs.length} thiết bị</h2>
-      <p class="group-desc">Bấm vào thiết bị để đặt tên và xem thông tin kỹ thuật</p></div></div>
+      <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title">${tn(devs.length, '{n} device', '{n} devices')}</h2>
+      <p class="group-desc">${t('Click a device to name it and see technical details')}</p></div></div>
       <div class="list">${sorted.map(deviceRow).join('')}</div>
     </section>`;
 }
 
-const ZB_OFF_MSG = 'Zigbee đang tạm tắt vì gateway đang phát WiFi cài đặt (hai thứ dùng chung ăng-ten). Zigbee tự bật khoảng 2 phút sau khi gateway vào được WiFi nhà.';
+const zbOffMsg = () => t('Zigbee is paused because the gateway is broadcasting its setup WiFi (both share the antenna). Zigbee starts about 2 minutes after the gateway joins your home WiFi.');
 
-/* ---------- Trang Mạng Zigbee ---------- */
+/* ---------- Zigbee network page ---------- */
 function pageNetwork() {
   const z = S.status?.zigbee;
-  const head = `<div class="page-head"><div><h1>Mạng Zigbee</h1><p>Mạng riêng do gateway lập, mọi thiết bị ghép sẽ vào mạng này</p></div></div>`;
+  const head = `<div class="page-head"><div><h1>${t('Zigbee network')}</h1><p>${t('Private network formed by the gateway; all paired devices join it')}</p></div></div>`;
   if (!z) return head + `<div class="card" aria-busy="true" style="padding:20px;display:grid;gap:14px">${[0, 1, 2, 3].map(() => '<span class="skeleton" style="height:16px;width:60%"></span>').join('')}</div>`;
   if (z.state !== 'running') {
     return head + alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
-      ? 'Zigbee chưa khởi động được. Thử khởi động lại gateway trong mục Cài đặt.'
-      : z.state === 'off' ? ZB_OFF_MSG : 'Zigbee đang khởi động, chờ vài giây…');
+      ? t('Zigbee failed to start. Try restarting the gateway from Settings.')
+      : z.state === 'off' ? zbOffMsg() : t('Zigbee is starting, wait a few seconds…'));
   }
   const left = permitLeft();
   return head + `
-    <section class="hero" aria-label="Trạng thái mạng">
+    <section class="hero" aria-label="${t('Network status')}">
       <div class="hero-icon">${ic('tower', 'icon-24')}</div>
       <div class="grow">
-        <h2 class="hero-title">Mạng đang hoạt động</h2>
-        <p class="muted">Kênh ${z.channel}, PAN ID <span class="mono">${hex4(z.pan_id)}</span></p>
+        <h2 class="hero-title">${t('Network is up')}</h2>
+        <p class="muted">${t('Channel {ch}', { ch: z.channel })}, PAN ID <span class="mono">${hex4(z.pan_id)}</span></p>
       </div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         ${left
-          ? `<span class="badge badge-success">Đang mở ghép, còn <span class="num" data-countdown>${fmtClock(left)}</span></span><button class="btn btn-outline" data-action="stop-permit">Dừng ghép</button>`
-          : `<span class="badge">Đang đóng ghép</span>${pairButton()}`}
+          ? `<span class="badge badge-success">${t('Pairing open, {time} left', { time: `<span class="num" data-countdown>${fmtClock(left)}</span>` })}</span><button class="btn btn-outline" data-action="stop-permit">${t('Stop pairing')}</button>`
+          : `<span class="badge">${t('Pairing closed')}</span>${pairButton()}`}
       </div>
     </section>
     ${mapSection()}
     <section class="card" aria-labelledby="net-detail">
       <div class="group-head"><div class="group-icon">${ic('info', 'icon-20')}</div>
-        <div class="grow"><h2 class="group-title" id="net-detail">Thông tin mạng</h2><p class="group-desc">Thông số do gateway tự chọn khi lập mạng lần đầu</p></div></div>
+        <div class="grow"><h2 class="group-title" id="net-detail">${t('Network details')}</h2><p class="group-desc">${t('Parameters chosen by the gateway when it first formed the network')}</p></div></div>
       <dl class="rows" style="margin:0">
-        <div class="row"><dt>Vai trò</dt><dd>Coordinator (trung tâm mạng)</dd></div>
-        <div class="row"><dt>Kênh</dt><dd class="num">${z.channel}</dd></div>
+        <div class="row"><dt>${t('Role')}</dt><dd>${t('Coordinator (network center)')}</dd></div>
+        <div class="row"><dt>${t('Channel')}</dt><dd class="num">${z.channel}</dd></div>
         <div class="row"><dt>PAN ID</dt><dd><span class="chip-mono">${hex4(z.pan_id)}</span></dd></div>
         <div class="row"><dt>Extended PAN ID</dt><dd><span class="chip-mono">${esc(z.ext_pan_id)}</span></dd></div>
-        <div class="row"><dt>Địa chỉ gateway</dt><dd><span class="chip-mono">${hex4(z.short_addr)}</span></dd></div>
-        <div class="row"><dt>Số thiết bị</dt><dd class="num">${S.devices ? S.devices.length : '—'}</dd></div>
+        <div class="row"><dt>${t('Gateway address')}</dt><dd><span class="chip-mono">${hex4(z.short_addr)}</span></dd></div>
+        <div class="row"><dt>${t('Device count')}</dt><dd class="num">${S.devices ? S.devices.length : '—'}</dd></div>
       </dl>
     </section>`;
 }
 
-/* ---------- Bản đồ sóng ---------- */
-// Gộp hai chiều của một liên kết, lấy chiều yếu hơn
+/* ---------- Signal map ---------- */
+// Merge both directions of a link, keeping the weaker one
 function mapPairs() {
   const pairs = new Map();
   for (const l of S.map?.links || []) {
@@ -621,47 +627,47 @@ function mapPairs() {
 }
 function mapMeta() {
   const m = S.map;
-  if (!m) return 'Đang tải…';
-  if (m.scanning) return `Đang hỏi từng router${m.routers_total ? ` (${m.routers_total})` : ''}…`;
-  if (m.scanned_ago_s < 0) return 'Chưa quét lần nào. Gateway tự quét 20 giây sau khi khởi động, rồi 5 phút một lần.';
-  const fail = m.routers_failed ? `, ${m.routers_failed} router không trả lời` : '';
-  return `Quét ${timeAgo(m.scanned_ago_s)} · ${m.routers_total} router${fail}`;
+  if (!m) return t('Loading…');
+  if (m.scanning) return m.routers_total ? t('Asking each router ({n})…', { n: m.routers_total }) : t('Asking each router…');
+  if (m.scanned_ago_s < 0) return t('Not scanned yet. The gateway scans 20 seconds after boot, then every 5 minutes.');
+  const fail = m.routers_failed ? tn(m.routers_failed, ', {n} router did not respond', ', {n} routers did not respond') : '';
+  return `${t('Scanned {ago}', { ago: timeAgo(m.scanned_ago_s) })} · ${tn(m.routers_total, '{n} router', '{n} routers')}${fail}`;
 }
 function mapSection() {
   const m = S.map;
   const scanning = m?.scanning;
-  const btn = `<button class="btn btn-outline btn-sm" data-action="scan-map" ${scanning ? 'disabled' : ''}>${scanning ? spinnerLabel('Đang quét…') : `${ic('refresh')}Quét lại`}</button>`;
+  const btn = `<button class="btn btn-outline btn-sm" data-action="scan-map" ${scanning ? 'disabled' : ''}>${scanning ? spinnerLabel(t('Scanning…')) : `${ic('refresh')}${t('Rescan')}`}</button>`;
   let body;
-  if (S.mapError && !m) body = `<div style="padding:16px 20px">${alertBox('error', `Chưa tải được bản đồ: ${esc(S.mapError)}`)}</div>`;
+  if (S.mapError && !m) body = `<div style="padding:16px 20px">${alertBox('error', t('Could not load the map: {err}', { err: esc(S.mapError) }))}</div>`;
   else if (!m || !S.devices) body = '<div style="padding:20px"><span class="skeleton" style="display:block;height:280px"></span></div>';
-  else if (!S.devices.length) body = '<p class="muted" style="padding:16px 20px">Chưa có thiết bị nào trong mạng. Ghép thiết bị xong, bản đồ sẽ hiện ở đây.</p>';
+  else if (!S.devices.length) body = `<p class="muted" style="padding:16px 20px">${t('No devices in the network yet. Once you pair devices, the map appears here.')}</p>`;
   else {
     const pairs = mapPairs();
     const weak = pairs.filter((p) => p.lqi < 120).sort((x, y) => x.lqi - y.lqi).slice(0, 6);
     body = `<div class="map-body"><div class="map-wrap"><div id="map-canvas" class="map-canvas"></div>
       <div class="map-legend" aria-hidden="true">
-        <span><i style="background:var(--success)"></i>Mạnh</span><span><i style="background:var(--warning)"></i>Trung bình</span><span><i style="background:var(--destructive)"></i>Yếu</span>
-        <span><i class="dash"></i>Nghe thấy nhau, không nối trực tiếp</span>
+        <span><i style="background:var(--success)"></i>${t('Strong')}</span><span><i style="background:var(--warning)"></i>${t('Fair')}</span><span><i style="background:var(--destructive)"></i>${t('Weak')}</span>
+        <span><i class="dash"></i>${t('Hear each other, not directly connected')}</span>
       </div></div>
       ${pairs.length ? `<div class="map-weak">
-        <span class="section-label">${weak.length ? 'Liên kết yếu nhất' : 'Mọi liên kết đều mạnh'}</span>
-        ${weak.length ? `<div class="list">${weak.map((p) => `<div class="list-item"><span class="grow"><span class="title">${esc(nodeName(p.a))} ↔ ${esc(nodeName(p.b))}</span><span class="sub">LQI <span class="num">${p.lqi}</span>/255${p.parent ? ' · đường nối chính' : ''}</span></span>${signalBadge(p.lqi)}</div>`).join('')}</div>` : ''}
+        <span class="section-label">${weak.length ? t('Weakest links') : t('All links are strong')}</span>
+        ${weak.length ? `<div class="list">${weak.map((p) => `<div class="list-item"><span class="grow"><span class="title">${esc(nodeName(p.a))} ↔ ${esc(nodeName(p.b))}</span><span class="sub">LQI <span class="num">${p.lqi}</span>/255${p.parent ? t(' · main route') : ''}</span></span>${signalBadge(p.lqi)}</div>`).join('')}</div>` : ''}
       </div>` : ''}</div>`;
   }
   return `<section class="card" aria-labelledby="map-title">
     <div class="group-head"><div class="group-icon">${ic('network', 'icon-20')}</div>
-      <div class="grow"><h2 class="group-title" id="map-title">Bản đồ sóng</h2><p class="group-desc">${esc(mapMeta())}</p></div>${btn}</div>
+      <div class="grow"><h2 class="group-title" id="map-title">${t('Signal map')}</h2><p class="group-desc">${esc(mapMeta())}</p></div>${btn}</div>
     ${body}
   </section>`;
 }
 
-// Bố cục cây hướng tâm: gateway ở giữa, mỗi nhánh (router và thiết bị nối qua nó) chiếm một góc quạt
-// tỉ lệ với số thiết bị trong nhánh, càng xa gateway càng nhiều bước nhảy.
+// Radial tree layout: gateway in the center, each branch (a router and the devices behind it) gets a sector
+// proportional to the number of devices in it; the farther from the gateway, the more hops.
 function mapTree() {
   const devs = S.devices || [];
   const known = new Set(devs.map((d) => d.short_addr));
   const parentOf = (d) => {
-    // Không biết cha, hoặc cha tạo thành vòng lặp: treo thẳng vào gateway
+    // Unknown parent, or the parent forms a loop: hang it directly from the gateway
     let p = d.parent != null && (d.parent === 0 || known.has(d.parent)) ? d.parent : 0;
     for (let x = p, guard = 0; x !== 0 && guard < 50; guard++) {
       if (x === d.short_addr) { p = 0; break; }
@@ -673,10 +679,10 @@ function mapTree() {
   const kids = new Map([[0, []]]);
   devs.forEach((d) => kids.set(d.short_addr, kids.get(d.short_addr) || []));
   devs.forEach((d) => kids.get(parentOf(d)).push(d.short_addr));
-  // Router trước, cùng loại thì theo tên, để bố cục ổn định giữa các lần vẽ
+  // Routers first, then by name, so the layout is stable between redraws
   for (const list of kids.values()) list.sort((x, y) => {
     const a = devByShort(x), b = devByShort(y);
-    return (b.type === 'router') - (a.type === 'router') || devName(a).localeCompare(devName(b), 'vi');
+    return (b.type === 'router') - (a.type === 'router') || devName(a).localeCompare(devName(b), LOCALE());
   });
   return { kids, parentOf };
 }
@@ -688,7 +694,7 @@ function layoutMap(w, h) {
   const depthOf = (n) => (n === 0 ? 0 : 1 + depthOf(parentOf(devByShort(n))));
   const maxDepth = Math.max(1, ...devs.map((d) => depthOf(d.short_addr)));
   const cx = w / 2, cy = h / 2;
-  const R = Math.min(w / 2 - 70, h / 2 - 34);  // chừa chỗ cho nhãn
+  const R = Math.min(w / 2 - 70, h / 2 - 34);  // leave room for labels
   const step = R / maxDepth;
   const pos = new Map([[0, { x: cx, y: cy, t: 0 }]]);
   const place = (n, a0, a1, depth) => {
@@ -704,7 +710,7 @@ function layoutMap(w, h) {
   place(0, -Math.PI / 2, (3 * Math.PI) / 2, 0);
   return pos;
 }
-// Màn hẹp: cây thụt lề thay cho hình vẽ
+// Narrow screens: an indented tree instead of the drawing
 function mapTreeList() {
   const { kids } = mapTree();
   const lqiTo = (a, b) => mapPairs().find((p) => (p.a === Math.min(a, b) && p.b === Math.max(a, b)))?.lqi ?? null;
@@ -714,11 +720,11 @@ function mapTreeList() {
     const parent = d.parent != null && (d.parent === 0 || devByShort(d.parent)) ? d.parent : null;
     const lqi = parent != null ? lqiTo(k, parent) ?? d.lqi : d.lqi;
     rows.push(`<li style="--depth:${depth}"><span class="tree-dot ${d.type === 'router' ? 'r' : ''}"></span>
-      <span class="grow"><span class="title">${esc(devName(d))}</span>${parent == null ? '<span class="sub">Chưa biết nối qua đâu</span>' : ''}</span>${signalBadge(lqi)}</li>`);
+      <span class="grow"><span class="title">${esc(devName(d))}</span>${parent == null ? `<span class="sub">${t('Unknown route')}</span>` : ''}</span>${signalBadge(lqi)}</li>`);
     walk(k, depth + 1);
   });
   walk(0, 1);
-  return `<ul class="map-tree" aria-label="Thiết bị theo đường nối vào gateway"><li style="--depth:0"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></li>${rows.join('')}</ul>`;
+  return `<ul class="map-tree" aria-label="${t('Devices by route to the gateway')}"><li style="--depth:0"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></li>${rows.join('')}</ul>`;
 }
 function drawMap() {
   const box = $('#map-canvas');
@@ -740,89 +746,89 @@ function drawMap() {
     const r = sa === 0 ? 16 : d.type === 'router' ? 11 : 7;
     const cls = sa === 0 ? 'n-gw' : d.type === 'router' ? 'n-router' : 'n-end';
     const name = sa === 0 ? 'Gateway' : devName(d);
-    // Nhãn đặt hướng ra ngoài: bên phải thì căn trái, bên trái thì căn phải, trên/dưới thì căn giữa
+    // Labels point outward: left-aligned on the right side, right-aligned on the left, centered above/below
     const cos = sa === 0 ? 0 : Math.cos(P.t), sin = sa === 0 ? 1 : Math.sin(P.t);
     const anchor = cos > 0.35 ? 'start' : cos < -0.35 ? 'end' : 'middle';
     const tx = P.x + (anchor === 'middle' ? 0 : (r + 6) * Math.sign(cos));
     const ty = anchor === 'middle' ? (sin >= 0 ? P.y + r + 15 : P.y - r - 7) : P.y + 4;
-    return `<g class="node ${cls}"><title>${esc(name)}${d ? ` · ${d.type === 'router' ? 'router' : 'thiết bị cuối'} · LQI ${d.lqi ?? '—'}` : ''}</title>
+    return `<g class="node ${cls}"><title>${esc(name)}${d ? ` · ${d.type === 'router' ? t('router') : t('end device')} · LQI ${d.lqi ?? '—'}` : ''}</title>
       <circle cx="${P.x.toFixed(1)}" cy="${P.y.toFixed(1)}" r="${r}"/>
       <text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="${anchor}">${esc(label(name))}</text></g>`;
   }).join('');
   const weak = pairs.filter((p) => p.lqi < 60).length;
-  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="Bản đồ sóng: ${(S.devices || []).length} thiết bị, ${pairs.length} liên kết, ${weak} liên kết yếu">${lines}${nodes}</svg>`;
+  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${t('Signal map: {n} devices, {links} links, {weak} weak links', { n: (S.devices || []).length, links: pairs.length, weak })}">${lines}${nodes}</svg>`;
 }
 let mapResizeTimer = null;
 window.addEventListener('resize', () => { clearTimeout(mapResizeTimer); mapResizeTimer = setTimeout(drawMap, 150); });
 
-/* ---------- Trang Cài đặt ---------- */
+/* ---------- Settings page ---------- */
 function wifiStateBadge(w) {
   switch (w.state) {
-    case 'connected': return '<span class="badge badge-success">Đã kết nối</span>';
-    case 'connecting': return '<span class="badge badge-warning">Đang kết nối</span>';
-    case 'failed': return '<span class="badge badge-error">Không kết nối được</span>';
-    default: return '<span class="badge">Chưa cài đặt</span>';
+    case 'connected': return `<span class="badge badge-success">${t('Connected')}</span>`;
+    case 'connecting': return `<span class="badge badge-warning">${t('Connecting')}</span>`;
+    case 'failed': return `<span class="badge badge-error">${t('Cannot connect')}</span>`;
+    default: return `<span class="badge">${t('Not set up')}</span>`;
   }
 }
 function pageSettings() {
   const st = S.status;
-  const head = `<div class="page-head"><div><h1>Cài đặt</h1><p>WiFi, mật khẩu và thông tin hệ thống của gateway</p></div></div>`;
+  const head = `<div class="page-head"><div><h1>${t('Settings')}</h1><p>${t('WiFi, password, language and system information of the gateway')}</p></div>${langSwitch()}</div>`;
   if (!st) return head + `<div class="grid-2">${[0, 1].map(() => `<div class="card" style="padding:20px;display:grid;gap:14px" aria-busy="true">${[0, 1, 2].map(() => '<span class="skeleton" style="height:16px;width:70%"></span>').join('')}</div>`).join('')}</div>`;
   const w = st.wifi, sys = st.system, fw = st.firmware;
   const sig = w.state === 'connected' ? signal(w.rssi) : null;
   const wifiGroup = `<section class="card" aria-labelledby="g-wifi">
     <div class="group-head"><div class="group-icon">${ic('wifi', 'icon-20')}</div>
-      <div class="grow"><h2 class="group-title" id="g-wifi">WiFi</h2><p class="group-desc">Mạng gateway dùng để mở trang quản lý</p></div>${wifiStateBadge(w)}</div>
+      <div class="grow"><h2 class="group-title" id="g-wifi">WiFi</h2><p class="group-desc">${t('Network the gateway uses to serve the admin page')}</p></div>${wifiStateBadge(w)}</div>
     <dl class="rows" style="margin:0">
-      <div class="row"><dt>Tên mạng</dt><dd>${w.ssid ? esc(w.ssid) : '<span class="muted">Chưa chọn</span>'}</dd></div>
-      ${sig ? `<div class="row"><dt>Tín hiệu</dt><dd>${ic(sig.icon)}${sig.text} <span class="muted num">(${w.rssi} dBm)</span></dd></div>` : ''}
-      ${sig && w.bssid ? `<div class="row"><dt>Điểm phát</dt><dd><span class="chip-mono">${esc(w.bssid)}</span><span class="muted num">kênh ${w.channel}</span></dd></div>` : ''}
-      ${sig && w.connected_s >= 0 ? `<div class="row"><dt>Nối vào điểm phát này</dt><dd class="num">${fmtUptime(w.connected_s)} trước</dd></div>` : ''}
-      ${sig && w.roams ? `<div class="row"><dt>Tự chuyển điểm phát</dt><dd><span class="num">${w.roams} lần</span><span class="muted">sang điểm mạnh hơn, từ lúc khởi động</span></dd></div>` : ''}
-      ${w.ip ? `<div class="row"><dt>Địa chỉ IP</dt><dd><span class="chip-mono">${esc(w.ip)}</span></dd></div>` : ''}
-      ${w.hostname && w.state === 'connected' ? `<div class="row"><dt>Địa chỉ truy cập</dt><dd><a href="http://${esc(w.hostname)}.local">http://${esc(w.hostname)}.local</a></dd></div>` : ''}
-      ${w.state === 'failed' && w.error ? `<div class="row"><dt>Lỗi</dt><dd class="error-text">${esc(w.error)}</dd></div>` : ''}
-      <div class="row"><dt>WiFi cài đặt</dt><dd>${w.ap?.active ? `<span class="badge badge-warning">Đang phát</span><span class="mono">${esc(w.ap.ssid)}</span>` : '<span class="badge">Tắt</span>'}</dd></div>
+      <div class="row"><dt>${t('Network name')}</dt><dd>${w.ssid ? esc(w.ssid) : `<span class="muted">${t('Not chosen')}</span>`}</dd></div>
+      ${sig ? `<div class="row"><dt>${t('Signal')}</dt><dd>${ic(sig.icon)}${sig.text} <span class="muted num">(${w.rssi} dBm)</span></dd></div>` : ''}
+      ${sig && w.bssid ? `<div class="row"><dt>${t('Access point')}</dt><dd><span class="chip-mono">${esc(w.bssid)}</span><span class="muted num">${t('channel {ch}', { ch: w.channel })}</span></dd></div>` : ''}
+      ${sig && w.connected_s >= 0 ? `<div class="row"><dt>${t('Joined this access point')}</dt><dd class="num">${t('{time} ago', { time: fmtUptime(w.connected_s) })}</dd></div>` : ''}
+      ${sig && w.roams ? `<div class="row"><dt>${t('Automatic AP switches')}</dt><dd><span class="num">${tn(w.roams, '{n} time', '{n} times')}</span><span class="muted">${t('to a stronger access point, since boot')}</span></dd></div>` : ''}
+      ${w.ip ? `<div class="row"><dt>${t('IP address')}</dt><dd><span class="chip-mono">${esc(w.ip)}</span></dd></div>` : ''}
+      ${w.hostname && w.state === 'connected' ? `<div class="row"><dt>${t('Web address')}</dt><dd><a href="http://${esc(w.hostname)}.local">http://${esc(w.hostname)}.local</a></dd></div>` : ''}
+      ${w.state === 'failed' && w.error ? `<div class="row"><dt>${t('Error')}</dt><dd class="error-text">${esc(tServer(w.error))}</dd></div>` : ''}
+      <div class="row"><dt>${t('Setup WiFi')}</dt><dd>${w.ap?.active ? `<span class="badge badge-warning">${t('Broadcasting')}</span><span class="mono">${esc(w.ap.ssid)}</span>` : `<span class="badge">${t('Off')}</span>`}</dd></div>
     </dl>
-    <div class="group-foot"><button class="btn btn-outline" data-action="open-wifi">${ic('wifi')}Đổi mạng WiFi</button></div>
+    <div class="group-foot"><button class="btn btn-outline" data-action="open-wifi">${ic('wifi')}${t('Change WiFi network')}</button></div>
   </section>`;
   const secGroup = `<section class="card" aria-labelledby="g-sec">
     <div class="group-head"><div class="group-icon">${ic('shield', 'icon-20')}</div>
-      <div class="grow"><h2 class="group-title" id="g-sec">Bảo mật</h2><p class="group-desc">Mật khẩu đăng nhập trang quản lý</p></div></div>
+      <div class="grow"><h2 class="group-title" id="g-sec">${t('Security')}</h2><p class="group-desc">${t('Password for signing in to the admin page')}</p></div></div>
     <dl class="rows" style="margin:0">
-      <div class="row"><dt>Mật khẩu quản trị</dt><dd><span class="badge badge-success">Đã đặt</span></dd></div>
-      <div class="row"><dt>Đăng nhập</dt><dd>Trình duyệt này giữ đăng nhập 30 ngày</dd></div>
+      <div class="row"><dt>${t('Admin password')}</dt><dd><span class="badge badge-success">${t('Set')}</span></dd></div>
+      <div class="row"><dt>${t('Sign-in')}</dt><dd>${t('This browser stays signed in for 30 days')}</dd></div>
     </dl>
     <div class="group-foot">
-      <button class="btn btn-outline" data-action="open-password">${ic('key')}Đổi mật khẩu</button>
-      <button class="btn btn-ghost" data-action="logout">${ic('logout')}Đăng xuất</button>
+      <button class="btn btn-outline" data-action="open-password">${ic('key')}${t('Change password')}</button>
+      <button class="btn btn-ghost" data-action="logout">${ic('logout')}${t('Sign out')}</button>
     </div>
   </section>`;
   const sysGroup = `<section class="card" aria-labelledby="g-sys">
     <div class="group-head"><div class="group-icon">${ic('cpu', 'icon-20')}</div>
-      <div class="grow"><h2 class="group-title" id="g-sys">Hệ thống</h2><p class="group-desc">Tình trạng phần cứng của hub, cập nhật 5 giây một lần</p></div></div>
+      <div class="grow"><h2 class="group-title" id="g-sys">${t('System')}</h2><p class="group-desc">${t('Hub hardware status, updated every 5 seconds')}</p></div></div>
     ${hwStats(sys)}
     <dl class="rows" style="margin:0">
-      <div class="row"><dt>Firmware</dt><dd><span class="chip-mono">${esc(fw.version)}</span><span class="muted">build ${esc(fw.build)}</span>${fw.pending_verify ? '<span class="badge badge-warning">Đang chạy thử</span>' : ''}</dd></div>
+      <div class="row"><dt>Firmware</dt><dd><span class="chip-mono">${esc(fw.version)}</span><span class="muted">build ${esc(fw.build)}</span>${fw.pending_verify ? `<span class="badge badge-warning">${t('Trial run')}</span>` : ''}</dd></div>
       <div class="row"><dt>ESP-IDF</dt><dd class="mono">${esc(fw.idf)}</dd></div>
       <div class="row"><dt>Zigbee SDK</dt><dd class="mono">${esc(fw.zigbee)}</dd></div>
       <div class="row"><dt>Chip</dt><dd>${esc(sys.chip)}</dd></div>
       <div class="row"><dt>MAC</dt><dd><span class="chip-mono">${esc(sys.mac)}</span></dd></div>
-      <div class="row"><dt>Thời gian chạy</dt><dd class="num">${fmtUptime(sys.uptime_s)}</dd></div>
-      ${sys.tasks?.length ? `<div class="row"><dt>Dùng CPU nhiều nhất</dt><dd>${sys.tasks.slice(0, 3).map((t) => `<span class="chip-mono">${esc(t.name)}</span><span class="muted num">${nf1.format(t.pct)}%</span>`).join('')}</dd></div>` : ''}
-      ${sys.flash_size ? `<div class="row"><dt>Bộ nhớ flash</dt><dd class="num">${fmtMB(sys.flash_size)}${sys.app_size ? `<span class="muted">firmware ${fmtMB(sys.app_size)} / vùng ${fmtMB(sys.app_partition_size)}</span>` : ''}</dd></div>` : ''}
-      ${sys.nvs_total ? `<div class="row"><dt>Bộ nhớ cài đặt (NVS)</dt><dd class="num">${pct(sys.nvs_used, sys.nvs_total)}% <span class="muted">${nf.format(sys.nvs_used)} / ${nf.format(sys.nvs_total)} mục</span></dd></div>` : ''}
-      <div class="row"><dt>Lần khởi động gần nhất</dt><dd>${esc(sys.reset_reason)}</dd></div>
+      <div class="row"><dt>${t('Uptime')}</dt><dd class="num">${fmtUptime(sys.uptime_s)}</dd></div>
+      ${sys.tasks?.length ? `<div class="row"><dt>${t('Top CPU users')}</dt><dd>${sys.tasks.slice(0, 3).map((k) => `<span class="chip-mono">${esc(k.name)}</span><span class="muted num">${nf1.format(k.pct)}%</span>`).join('')}</dd></div>` : ''}
+      ${sys.flash_size ? `<div class="row"><dt>${t('Flash memory')}</dt><dd class="num">${fmtMB(sys.flash_size)}${sys.app_size ? `<span class="muted">${t('firmware {used} / partition {size}', { used: fmtMB(sys.app_size), size: fmtMB(sys.app_partition_size) })}</span>` : ''}</dd></div>` : ''}
+      ${sys.nvs_total ? `<div class="row"><dt>${t('Settings storage (NVS)')}</dt><dd class="num">${pct(sys.nvs_used, sys.nvs_total)}% <span class="muted">${t('{used} / {total} entries', { used: nf.format(sys.nvs_used), total: nf.format(sys.nvs_total) })}</span></dd></div>` : ''}
+      <div class="row"><dt>${t('Last boot reason')}</dt><dd>${esc(tServer(sys.reset_reason))}</dd></div>
     </dl>
     <div class="group-foot">
-      <button class="btn btn-outline" data-action="open-ota">${ic('upload')}Cập nhật firmware</button>
-      <button class="btn btn-ghost" data-action="open-reboot">${ic('power')}Khởi động lại</button>
+      <button class="btn btn-outline" data-action="open-ota">${ic('upload')}${t('Update firmware')}</button>
+      <button class="btn btn-ghost" data-action="open-reboot">${ic('power')}${t('Restart')}</button>
     </div>
   </section>`;
   return head + `<div class="grid-2"><div class="stack">${wifiGroup}</div><div class="stack">${secGroup}</div></div>${sysGroup}`;
 }
 
-/* ---------- Phần cứng hub ---------- */
+/* ---------- Hub hardware ---------- */
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 function hwTile(icon, label, value, bar, level, sub) {
   return `<div class="hw-tile">
@@ -835,15 +841,15 @@ function hwTile(icon, label, value, bar, level, sub) {
 function hwStats(sys) {
   const ramUsed = sys.heap_total ? pct(sys.heap_total - sys.heap_free, sys.heap_total) : null;
   const cpu = sys.cpu_pct;
-  const t = sys.temp_c;
-  const tLevel = t == null ? '' : t >= 75 ? 'is-error' : t >= 60 ? 'is-warning' : '';
-  const tText = t == null ? 'Chưa đọc được' : t >= 75 ? 'Quá nóng, để mạch nơi thoáng' : t >= 60 ? 'Hơi nóng' : 'Bình thường';
+  const temp = sys.temp_c;
+  const tLevel = temp == null ? '' : temp >= 75 ? 'is-error' : temp >= 60 ? 'is-warning' : '';
+  const tText = temp == null ? t('Not available') : temp >= 75 ? t('Too hot, move the board somewhere ventilated') : temp >= 60 ? t('A bit warm') : t('Normal');
   const app = sys.app_size && sys.app_partition_size ? pct(sys.app_size, sys.app_partition_size) : null;
   return `<div class="hw-stats">
-    ${hwTile('cpu', 'CPU', cpu == null ? '—' : `${nf1.format(cpu)} %`, cpu, cpu >= 80 ? 'is-warning' : '', cpu == null ? 'Đang đo…' : 'Trung bình 5 giây')}
-    ${ramUsed == null ? '' : hwTile('memory-stick', 'RAM', `${ramUsed} %`, ramUsed, ramUsed >= 85 ? 'is-warning' : '', `Trống ${fmtKB(sys.heap_free)} / ${fmtKB(sys.heap_total)}`)}
-    ${hwTile('thermometer', 'Nhiệt độ chip', t == null ? '—' : `${nf1.format(t)} °C`, t == null ? null : (t / 80) * 100, tLevel, tText)}
-    ${app == null ? '' : hwTile('hard-drive', 'Vùng firmware', `${app} %`, app, app >= 90 ? 'is-warning' : '', `${fmtMB(sys.app_size)} / ${fmtMB(sys.app_partition_size)}`)}
+    ${hwTile('cpu', 'CPU', cpu == null ? '—' : `${nf1.format(cpu)} %`, cpu, cpu >= 80 ? 'is-warning' : '', cpu == null ? t('Measuring…') : t('5-second average'))}
+    ${ramUsed == null ? '' : hwTile('memory-stick', 'RAM', `${ramUsed} %`, ramUsed, ramUsed >= 85 ? 'is-warning' : '', t('{free} free / {total}', { free: fmtKB(sys.heap_free), total: fmtKB(sys.heap_total) }))}
+    ${hwTile('thermometer', t('Chip temperature'), temp == null ? '—' : `${nf1.format(temp)} °C`, temp == null ? null : (temp / 80) * 100, tLevel, tText)}
+    ${app == null ? '' : hwTile('hard-drive', t('Firmware partition'), `${app} %`, app, app >= 90 ? 'is-warning' : '', `${fmtMB(sys.app_size)} / ${fmtMB(sys.app_partition_size)}`)}
   </div>`;
 }
 
@@ -856,7 +862,7 @@ function dialogEl() {
     d.className = 'dlg';
     d.setAttribute('aria-labelledby', 'dlg-title');
     d.addEventListener('close', () => { S.dialog = null; S.wifi = null; S.ota = null; });
-    // Đang gửi firmware thì không cho đóng nhầm (Esc, bấm ra ngoài)
+    // While firmware is uploading, don't allow accidental closing (Esc, click outside)
     d.addEventListener('cancel', (e) => { if (S.ota?.sending) e.preventDefault(); });
     d.addEventListener('click', (e) => { if (e.target === d && !S.ota?.sending) d.close(); });
     document.body.append(d);
@@ -875,34 +881,34 @@ function openDialog(name, arg = null) {
   if (name !== 'ota') d.querySelector('input')?.focus();
 }
 const dlgHead = (title, desc) => `<div class="dlg-head"><div class="grow"><h2 id="dlg-title">${title}</h2>${desc ? `<p>${desc}</p>` : ''}</div>
-  <button class="btn btn-ghost btn-icon" data-action="close-dialog" aria-label="Đóng">${ic('x')}</button></div>`;
-// Phần thay đổi theo thời gian thực trong hộp thoại thiết bị: nút gạt, số đo điện (vẽ lại tại chỗ, không đụng ô tên)
+  <button class="btn btn-ghost btn-icon" data-action="close-dialog" aria-label="${t('Close')}">${ic('x')}</button></div>`;
+// Live part of the device dialog: switches, power readings (redrawn in place, without touching the name field)
 function deviceLiveHtml(d) {
   const eps = onoffEps(d);
   const p = d.power;
   const tile = (icon, label, value) => `<div class="metric"><span class="metric-label">${ic(icon)}${label}</span><span class="metric-value num">${value}</span></div>`;
   let html = '';
-  if (d.offline) html += alertBox('error', 'Thiết bị không trả lời 3 lần đọc liên tiếp. Kiểm tra thiết bị còn điện, hoặc nó ở quá xa router gần nhất.');
+  if (d.offline) html += alertBox('error', t('The device did not respond to 3 reads in a row. Check that it has power, or that it is not too far from the nearest router.'));
   if (eps.length) {
-    html += `<div class="field"><span class="section-label">${eps.length > 1 ? 'Các nút' : 'Bật/tắt'}</span>
+    html += `<div class="field"><span class="section-label">${eps.length > 1 ? t('Buttons') : t('On/off')}</span>
       <div class="card list">${eps.map((e) => {
-        const st = e.on == null ? 'Chưa biết trạng thái' : e.on ? 'Đang bật' : 'Đang tắt';
+        const st = e.on == null ? t('State unknown') : e.on ? t('On') : t('Off');
         const multi = eps.length > 1;
         return `<div class="list-item"><span class="grow"><span class="title">${multi ? esc(epLabel(d, e)) : st}</span>
         <span class="sub">${multi ? `${st} · ` : ''}endpoint ${e.ep}</span></span>${switchBtn(d, e, false)}</div>`;
       }).join('')}</div></div>`;
   } else if (d.endpoints == null && d.type === 'router') {
-    html += '<p class="muted">Đang hỏi thiết bị có những nút nào…</p>';
+    html += `<p class="muted">${t('Asking the device which buttons it has…')}</p>`;
   }
   if (p) {
-    html += `<div class="field"><span class="section-label">Điện năng</span><div class="metrics">
-        ${p.power != null ? tile('zap', 'Công suất', fmtW(p.power)) : ''}
-        ${p.voltage != null ? tile('plug', 'Điện áp', `${nf1.format(p.voltage)} V`) : ''}
-        ${p.current != null ? tile('activity', 'Dòng điện', `${nf3.format(p.current)} A`) : ''}
-        ${p.energy != null ? tile('gauge', 'Đã dùng', `${nf2.format(p.energy)} kWh`) : ''}
-      </div><p class="hint">Đo ${timeAgo(p.updated_s)}. Ổ tự báo khi số đo thay đổi; im lặng quá 1 phút thì gateway hỏi lại.</p></div>`;
+    html += `<div class="field"><span class="section-label">${t('Energy')}</span><div class="metrics">
+        ${p.power != null ? tile('zap', t('Power'), fmtW(p.power)) : ''}
+        ${p.voltage != null ? tile('plug', t('Voltage'), `${nf1.format(p.voltage)} V`) : ''}
+        ${p.current != null ? tile('activity', t('Current'), `${nf3.format(p.current)} A`) : ''}
+        ${p.energy != null ? tile('gauge', t('Consumed'), `${nf2.format(p.energy)} kWh`) : ''}
+      </div><p class="hint">${t('Measured {ago}. The plug reports when readings change; if silent for over 1 minute, the gateway asks again.', { ago: timeAgo(p.updated_s) })}</p></div>`;
   } else if (hasMeter(d)) {
-    html += '<p class="muted">Chưa có số đo điện. Gateway đã đăng ký nhận, ổ cắm sẽ gửi trong ít phút.</p>';
+    html += `<p class="muted">${t('No power readings yet. The gateway has subscribed; the plug will report within a few minutes.')}</p>`;
   }
   return html;
 }
@@ -913,122 +919,122 @@ function refreshDeviceLive() {
 }
 function endpointRows(d) {
   if (!d.endpoints?.length) return '';
-  const chips = (list) => list.map((c) => `<span class="chip-mono" title="${hex4(c)}">${CLUSTERS[c] ? esc(CLUSTERS[c]) : hex4(c)}</span>`).join('');
-  return d.endpoints.map((e) => `<div class="row"><dt>Endpoint ${e.ep}</dt><dd class="cl-list">${chips(e.in) || '<span class="muted">Không có cluster vào</span>'}${e.out.length ? `<span class="muted">ra:</span>${chips(e.out)}` : ''}</dd></div>`).join('');
+  const chips = (list) => list.map((c) => `<span class="chip-mono" title="${hex4(c)}">${CLUSTERS[c] ? esc(t(CLUSTERS[c])) : hex4(c)}</span>`).join('');
+  return d.endpoints.map((e) => `<div class="row"><dt>Endpoint ${e.ep}</dt><dd class="cl-list">${chips(e.in) || `<span class="muted">${t('No input clusters')}</span>`}${e.out.length ? `<span class="muted">${t('out:')}</span>${chips(e.out)}` : ''}</dd></div>`).join('');
 }
 function dialogHtml(name) {
   if (name === 'pair') {
     const joins = S.status?.zigbee?.recent_joins || [];
     const fresh = joins.filter((j) => j.ago_s < 600);
-    return `${dlgHead('Ghép thiết bị', 'Gateway cho phép thiết bị mới vào mạng trong thời gian đếm ngược')}
+    return `${dlgHead(t('Pair device'), t('The gateway lets new devices join the network during the countdown'))}
       <div class="dlg-body">
         <div id="pair-state">${pairStateHtml()}</div>
         <div class="field">
-          <span class="section-label">Cách đưa thiết bị vào chế độ ghép</span>
+          <span class="section-label">${t('How to put a device into pairing mode')}</span>
           <ol class="howto">
-            <li><strong>Ổ cắm, công tắc:</strong> giữ nút 5–10 giây đến khi đèn nháy nhanh.</li>
-            <li><strong>Cảm biến chạy pin:</strong> giữ nút reset (thường cần que chọc) khoảng 5 giây.</li>
-            <li><strong>Bóng đèn:</strong> bật tắt công tắc 5–6 lần liên tục đến khi đèn nháy.</li>
+            <li>${t('<strong>Plugs, switches:</strong> hold the button for 5–10 seconds until the light blinks fast.')}</li>
+            <li>${t('<strong>Battery sensors:</strong> hold the reset button (often needs a pin) for about 5 seconds.')}</li>
+            <li>${t('<strong>Bulbs:</strong> switch the light on and off 5–6 times in a row until it blinks.')}</li>
           </ol>
-          <p class="hint">Thiết bị đang ghép với gateway Tuya sẽ rời app Tuya sau khi reset.</p>
+          <p class="hint">${t('Devices paired with a Tuya gateway leave the Tuya app after the reset.')}</p>
         </div>
         <div class="field">
-          <span class="section-label">Thiết bị vào mạng trong 10 phút qua</span>
-          <div id="pair-joins">${fresh.length ? `<div class="card list">${fresh.map((j) => `<div class="list-item"><span class="item-icon">${ic('cable')}</span><div class="grow"><div class="title">Thiết bị <span class="mono">${hex4(j.short_addr)}</span></div><div class="sub">${timeAgo(j.ago_s)}</div></div><span class="badge badge-success">Đã vào mạng</span></div>`).join('')}</div>` : '<p class="muted">Chưa có thiết bị nào. Thiết bị vào mạng sẽ hiện ngay tại đây.</p>'}</div>
+          <span class="section-label">${t('Devices joined in the last 10 minutes')}</span>
+          <div id="pair-joins">${fresh.length ? `<div class="card list">${fresh.map((j) => `<div class="list-item"><span class="item-icon">${ic('cable')}</span><div class="grow"><div class="title">${t('Device {addr}', { addr: `<span class="mono">${hex4(j.short_addr)}</span>` })}</div><div class="sub">${timeAgo(j.ago_s)}</div></div><span class="badge badge-success">${t('Joined')}</span></div>`).join('')}</div>` : `<p class="muted">${t('No devices yet. Devices that join will show up here right away.')}</p>`}</div>
         </div>
       </div>
       <div class="dlg-foot">${pairFootHtml()}</div>`;
   }
   if (name === 'wifi') {
-    return `${dlgHead('Đổi mạng WiFi', 'Gateway sẽ rời mạng hiện tại và vào mạng mới. Thiết bị Zigbee không bị ảnh hưởng.')}
+    return `${dlgHead(t('Change WiFi network'), t('The gateway will leave the current network and join the new one. Zigbee devices are not affected.'))}
       <form class="dlg-body" id="wifi-form" novalidate><div id="wifi-picker" class="stack"></div></form>
-      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">Huỷ</button>
-        <button class="btn btn-primary" type="submit" form="wifi-form">Kết nối</button></div>`;
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-primary" type="submit" form="wifi-form">${t('Connect')}</button></div>`;
   }
   if (name === 'password') {
-    return `${dlgHead('Đổi mật khẩu', 'Trình duyệt khác đang đăng nhập sẽ phải đăng nhập lại.')}
+    return `${dlgHead(t('Change password'), t('Other browsers that are signed in will have to sign in again.'))}
       <form class="dlg-body" id="password-form" novalidate>
-        ${passwordField({ id: 'cp', label: 'Mật khẩu hiện tại' })}
-        ${passwordField({ id: 'np', label: 'Mật khẩu mới', autocomplete: 'new-password', hint: 'Ít nhất 8 ký tự.' })}
-        ${passwordField({ id: 'np2', label: 'Nhập lại mật khẩu mới', autocomplete: 'new-password' })}
+        ${passwordField({ id: 'cp', label: t('Current password') })}
+        ${passwordField({ id: 'np', label: t('New password'), autocomplete: 'new-password', hint: t('At least 8 characters.') })}
+        ${passwordField({ id: 'np2', label: t('Confirm new password'), autocomplete: 'new-password' })}
         <div id="form-error"></div>
       </form>
-      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">Huỷ</button>
-        <button class="btn btn-primary" type="submit" form="password-form">Đổi mật khẩu</button></div>`;
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-primary" type="submit" form="password-form">${t('Change password')}</button></div>`;
   }
   if (name === 'device') {
     const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
-    if (!d) return `${dlgHead('Không tìm thấy thiết bị', 'Thiết bị có thể đã rời mạng.')}<div class="dlg-foot"><button class="btn btn-primary" data-action="close-dialog">Đóng</button></div>`;
+    if (!d) return `${dlgHead(t('Device not found'), t('The device may have left the network.'))}<div class="dlg-foot"><button class="btn btn-primary" data-action="close-dialog">${t('Close')}</button></div>`;
     const l = lqiLevel(d.lqi);
-    const via = d.parent == null ? '<span class="muted">Chưa biết, chờ lần quét bản đồ sau</span>' : d.parent === 0 ? 'Nối thẳng vào gateway' : `Qua ${esc(nodeName(d.parent))}`;
+    const via = d.parent == null ? `<span class="muted">${t('Unknown, wait for the next map scan')}</span>` : d.parent === 0 ? t('Directly to the gateway') : t('Via {name}', { name: esc(nodeName(d.parent)) });
     const v = d.sensor;
     const tile = (icon, label, value, extra = '') => `<div class="metric"><span class="metric-label">${ic(icon)}${label}</span><span class="metric-value num">${value}</span>${extra}</div>`;
     const readings = isClimate(d) || v ? `<div class="field">
-          <span class="section-label">Số đo</span>
+          <span class="section-label">${t('Readings')}</span>
           ${v ? `<div class="metrics">
-            ${v.temperature != null ? tile('thermometer', 'Nhiệt độ', `${nf1.format(v.temperature)} °C`) : ''}
-            ${v.humidity != null ? tile('droplet', 'Độ ẩm', `${nf0.format(v.humidity)} %`) : ''}
-            ${v.battery != null || v.voltage != null ? tile(lowBattery(d) ? 'battery-low' : 'battery', 'Pin', v.battery != null ? `${nf0.format(v.battery)} %` : `${nf1.format(v.voltage)} V`, lowBattery(d) ? '<span class="badge badge-warning">Sắp hết pin</span>' : v.voltage != null && v.battery != null ? `<span class="muted num">${nf1.format(v.voltage)} V</span>` : '') : ''}
+            ${v.temperature != null ? tile('thermometer', t('Temperature'), `${nf1.format(v.temperature)} °C`) : ''}
+            ${v.humidity != null ? tile('droplet', t('Humidity'), `${nf0.format(v.humidity)} %`) : ''}
+            ${v.battery != null || v.voltage != null ? tile(lowBattery(d) ? 'battery-low' : 'battery', t('Battery'), v.battery != null ? `${nf0.format(v.battery)} %` : `${nf1.format(v.voltage)} V`, lowBattery(d) ? `<span class="badge badge-warning">${t('Battery low')}</span>` : v.voltage != null && v.battery != null ? `<span class="muted num">${nf1.format(v.voltage)} V</span>` : '') : ''}
           </div>
-          <p class="hint">Cập nhật ${timeAgo(v.updated_s)}. Cảm biến tự gửi khi số đo thay đổi, thường vài phút một lần.</p>`
-          : '<p class="muted">Chưa có số đo. Gateway đã đăng ký nhận, cảm biến sẽ gửi trong vài phút tới.</p>'}
+          <p class="hint">${t('Updated {ago}. The sensor reports when readings change, usually every few minutes.', { ago: timeAgo(v.updated_s) })}</p>`
+          : `<p class="muted">${t('No readings yet. The gateway has subscribed; the sensor will report within a few minutes.')}</p>`}
         </div>` : '';
-    return `${dlgHead(esc(devName(d)), d.interviewed ? esc([d.manufacturer, d.model].filter(Boolean).join(' · ')) : 'Chưa đọc được tên hãng và model')}
+    return `${dlgHead(esc(devName(d)), d.interviewed ? esc([d.manufacturer, d.model].filter(Boolean).join(' · ')) : t('Could not read the manufacturer and model yet'))}
       <form class="dlg-body" id="device-form" novalidate>
         <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
         ${readings}
         <div class="field">
-          <label class="label" for="dev-name">Tên hiển thị</label>
-          <input class="input" id="dev-name" name="name" maxlength="31" autocomplete="off" value="${esc(d.name)}" placeholder="${esc(d.model || 'Ví dụ: Ổ cắm phòng khách')}" aria-describedby="dev-name-hint">
-          <p class="hint" id="dev-name-hint">Ví dụ: Ổ cắm phòng khách. Tối đa khoảng 15 chữ có dấu.</p>
+          <label class="label" for="dev-name">${t('Display name')}</label>
+          <input class="input" id="dev-name" name="name" maxlength="31" autocomplete="off" value="${esc(d.name)}" placeholder="${esc(d.model || t('e.g. Living room plug'))}" aria-describedby="dev-name-hint">
+          <p class="hint" id="dev-name-hint">${t('e.g. Living room plug. Up to 31 bytes (about 15 accented characters).')}</p>
         </div>
         <div id="form-error"></div>
         <div class="field">
-          <span class="section-label">Thông tin kỹ thuật</span>
+          <span class="section-label">${t('Technical details')}</span>
           <dl class="rows card" style="margin:0">
-            <div class="row"><dt>Sóng</dt><dd>${signalBadge(d.lqi)}${d.lqi != null ? `<span class="muted num">LQI ${d.lqi}/255${d.rssi != null ? `, ${d.rssi} dBm` : ''}${S.map?.scanned_ago_s >= 0 ? `, đo ${timeAgo(S.map.scanned_ago_s)}` : ''}</span>` : ''}</dd></div>
-            <div class="row"><dt>Nối vào mạng</dt><dd>${via}</dd></div>
-            ${devKind(d) ? `<div class="row"><dt>Chức năng</dt><dd>${devKind(d)}</dd></div>` : ''}
-            <div class="row"><dt>Loại</dt><dd>${d.type === 'router' ? 'Router (cắm điện, chuyển tiếp sóng)' : d.type === 'end_device' ? 'Thiết bị cuối' : '<span class="muted">Chưa biết</span>'}</dd></div>
-            <div class="row"><dt>Nguồn điện</dt><dd>${POWER[d.power_source & 0x7f] || '<span class="muted">Chưa biết</span>'}</dd></div>
-            <div class="row"><dt>Hãng</dt><dd>${d.manufacturer ? `<span class="chip-mono">${esc(d.manufacturer)}</span>` : '<span class="muted">Chưa biết</span>'}</dd></div>
-            <div class="row"><dt>Model</dt><dd>${d.model ? `<span class="chip-mono">${esc(d.model)}</span>` : '<span class="muted">Chưa biết</span>'}</dd></div>
-            <div class="row"><dt>Lần cuối</dt><dd>${lastSeen(d)}</dd></div>
+            <div class="row"><dt>${t('Signal')}</dt><dd>${signalBadge(d.lqi)}${d.lqi != null ? `<span class="muted num">LQI ${d.lqi}/255${d.rssi != null ? `, ${d.rssi} dBm` : ''}${S.map?.scanned_ago_s >= 0 ? t(', measured {ago}', { ago: timeAgo(S.map.scanned_ago_s) }) : ''}</span>` : ''}</dd></div>
+            <div class="row"><dt>${t('Connects via')}</dt><dd>${via}</dd></div>
+            ${devKind(d) ? `<div class="row"><dt>${t('Function')}</dt><dd>${devKind(d)}</dd></div>` : ''}
+            <div class="row"><dt>${t('Type')}</dt><dd>${d.type === 'router' ? t('Router (mains powered, relays signal)') : d.type === 'end_device' ? t('End device') : `<span class="muted">${t('Unknown')}</span>`}</dd></div>
+            <div class="row"><dt>${t('Power source')}</dt><dd>${POWER[d.power_source & 0x7f] ? t(POWER[d.power_source & 0x7f]) : `<span class="muted">${t('Unknown')}</span>`}</dd></div>
+            <div class="row"><dt>${t('Manufacturer')}</dt><dd>${d.manufacturer ? `<span class="chip-mono">${esc(d.manufacturer)}</span>` : `<span class="muted">${t('Unknown')}</span>`}</dd></div>
+            <div class="row"><dt>Model</dt><dd>${d.model ? `<span class="chip-mono">${esc(d.model)}</span>` : `<span class="muted">${t('Unknown')}</span>`}</dd></div>
+            <div class="row"><dt>${t('Last seen')}</dt><dd>${lastSeen(d)}</dd></div>
             <div class="row"><dt>IEEE</dt><dd><span class="chip-mono">${esc(d.ieee)}</span></dd></div>
-            <div class="row"><dt>Địa chỉ mạng</dt><dd><span class="chip-mono">${hex4(d.short_addr)}</span></dd></div>
+            <div class="row"><dt>${t('Network address')}</dt><dd><span class="chip-mono">${hex4(d.short_addr)}</span></dd></div>
             ${endpointRows(d)}
           </dl>
         </div>
       </form>
-      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">Huỷ</button>
-        <button class="btn btn-primary" type="submit" form="device-form">Lưu tên</button></div>`;
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-primary" type="submit" form="device-form">${t('Save name')}</button></div>`;
   }
   if (name === 'ota') {
     const fw = S.status?.firmware || {};
-    return `${dlgHead('Cập nhật firmware', 'Thiết bị Zigbee và cài đặt giữ nguyên, không cần ghép lại.')}
+    return `${dlgHead(t('Update firmware'), t('Zigbee devices and settings are kept, no need to pair again.'))}
       <form class="dlg-body" id="ota-form" novalidate>
         <dl class="rows card" style="margin:0">
-          <div class="row"><dt>Đang chạy</dt><dd><span class="chip-mono">${esc(fw.version || '—')}</span><span class="muted">build ${esc(fw.build || '—')}</span></dd></div>
+          <div class="row"><dt>${t('Running')}</dt><dd><span class="chip-mono">${esc(fw.version || '—')}</span><span class="muted">build ${esc(fw.build || '—')}</span></dd></div>
         </dl>
         <div id="ota-body" class="stack"></div>
       </form>
       <div class="dlg-foot" id="ota-foot"></div>`;
   }
   if (name === 'reboot') {
-    return `${dlgHead('Khởi động lại gateway?', 'Mất khoảng 10 giây. Mạng Zigbee và thiết bị đã ghép giữ nguyên, không cần ghép lại.')}
-      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">Huỷ</button>
-        <button class="btn btn-primary" data-action="reboot">${ic('power')}Khởi động lại</button></div>`;
+    return `${dlgHead(t('Restart the gateway?'), t('Takes about 10 seconds. The Zigbee network and paired devices are kept, no need to pair again.'))}
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-primary" data-action="reboot">${ic('power')}${t('Restart')}</button></div>`;
   }
   return '';
 }
-/* ---------- Cập nhật firmware ---------- */
-const fmtMB = (b) => `${(b / 1048576).toLocaleString('vi-VN', { maximumFractionDigits: 2 })} MB`;
-// Đọc phần đầu file .bin: header ảnh ESP (24 byte) + header đoạn (8 byte) + esp_app_desc_t
+/* ---------- Firmware update ---------- */
+const fmtMB = (b) => `${(b / 1048576).toLocaleString(LOCALE(), { maximumFractionDigits: 2 })} MB`;
+// Read the start of the .bin file: ESP image header (24 bytes) + segment header (8 bytes) + esp_app_desc_t
 async function readFwInfo(file) {
   const b = new Uint8Array(await file.slice(0, 256).arrayBuffer());
-  if (b.length < 256 || b[0] !== 0xe9) return { error: 'File này không phải firmware ESP32. Chọn file zigbee_gateway.bin trong thư mục firmware/build.' };
+  if (b.length < 256 || b[0] !== 0xe9) return { error: t('This file is not ESP32 firmware. Choose zigbee_gateway.bin from the firmware/build folder.') };
   const dv = new DataView(b.buffer);
-  if (dv.getUint32(32, true) !== 0xabcd5432) return { error: 'File firmware thiếu thông tin phiên bản, có thể đã hỏng.' };
+  if (dv.getUint32(32, true) !== 0xabcd5432) return { error: t('The firmware file has no version information, it may be corrupted.') };
   const str = (off, len) => new TextDecoder().decode(b.subarray(off, off + len)).replace(/\0.*$/s, '');
   return { version: str(48, 32), project: str(80, 32), time: str(112, 16), date: str(128, 16) };
 }
@@ -1038,48 +1044,48 @@ function renderOta() {
   if (!o || !body) return;
   const pct = o.total ? Math.round((o.sent / o.total) * 100) : 0;
   let html = `<div class="field">
-      <span class="label" id="ota-file-label">File firmware</span>
+      <span class="label" id="ota-file-label">${t('Firmware file')}</span>
       <label class="file-pick${o.sending ? ' disabled' : ''}">
         <input class="sr-only" type="file" id="ota-file" accept=".bin" ${o.sending ? 'disabled' : ''} aria-labelledby="ota-file-label" aria-describedby="ota-file-hint">
-        <span class="file-btn">${ic('upload')}${o.file ? 'Chọn file khác' : 'Chọn file'}</span>
-        <span class="file-name${o.file ? '' : ' muted'}">${o.file ? esc(o.file.name) : 'Chưa chọn file'}</span>
+        <span class="file-btn">${ic('upload')}${o.file ? t('Choose another file') : t('Choose file')}</span>
+        <span class="file-name${o.file ? '' : ' muted'}">${o.file ? esc(o.file.name) : t('No file chosen')}</span>
       </label>
-      <p class="hint" id="ota-file-hint">File <span class="mono">zigbee_gateway.bin</span> trong thư mục <span class="mono">firmware/build</span>, sau khi chạy <span class="mono">idf.py build</span>.</p>
+      <p class="hint" id="ota-file-hint">${t('The <span class="mono">zigbee_gateway.bin</span> file in the <span class="mono">firmware/build</span> folder, after running <span class="mono">idf.py build</span>.')}</p>
     </div>`;
   if (o.file && o.info && !o.info.error) {
     html += `<dl class="rows card" style="margin:0">
-        <div class="row"><dt>Bản mới</dt><dd><span class="chip-mono">${esc(o.info.version)}</span><span class="muted">build ${esc(o.info.date)} ${esc(o.info.time)}</span></dd></div>
-        <div class="row"><dt>Dung lượng</dt><dd class="num">${fmtMB(o.file.size)}</dd></div>
+        <div class="row"><dt>${t('New version')}</dt><dd><span class="chip-mono">${esc(o.info.version)}</span><span class="muted">build ${esc(o.info.date)} ${esc(o.info.time)}</span></dd></div>
+        <div class="row"><dt>${t('Size')}</dt><dd class="num">${fmtMB(o.file.size)}</dd></div>
       </dl>`;
   }
   if (o.sending) {
-    const label = o.sent < o.total ? `Đang tải lên ${pct}%` : 'Đang kiểm tra và ghi firmware…';
+    const label = o.sent < o.total ? t('Uploading {pct}%', { pct }) : t('Verifying and writing firmware…');
     html += `<div class="field" aria-live="polite">
         <div class="progress-meta"><span>${label}</span><span class="muted num">${fmtMB(o.sent)} / ${fmtMB(o.total)}</span></div>
-        <div class="progress" role="progressbar" aria-label="Tiến độ tải firmware" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-bar" style="width:${pct}%"></div></div>
-        <p class="hint">Giữ trang này mở đến khi xong, khoảng 30 giây.</p>
+        <div class="progress" role="progressbar" aria-label="${t('Firmware upload progress')}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-bar" style="width:${pct}%"></div></div>
+        <p class="hint">${t('Keep this page open until it finishes, about 30 seconds.')}</p>
       </div>`;
   }
   if (o.error) html += alertBox('error', esc(o.error));
   else if (o.info?.error) html += alertBox('error', esc(o.info.error));
-  else if (!o.sending) html += alertBox('info', 'Gateway tự khởi động lại sau khi nạp. Nếu bản mới lỗi ngay lúc khởi động, gateway tự quay về bản đang chạy.');
+  else if (!o.sending) html += alertBox('info', t('The gateway restarts after flashing. If the new version fails at boot, the gateway rolls back to the current version.'));
   const keep = $('#ota-file')?.files;
   body.innerHTML = html;
   if (keep?.length) $('#ota-file').files = keep;
   const ready = o.file && o.info && !o.info.error;
-  foot.innerHTML = `<button class="btn btn-outline" data-action="close-dialog" ${o.sending ? 'disabled' : ''}>Huỷ</button>
-    <button class="btn btn-primary" type="submit" form="ota-form" ${ready && !o.sending ? '' : 'disabled'}>${o.sending ? spinnerLabel('Đang cập nhật…') : `${ic('upload')}Nạp firmware`}</button>`;
+  foot.innerHTML = `<button class="btn btn-outline" data-action="close-dialog" ${o.sending ? 'disabled' : ''}>${t('Cancel')}</button>
+    <button class="btn btn-primary" type="submit" form="ota-form" ${ready && !o.sending ? '' : 'disabled'}>${o.sending ? spinnerLabel(t('Updating…')) : `${ic('upload')}${t('Flash firmware')}`}</button>`;
 }
 async function onOtaFile(input) {
   const o = S.ota;
   const file = input.files[0] || null;
   o.file = file; o.info = null; o.error = '';
   if (file) {
-    if (file.size > 4 * 1048576) o.info = { error: `File nặng ${fmtMB(file.size)}, vượt chỗ trống 4 MB của gateway.` };
+    if (file.size > 4 * 1048576) o.info = { error: t('The file is {size}, larger than the gateway’s 4 MB of free space.', { size: fmtMB(file.size) }) };
     else {
-      try { o.info = await readFwInfo(file); } catch { o.info = { error: 'Không đọc được file, chọn lại.' }; }
+      try { o.info = await readFwInfo(file); } catch { o.info = { error: t('Could not read the file, choose it again.') }; }
       const cur = S.status?.firmware;
-      if (!o.info.error && o.info.project && cur?.project && o.info.project !== cur.project) o.info = { error: `Đây là firmware “${o.info.project}”, không phải firmware của gateway này.` };
+      if (!o.info.error && o.info.project && cur?.project && o.info.project !== cur.project) o.info = { error: t('This is “{project}” firmware, not firmware for this gateway.', { project: o.info.project }) };
     }
   }
   renderOta();
@@ -1101,17 +1107,17 @@ function onOtaSubmit() {
     if (Date.now() - last > 150 || e.loaded === e.total) { last = Date.now(); renderOta(); }
   };
   const fail = (msg) => { if (!S.ota) return; S.ota.sending = false; S.ota.error = msg; renderOta(); };
-  xhr.onerror = () => fail('Mất kết nối tới gateway khi đang tải lên. Firmware cũ vẫn chạy, thử lại.');
+  xhr.onerror = () => fail(t('Lost connection to the gateway during upload. The old firmware is still running, try again.'));
   xhr.onload = () => {
     let data = null;
-    try { data = JSON.parse(xhr.responseText); } catch { /* không có thân */ }
+    try { data = JSON.parse(xhr.responseText); } catch { /* no body */ }
     if (xhr.status === 401) { S.session = { ...(S.session || {}), authenticated: false }; render(); return; }
-    if (xhr.status !== 200) return fail(`Chưa nạp được: ${data?.error || `HTTP ${xhr.status}`}`);
+    if (xhr.status !== 200) return fail(t('Could not flash: {err}', { err: tServer(data?.error) || `HTTP ${xhr.status}` }));
     S.ota.sending = false;
     $('#dlg').close();
     S.rebooting = true;
     renderApp();
-    toast('Đã nạp firmware, gateway đang khởi động lại');
+    toast(t('Firmware flashed, the gateway is restarting'));
     setTimeout(() => waitBack(prev), 5000);
   };
   xhr.send(o.file);
@@ -1125,17 +1131,17 @@ function pairStateHtml() {
   return left
     ? `<div class="countdown" role="status">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28"/><circle class="bar" cx="32" cy="32" r="28" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" data-ring/></svg>${ic('radar', 'icon-24')}</div>
-        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">Đang mở ghép, reset thiết bị ngay bây giờ</p></div>
+        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">${t('Pairing is open, reset the device now')}</p></div>
       </div>`
     : `<div class="countdown" style="background:var(--muted)">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28" style="stroke:var(--border)"/></svg>${ic('radar', 'icon-24 muted')}</div>
-        <div><div class="countdown-time muted">Đã đóng</div><p class="muted">Bấm “Mở ghép 3 phút” để thêm thiết bị</p></div>
+        <div><div class="countdown-time muted">${t('Closed')}</div><p class="muted">${t('Press “Open pairing for 3 min” to add devices')}</p></div>
       </div>`;
 }
 function pairFootHtml() {
   return permitLeft()
-    ? `<button class="btn btn-outline" data-action="stop-permit">Dừng ghép</button><button class="btn btn-primary" data-action="close-dialog">Xong</button>`
-    : `<button class="btn btn-outline" data-action="close-dialog">Đóng</button><button class="btn btn-primary" data-action="start-permit">${ic('radar')}Mở ghép 3 phút</button>`;
+    ? `<button class="btn btn-outline" data-action="stop-permit">${t('Stop pairing')}</button><button class="btn btn-primary" data-action="close-dialog">${t('Done')}</button>`
+    : `<button class="btn btn-outline" data-action="close-dialog">${t('Close')}</button><button class="btn btn-primary" data-action="start-permit">${ic('radar')}${t('Open pairing for 3 min')}</button>`;
 }
 function refreshPairDialog() {
   if (S.dialog !== 'pair') return;
@@ -1146,16 +1152,16 @@ function refreshPairDialog() {
   d.querySelector('.dlg-body').scrollTop = scroll;
 }
 
-/* ---------- Hành động ---------- */
+/* ---------- Actions ---------- */
 async function setPermit(seconds, btn) {
-  setBusy(btn, true, seconds ? 'Đang mở…' : 'Đang dừng…');
+  setBusy(btn, true, seconds ? t('Opening…') : t('Stopping…'));
   try {
     const r = await api('POST', '/api/zigbee/permit', { seconds });
     applyPermit(r.permit_join_s, r.permit_total_s);
-    toast(seconds ? 'Đã mở ghép thiết bị trong 3 phút' : 'Đã dừng ghép thiết bị');
+    toast(seconds ? t('Pairing open for 3 minutes') : t('Pairing stopped'));
   } catch (e) {
     setBusy(btn, false);
-    toast(`Chưa ${seconds ? 'mở' : 'dừng'} ghép được: ${e.message}`, 'err');
+    toast(seconds ? t('Could not open pairing: {err}', { err: e.message }) : t('Could not stop pairing: {err}', { err: e.message }), 'err');
   }
 }
 function applyPermit(left, total) {
@@ -1170,9 +1176,10 @@ const actions = {
     const show = input.type === 'password';
     input.type = show ? 'text' : 'password';
     btn.setAttribute('aria-pressed', String(show));
-    btn.setAttribute('aria-label', show ? 'Ẩn mật khẩu' : 'Hiện mật khẩu');
+    btn.setAttribute('aria-label', show ? t('Hide password') : t('Show password'));
     btn.innerHTML = ic(show ? 'eye-off' : 'eye');
   },
+  'set-lang'(btn) { setLang(btn.dataset.lang); },
   'scan-wifi': () => scanWifi(),
   'pick-wifi'(btn) {
     S.wifi.selected = btn.dataset.ssid;
@@ -1195,7 +1202,7 @@ const actions = {
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },
   async 'scan-map'(btn) {
-    setBusy(btn, true, 'Đang quét…');
+    setBusy(btn, true, t('Scanning…'));
     try {
       await api('POST', '/api/zigbee/map/scan');
       if (S.map) S.map.scanning = true;
@@ -1203,7 +1210,7 @@ const actions = {
       setTimeout(loadMap, 3000);
     } catch (e) {
       setBusy(btn, false);
-      toast(`Chưa quét được: ${e.message}`, 'err');
+      toast(t('Could not scan: {err}', { err: e.message }), 'err');
     }
   },
   'start-permit'(btn) { setPermit(180, btn); },
@@ -1214,22 +1221,22 @@ const actions = {
   'open-ota'() { openDialog('ota'); },
   'close-dialog'() { $('#dlg')?.close(); },
   async logout() {
-    try { await api('POST', '/api/logout'); } catch { /* bỏ qua */ }
+    try { await api('POST', '/api/logout'); } catch { /* ignore */ }
     S.session = { ...S.session, authenticated: false };
     render();
   },
   async reboot(btn) {
-    setBusy(btn, true, 'Đang gửi lệnh…');
+    setBusy(btn, true, t('Sending command…'));
     try {
       await api('POST', '/api/reboot');
       $('#dlg').close();
       S.rebooting = true;
       renderApp();
-      toast('Đã gửi lệnh khởi động lại');
+      toast(t('Restart command sent'));
       setTimeout(waitBack, 4000);
     } catch (e) {
       setBusy(btn, false);
-      toast(`Chưa khởi động lại được: ${e.message}`, 'err');
+      toast(t('Could not restart: {err}', { err: e.message }), 'err');
     }
   },
 };
@@ -1242,9 +1249,9 @@ async function waitBack(prevFw = null) {
       applyPermit(S.status.zigbee?.permit_join_s || 0);
       renderApp();
       const fw = S.status.firmware || {};
-      if (!prevFw) toast('Gateway đã chạy lại');
-      else if (fw.partition && fw.partition === prevFw.partition) toast('Bản mới không khởi động được nên gateway đã quay về bản cũ', 'err');
-      else toast(`Đã cập nhật lên bản ${fw.version}`);
+      if (!prevFw) toast(t('The gateway is back up'));
+      else if (fw.partition && fw.partition === prevFw.partition) toast(t('The new version failed to boot, so the gateway rolled back to the previous one'), 'err');
+      else toast(t('Updated to version {v}', { v: fw.version }));
       connectWs();
       return;
     } catch { await new Promise((r) => setTimeout(r, 1500)); }
@@ -1255,58 +1262,58 @@ async function waitBack(prevFw = null) {
 async function onPasswordChange(form) {
   const cur = $('#cp').value, p1 = $('#np').value, p2 = $('#np2').value;
   ['cp', 'np', 'np2'].forEach((id) => setFieldError(id, ''));
-  if (!cur) { setFieldError('cp', 'Nhập mật khẩu hiện tại.'); $('#cp').focus(); return; }
-  if (p1.length < 8) { setFieldError('np', 'Mật khẩu mới cần ít nhất 8 ký tự.'); $('#np').focus(); return; }
-  if (p1 !== p2) { setFieldError('np2', 'Hai mật khẩu chưa khớp nhau.'); $('#np2').focus(); return; }
+  if (!cur) { setFieldError('cp', t('Enter the current password.')); $('#cp').focus(); return; }
+  if (p1.length < 8) { setFieldError('np', t('The new password needs at least 8 characters.')); $('#np').focus(); return; }
+  if (p1 !== p2) { setFieldError('np2', t('The two passwords do not match.')); $('#np2').focus(); return; }
   const btn = $('#dlg [form=password-form]');
-  setBusy(btn, true, 'Đang đổi…');
+  setBusy(btn, true, t('Changing…'));
   try {
     await api('POST', '/api/password', { current: cur, new: p1 });
     $('#dlg').close();
-    toast('Đã đổi mật khẩu');
+    toast(t('Password changed'));
   } catch (e) {
     setBusy(btn, false);
-    if (e.status === 401) { setFieldError('cp', 'Mật khẩu hiện tại chưa đúng.'); $('#cp').select(); }
-    else $('#form-error').innerHTML = alertBox('error', `Chưa đổi được mật khẩu: ${esc(e.message)}`);
+    if (e.status === 401) { setFieldError('cp', t('The current password is wrong.')); $('#cp').select(); }
+    else $('#form-error').innerHTML = alertBox('error', t('Could not change the password: {err}', { err: esc(e.message) }));
   }
 }
 async function onWifiChange() {
   const choice = readWifiChoice();
   if (!choice) return;
   const btn = $('#dlg [form=wifi-form]');
-  setBusy(btn, true, 'Đang kết nối…');
+  setBusy(btn, true, t('Connecting…'));
   try {
     await api('POST', '/api/wifi', choice);
   } catch (e) {
     setBusy(btn, false);
-    S.wifi.error = `Chưa gửi được thông tin WiFi: ${e.message}`;
+    S.wifi.error = t('Could not send the WiFi settings: {err}', { err: e.message });
     renderWifiPicker();
     return;
   }
   $('#dlg').close();
-  toast(`Gateway đang chuyển sang mạng “${choice.ssid}”. Nếu máy này không cùng mạng đó, trang sẽ mất kết nối.`);
+  toast(t('The gateway is switching to “{ssid}”. If this computer is not on that network, the page will lose its connection.', { ssid: choice.ssid }));
 }
 
 async function onDeviceRename() {
   const ieee = S.dialogArg;
   const name = $('#dev-name').value.trim();
-  if (new TextEncoder().encode(name).length > 31) { setFieldError('dev-name', 'Tên quá dài, bớt vài chữ.'); $('#dev-name').focus(); return; }
+  if (new TextEncoder().encode(name).length > 31) { setFieldError('dev-name', t('Name too long, shorten it a bit.')); $('#dev-name').focus(); return; }
   const btn = $('#dlg [form=device-form]');
-  setBusy(btn, true, 'Đang lưu…');
+  setBusy(btn, true, t('Saving…'));
   try {
     await api('POST', '/api/devices/name', { ieee, name });
     const d = (S.devices || []).find((x) => x.ieee === ieee);
     if (d) d.name = name;
     $('#dlg').close();
     renderApp();
-    toast(name ? `Đã đổi tên thành “${name}”` : 'Đã xoá tên, dùng lại tên model');
+    toast(name ? t('Renamed to “{name}”', { name }) : t('Name cleared, using the model name'));
   } catch (e) {
     setBusy(btn, false);
-    $('#form-error').innerHTML = alertBox('error', `Chưa lưu được tên: ${esc(e.message)}`);
+    $('#form-error').innerHTML = alertBox('error', t('Could not save the name: {err}', { err: esc(e.message) }));
   }
 }
 
-/* ---------- Bật/tắt ---------- */
+/* ---------- On/off ---------- */
 function findEp(ieee, ep) {
   const d = (S.devices || []).find((x) => x.ieee === ieee);
   return { d, e: d?.endpoints?.find((x) => x.ep === ep) };
@@ -1314,7 +1321,7 @@ function findEp(ieee, ep) {
 function redrawSwitches() {
   if (S.dialog === 'device') refreshDeviceLive(); else if (!S.dialog) renderApp();
 }
-// Đổi nút gạt ngay khi bấm; thiết bị báo lỗi (hoặc không trả lời 3 giây, báo qua WebSocket) thì trả về như cũ
+// Flip the switch immediately on click; if the device reports an error (or doesn't answer in 3 s, reported via WebSocket), revert it
 async function toggleOnOff(ieee, ep) {
   const { d, e } = findEp(ieee, ep);
   const key = `${ieee}/${ep}`;
@@ -1325,7 +1332,7 @@ async function toggleOnOff(ieee, ep) {
   redrawSwitches();
   try {
     await api('POST', '/api/devices/onoff', { ieee, ep, state: want ? 'on' : 'off' });
-    // Mất WebSocket thì không nhận được kết quả: thôi chờ, lấy lại trạng thái thật từ gateway
+    // Without the WebSocket we never get the result: stop waiting and reload the real state from the gateway
     setTimeout(() => { if (S.pending.get(key)?.want === want) { S.pending.delete(key); loadDevices(); } }, 8000);
   } catch (err) {
     onoffDone(key, false, err.message, d);
@@ -1339,12 +1346,12 @@ function onoffDone(key, ok, error, dev) {
   const { d, e } = findEp(ieee, Number(ep));
   if (!ok && e) {
     e.on = p.prev;
-    toast(`${devName(d || dev)}: ${error || 'chưa bật/tắt được'}`, 'err');
+    toast(`${devName(d || dev)}: ${error || t('could not switch on/off')}`, 'err');
   }
   redrawSwitches();
 }
 
-/* ---------- Sự kiện chung ---------- */
+/* ---------- Global events ---------- */
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-action]');
   if (!btn || btn.disabled) return;
@@ -1366,7 +1373,7 @@ document.addEventListener('change', (e) => {
   if (e.target.id === 'ota-file') onOtaFile(e.target);
 });
 document.addEventListener('input', (e) => {
-  // Trường đã báo lỗi: gõ lại thì gỡ lỗi ngay
+  // Field showing an error: clear it as soon as the user types
   if (e.target.getAttribute('aria-invalid') === 'true') setFieldError(e.target.id, '');
 });
 window.addEventListener('hashchange', () => {
@@ -1375,7 +1382,7 @@ window.addEventListener('hashchange', () => {
   if (S.session?.authenticated && !S.session.setup_required) { renderApp(); window.scrollTo(0, 0); if (S.route === 'network') loadMap(); }
 });
 
-/* ---------- Đồng hồ đếm ngược ghép ---------- */
+/* ---------- Pairing countdown ---------- */
 setInterval(() => {
   if (!S.permitUntil) return;
   const left = permitLeft();
@@ -1402,15 +1409,15 @@ function connectWs() {
       if (z) {
         z.recent_joins = [{ short_addr: ev.short_addr, ieee: ev.ieee, ago_s: 0 }, ...(z.recent_joins || []).filter((j) => j.short_addr !== ev.short_addr)];
       }
-      toast(`Thiết bị ${hex4(ev.short_addr)} đã vào mạng`);
+      toast(t('Device {addr} joined the network', { addr: hex4(ev.short_addr) }));
       renderApp(); refreshPairDialog();
     } else if (ev.type === 'devices') {
       loadDevices();
     } else if (ev.type === 'onoff_result') {
-      onoffDone(`${ev.ieee}/${ev.ep}`, ev.ok, ev.error);
+      onoffDone(`${ev.ieee}/${ev.ep}`, ev.ok, tServer(ev.error));
     } else if (ev.type === 'map') {
       loadMap();
-      if (!S.map?.scanning) loadDevices(); // quét xong: sóng từng thiết bị đã cập nhật
+      if (!S.map?.scanning) loadDevices(); // scan finished: per-device signal has been updated
     } else if (ev.type === 'wifi' && S.status) {
       S.status.wifi = ev.wifi; if (S.route === 'settings') renderApp();
     }
@@ -1418,7 +1425,7 @@ function connectWs() {
   ws.onclose = () => { if (S.session?.authenticated) wsTimer = setTimeout(connectWs, 3000); };
 }
 
-/* ---------- Tải thiết bị / bản đồ ---------- */
+/* ---------- Load devices / map ---------- */
 let devLoading = false, mapLoading = false;
 async function loadDevices() {
   if (devLoading || S.status?.zigbee?.state !== 'running') return;
@@ -1426,7 +1433,7 @@ async function loadDevices() {
   try {
     const r = await api('GET', '/api/devices');
     S.devices = r.devices || []; S.devicesError = '';
-    // Lệnh còn đang chờ: giữ trạng thái vừa bấm, gateway chỉ đổi khi thiết bị trả lời
+    // Commands still pending: keep the state just clicked; the gateway only changes it when the device answers
     for (const [key, p] of S.pending) {
       const [ieee, ep] = key.split('/');
       const { e } = findEp(ieee, Number(ep));
@@ -1434,7 +1441,7 @@ async function loadDevices() {
     }
   } catch (e) { S.devicesError = e.message; }
   devLoading = false;
-  if (S.dialog === 'device') { refreshDeviceLive(); return; } // không vẽ lại cả hộp thoại khi đang sửa tên
+  if (S.dialog === 'device') { refreshDeviceLive(); return; } // don't redraw the whole dialog while the name is being edited
   if (!S.setupFlow && S.session?.authenticated) renderApp();
 }
 async function loadMap() {
@@ -1446,7 +1453,7 @@ async function loadMap() {
   if (S.map?.scanning) setTimeout(loadMap, 3000);
 }
 
-/* ---------- Tải trạng thái định kỳ ---------- */
+/* ---------- Periodic status polling ---------- */
 let pollTimer = null;
 async function poll() {
   clearTimeout(pollTimer);
@@ -1467,7 +1474,19 @@ async function poll() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 
-/* ---------- Khởi động ---------- */
+/* ---------- Language ---------- */
+// Switch the UI language and redraw the current screen in place
+function setLang(lang) {
+  if (!LANGS[lang] || lang === LANG) return;
+  applyLang(lang);
+  if (!S.session) return;
+  if (S.setupFlow) renderSetup();
+  else if (!S.session.authenticated) renderLogin();
+  else renderApp();
+  $('[data-action="set-lang"][aria-pressed="true"]')?.focus();
+}
+
+/* ---------- Startup ---------- */
 function startApp() {
   const r = location.hash.replace('#/', '');
   S.route = ROUTES[r] ? r : 'devices';
@@ -1484,10 +1503,13 @@ function render() {
   startApp();
 }
 (async function boot() {
+  applyLang(LANG);
+  const bootMsg = $('.boot');
+  if (bootMsg) bootMsg.textContent = t('Connecting to the gateway…');
   try {
     S.session = await api('GET', '/api/session');
   } catch (e) {
-    $('#app').innerHTML = `<main class="solo">${soloBrand()}<div class="card solo-card">${alertBox('error', 'Không kết nối được tới gateway. Kiểm tra máy đang cùng mạng WiFi với gateway rồi tải lại trang.')}<button class="btn btn-primary" onclick="location.reload()">${ic('refresh')}Tải lại</button></div></main>`;
+    $('#app').innerHTML = `<main class="solo">${soloHead()}<div class="card solo-card">${alertBox('error', t('Could not connect to the gateway. Check that this device is on the same WiFi network as the gateway, then reload the page.'))}<button class="btn btn-primary" onclick="location.reload()">${ic('refresh')}${t('Reload')}</button></div></main>`;
     return;
   }
   render();

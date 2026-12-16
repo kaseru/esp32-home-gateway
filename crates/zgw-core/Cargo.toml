@@ -3,7 +3,7 @@ name = "zgw-core"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
-description = "Logic thuần của gateway Zigbee (không gọi C): giải mã ZCL, thiết bị, định dạng lưu flash, DNS cài đặt"
+description = "Pure logic of the Zigbee gateway (no C calls): ZCL decoding, devices, flash storage format, setup DNS"
 publish = false
 
 [dependencies]

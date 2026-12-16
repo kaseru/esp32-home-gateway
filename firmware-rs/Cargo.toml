@@ -1,20 +1,20 @@
 [package]
-# Tên này thành tên project trong firmware. Trang web và OTA kiểm tra tên này,
-# nên phải trùng với bản C ("zigbee_gateway") để nạp qua lại được.
+# This becomes the project name in the firmware. The web page and OTA check this name,
+# so it must match the C build ("zigbee_gateway") to allow flashing back and forth.
 name = "zigbee_gateway"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
-description = "Gateway Zigbee chạy độc lập trên ESP32-C6, điều khiển qua web"
+description = "Standalone Zigbee gateway on ESP32-C6, controlled via the web"
 publish = false
 
 [[bin]]
 name = "zigbee_gateway"
-harness = false # không dùng test harness mặc định của cargo trên chip
+harness = false # cargo's default test harness is not used on the chip
 
 [profile.release]
 opt-level = "s"
-debug = true    # có symbol để đọc lỗi; không làm firmware nạp vào flash nặng thêm
+debug = true    # keep symbols for reading crashes; does not make the flashed firmware larger
 codegen-units = 1
 lto = "fat"
 
@@ -31,7 +31,7 @@ zgw-core = { path = "../crates/zgw-core" }
 [build-dependencies]
 embuild = "0.33"
 
-# Component ESP-IDF tải về qua IDF component manager.
+# ESP-IDF components fetched via the IDF component manager.
 [[package.metadata.esp-idf-sys.extra_components]]
 remote_component = { name = "espressif/esp-zigbee-lib", version = "~2.1.1" }
 bindings_header = "src/zb/bindings.h"

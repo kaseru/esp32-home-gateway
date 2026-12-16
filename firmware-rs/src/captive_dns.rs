@@ -1,4 +1,4 @@
-//! DNS giả cho WiFi cài đặt: mọi tên miền đều trỏ về 192.168.4.1 để điện thoại tự mở trang cài đặt.
+//! Fake DNS for setup WiFi: every domain resolves to 192.168.4.1 so phones open the setup page automatically.
 
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,13 +27,13 @@ pub fn start() {
                     }
                 }
             }
-            Err(e) => error!(target: TAG, "Không mở được cổng DNS: {e}"),
+            Err(e) => error!(target: TAG, "Could not open DNS port: {e}"),
         }
         ALIVE.store(false, Ordering::SeqCst);
     });
 }
 
-/// Task tự thoát trong ≤ 1 giây.
+/// The task exits on its own within 1 second.
 pub fn stop() {
     RUN.store(false, Ordering::SeqCst);
 }

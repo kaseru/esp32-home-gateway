@@ -1,5 +1,5 @@
-# Bảng phân vùng cho flash 16 MB.
-# nvs, otadata và hai vùng app giữ nguyên vị trí qua các lần đổi bảng: không mất cài đặt, mạng Zigbee và bản đang chạy.
+# Partition table for 16 MB flash.
+# nvs, otadata and the two app partitions keep their positions across table changes: settings, the Zigbee network and the running image are preserved.
 # Name,   Type, SubType,  Offset,   Size,  Flags
 nvs,      data, nvs,      0x9000,   128K,
 otadata,  data, ota,      0x29000,  8K,

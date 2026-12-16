@@ -1,9 +1,9 @@
 /*
- * Web server: phục vụ giao diện nhúng (web/), API JSON và WebSocket đẩy sự kiện.
+ * Web server: serves the embedded UI (web/), the JSON API and a WebSocket for pushing events.
  *
- * Bảo mật:
- *  - Mọi API trừ /api/session, /api/setup (chỉ khi chưa có mật khẩu), /api/login cần cookie phiên.
- *  - Mọi POST bắt buộc header X-Requested-With: trang web lạ không tự gửi được (chặn CSRF).
+ * Security:
+ *  - Every API except /api/session, /api/setup (only while no password is set) and /api/login needs a session cookie.
+ *  - Every POST requires the X-Requested-With header: foreign web pages cannot send it on their own (blocks CSRF).
  */
 
 #include <stdio.h>
@@ -45,7 +45,7 @@ static const char *TAG = "WEB";
 
 static httpd_handle_t s_server;
 
-/* ---------- Tiện ích ---------- */
+/* ---------- Helpers ---------- */
 static const char *status_line(int status)
 {
     switch (status) {
@@ -93,15 +93,15 @@ static bool is_authed(httpd_req_t *req)
     return get_token(req, token, sizeof(token)) && auth_session_valid(token);
 }
 
-/* Đọc thân JSON (≤ MAX_BODY byte). Trả NULL và đã gửi lỗi nếu hỏng. */
+/* Read the JSON body (≤ MAX_BODY bytes). Returns NULL, with the error already sent, on failure. */
 static cJSON *read_json(httpd_req_t *req)
 {
     if (httpd_req_get_hdr_value_len(req, "X-Requested-With") == 0) {
-        send_error(req, 403, "Thiếu header X-Requested-With");
+        send_error(req, 403, "Missing X-Requested-With header");
         return NULL;
     }
     if (req->content_len > MAX_BODY) {
-        send_error(req, 400, "Dữ liệu quá lớn");
+        send_error(req, 400, "Request body too large");
         return NULL;
     }
     char buf[MAX_BODY + 1];
@@ -109,14 +109,14 @@ static cJSON *read_json(httpd_req_t *req)
     while (got < (int)req->content_len) {
         int r = httpd_req_recv(req, buf + got, req->content_len - got);
         if (r <= 0) {
-            send_error(req, 400, "Không đọc được dữ liệu");
+            send_error(req, 400, "Could not read request body");
             return NULL;
         }
         got += r;
     }
     buf[got]    = 0;
     cJSON *json = got ? cJSON_Parse(buf) : cJSON_CreateObject();
-    if (!json) send_error(req, 400, "Dữ liệu không phải JSON");
+    if (!json) send_error(req, 400, "Request body is not JSON");
     return json;
 }
 
@@ -128,7 +128,7 @@ static const char *json_str(cJSON *o, const char *key)
 
 static esp_err_t set_session_cookie(httpd_req_t *req, const char *token, bool clear)
 {
-    static char cookie[128]; /* httpd giữ con trỏ tới lúc gửi xong phản hồi; server chạy 1 task nên dùng static được */
+    static char cookie[128]; /* httpd keeps the pointer until the response is sent; the server runs in 1 task so static is fine */
     if (clear) {
         snprintf(cookie, sizeof(cookie), COOKIE_NAME "=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
     } else {
@@ -139,10 +139,10 @@ static esp_err_t set_session_cookie(httpd_req_t *req, const char *token, bool cl
 
 #define REQUIRE_AUTH(req)                                     \
     do {                                                      \
-        if (!is_authed(req)) return send_error(req, 401, "Chưa đăng nhập"); \
+        if (!is_authed(req)) return send_error(req, 401, "Not logged in"); \
     } while (0)
 
-/* ---------- JSON trạng thái ---------- */
+/* ---------- Status JSON ---------- */
 static cJSON *wifi_json(void)
 {
     wifi_mgr_status_t w;
@@ -221,16 +221,16 @@ static esp_err_t h_setup(httpd_req_t *req)
     if (!in) return ESP_OK;
     if (auth_has_password()) {
         cJSON_Delete(in);
-        return send_error(req, 409, "Gateway đã có mật khẩu, hãy đăng nhập");
+        return send_error(req, 409, "Gateway already has a password, please log in");
     }
     const char *pw = json_str(in, "password");
     if (!pw || strlen(pw) < AUTH_MIN_PASSWORD || strlen(pw) > AUTH_MAX_PASSWORD) {
         cJSON_Delete(in);
-        return send_error(req, 400, "Mật khẩu cần 8–64 ký tự");
+        return send_error(req, 400, "Password must be 8–64 characters");
     }
     esp_err_t err = auth_set_password(pw);
     cJSON_Delete(in);
-    if (err != ESP_OK) return send_error(req, 500, "Không lưu được mật khẩu");
+    if (err != ESP_OK) return send_error(req, 500, "Could not save the password");
     char token[AUTH_TOKEN_LEN + 1];
     auth_session_create(token);
     set_session_cookie(req, token, false);
@@ -246,11 +246,11 @@ static esp_err_t h_login(httpd_req_t *req)
     cJSON_Delete(in);
     if (err == ESP_ERR_INVALID_STATE) {
         cJSON *o = cJSON_CreateObject();
-        cJSON_AddStringToObject(o, "error", "Nhập sai nhiều lần, chờ một lát rồi thử lại");
+        cJSON_AddStringToObject(o, "error", "Too many wrong attempts, wait a moment and try again");
         cJSON_AddNumberToObject(o, "retry_after", retry);
         return send_json(req, 429, o);
     }
-    if (err != ESP_OK) return send_error(req, 401, "Mật khẩu chưa đúng");
+    if (err != ESP_OK) return send_error(req, 401, "Wrong password");
     char token[AUTH_TOKEN_LEN + 1];
     auth_session_create(token);
     set_session_cookie(req, token, false);
@@ -278,21 +278,21 @@ static esp_err_t h_password(httpd_req_t *req)
     esp_err_t   err   = auth_check_password(cur, &retry);
     if (err == ESP_ERR_INVALID_STATE) {
         cJSON_Delete(in);
-        return send_error(req, 429, "Nhập sai nhiều lần, chờ một lát rồi thử lại");
+        return send_error(req, 429, "Too many wrong attempts, wait a moment and try again");
     }
     if (err != ESP_OK) {
         cJSON_Delete(in);
-        return send_error(req, 401, "Mật khẩu hiện tại chưa đúng");
+        return send_error(req, 401, "Current password is wrong");
     }
     if (!pw || strlen(pw) < AUTH_MIN_PASSWORD || strlen(pw) > AUTH_MAX_PASSWORD) {
         cJSON_Delete(in);
-        return send_error(req, 400, "Mật khẩu mới cần 8–64 ký tự");
+        return send_error(req, 400, "New password must be 8–64 characters");
     }
-    err = auth_set_password(pw); /* xóa mọi phiên cũ */
+    err = auth_set_password(pw); /* clears all old sessions */
     cJSON_Delete(in);
-    if (err != ESP_OK) return send_error(req, 500, "Không lưu được mật khẩu");
+    if (err != ESP_OK) return send_error(req, 500, "Could not save the password");
     char token[AUTH_TOKEN_LEN + 1];
-    auth_session_create(token); /* giữ đăng nhập cho trình duyệt đang đổi */
+    auth_session_create(token); /* keep the browser making the change logged in */
     set_session_cookie(req, token, false);
     return send_json(req, 200, NULL);
 }
@@ -351,7 +351,7 @@ static esp_err_t h_status(httpd_req_t *req)
     esp_flash_get_size(NULL, &flash);
     cJSON_AddNumberToObject(sys, "flash_size", flash);
     const esp_partition_t *run = esp_ota_get_running_partition();
-    static uint32_t        s_app_size; /* đọc cả ảnh firmware để đo nên chỉ làm một lần */
+    static uint32_t        s_app_size; /* measuring reads the whole firmware image, so do it only once */
     if (!s_app_size) {
         esp_partition_pos_t  pos = {.offset = run->address, .size = run->size};
         esp_image_metadata_t meta;
@@ -374,11 +374,11 @@ static esp_err_t h_wifi_scan(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
     wifi_ap_record_t *recs = calloc(MAX_SCAN, sizeof(wifi_ap_record_t));
-    if (!recs) return send_error(req, 500, "Hết bộ nhớ");
+    if (!recs) return send_error(req, 500, "Out of memory");
     int n = wifi_mgr_scan(recs, MAX_SCAN);
     if (n < 0) {
         free(recs);
-        return send_error(req, 503, "WiFi đang bận, thử lại sau vài giây");
+        return send_error(req, 503, "WiFi is busy, try again in a few seconds");
     }
     cJSON *o    = cJSON_CreateObject();
     cJSON *list = cJSON_AddArrayToObject(o, "networks");
@@ -401,8 +401,8 @@ static esp_err_t h_wifi_set(httpd_req_t *req)
     const char *ssid = json_str(in, "ssid"), *pw = json_str(in, "password");
     esp_err_t   err  = (ssid && ssid[0]) ? wifi_mgr_set_credentials(ssid, pw ? pw : "") : ESP_ERR_INVALID_ARG;
     cJSON_Delete(in);
-    if (err == ESP_ERR_INVALID_ARG) return send_error(req, 400, "Tên mạng hoặc mật khẩu WiFi không hợp lệ");
-    if (err != ESP_OK) return send_error(req, 500, "Không lưu được thông tin WiFi");
+    if (err == ESP_ERR_INVALID_ARG) return send_error(req, 400, "Invalid WiFi network name or password");
+    if (err != ESP_OK) return send_error(req, 500, "Could not save WiFi settings");
     return send_json(req, 202, NULL);
 }
 
@@ -414,10 +414,10 @@ static esp_err_t h_permit(httpd_req_t *req)
     cJSON *v   = cJSON_GetObjectItemCaseSensitive(in, "seconds");
     int    sec = cJSON_IsNumber(v) ? v->valueint : -1;
     cJSON_Delete(in);
-    if (sec < 0 || sec > 254) return send_error(req, 400, "Thời gian ghép phải từ 0 đến 254 giây");
+    if (sec < 0 || sec > 254) return send_error(req, 400, "Pairing time must be 0 to 254 seconds");
     esp_err_t err = zb_gateway_permit_join((uint8_t)sec);
-    if (err == ESP_ERR_INVALID_STATE) return send_error(req, 503, "Zigbee chưa sẵn sàng");
-    if (err != ESP_OK) return send_error(req, 500, "Zigbee không nhận lệnh");
+    if (err == ESP_ERR_INVALID_STATE) return send_error(req, 503, "Zigbee is not ready");
+    if (err != ESP_OK) return send_error(req, 500, "Zigbee did not accept the command");
     zb_gateway_info_t *z = malloc(sizeof(*z));
     cJSON             *o = cJSON_CreateObject();
     if (z) {
@@ -429,14 +429,14 @@ static esp_err_t h_permit(httpd_req_t *req)
     return send_json(req, 200, o);
 }
 
-/* ---------- Thiết bị và bản đồ sóng ---------- */
+/* ---------- Devices and signal map ---------- */
 static bool parse_eui64(const char *s, uint8_t le[8])
 {
     unsigned b[8];
     if (!s || sscanf(s, "%2x:%2x:%2x:%2x:%2x:%2x:%2x:%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6], &b[7]) != 8) {
         return false;
     }
-    for (int i = 0; i < 8; i++) le[i] = (uint8_t)b[7 - i]; /* chuỗi viết byte cao trước */
+    for (int i = 0; i < 8; i++) le[i] = (uint8_t)b[7 - i]; /* the string has the most significant byte first */
     return true;
 }
 
@@ -454,7 +454,7 @@ static esp_err_t h_devices(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
     zb_device_t *devs = malloc(ZB_DEV_MAX * sizeof(zb_device_t));
-    if (!devs) return send_error(req, 500, "Thiếu bộ nhớ");
+    if (!devs) return send_error(req, 500, "Out of memory");
     size_t  n   = zb_devices_snapshot(devs, ZB_DEV_MAX);
     int64_t now = esp_timer_get_time();
     cJSON  *o   = cJSON_CreateObject();
@@ -462,7 +462,7 @@ static esp_err_t h_devices(httpd_req_t *req)
     char    buf[24];
     for (size_t i = 0; i < n; i++) {
         const zb_device_t *d = &devs[i];
-        if (d->short_addr == 0xFFFF) continue; /* đã rời mạng / đổi địa chỉ */
+        if (d->short_addr == 0xFFFF) continue; /* left the network / changed address */
         cJSON *j = cJSON_CreateObject();
         sys_format_eui64(d->ieee, buf, sizeof(buf));
         cJSON_AddStringToObject(j, "ieee", buf);
@@ -491,7 +491,7 @@ static esp_err_t h_devices(httpd_req_t *req)
         } else {
             cJSON_AddNullToObject(j, "sensor");
         }
-        /* Endpoint, cluster và trạng thái bật/tắt (công tắc, ổ cắm) */
+        /* Endpoints, clusters and on/off state (switches, plugs) */
         if (d->eps_done) {
             cJSON *eps = cJSON_AddArrayToObject(j, "endpoints");
             for (int k = 0; k < d->ep_count; k++) {
@@ -530,12 +530,12 @@ static esp_err_t h_devices(httpd_req_t *req)
     return send_json(req, 200, o);
 }
 
-/* Gói ZCL nhận gần đây, để gỡ lỗi thiết bị lạ qua WiFi */
+/* Recently received ZCL frames, for debugging unknown devices over WiFi */
 static esp_err_t h_frames(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
     zb_frame_t *fr = malloc(ZB_FRAME_LOG * sizeof(zb_frame_t));
-    if (!fr) return send_error(req, 500, "Thiếu bộ nhớ");
+    if (!fr) return send_error(req, 500, "Out of memory");
     size_t  n   = zb_devices_get_frames(fr, ZB_FRAME_LOG);
     int64_t now = esp_timer_get_time();
     cJSON  *o   = cJSON_CreateObject();
@@ -574,21 +574,21 @@ static esp_err_t h_device_name(httpd_req_t *req)
     bool        long_name = ok && strlen(name) >= 32;
     char        clean[32] = "";
     if (ok && !long_name) {
-        while (*name == ' ') name++; /* bỏ khoảng trắng đầu/cuối */
+        while (*name == ' ') name++; /* trim leading/trailing spaces */
         strlcpy(clean, name, sizeof(clean));
         for (int i = (int)strlen(clean) - 1; i >= 0 && clean[i] == ' '; i--) clean[i] = 0;
     }
     cJSON_Delete(in);
-    if (!ok) return send_error(req, 400, "Thiếu thiết bị hoặc tên");
-    if (long_name) return send_error(req, 400, "Tên quá dài, tối đa khoảng 15 chữ có dấu");
+    if (!ok) return send_error(req, 400, "Missing device or name");
+    if (long_name) return send_error(req, 400, "Name too long (max 31 bytes)");
     esp_err_t err = zb_devices_rename(ieee, clean);
-    if (err == ESP_ERR_NOT_FOUND) return send_error(req, 404, "Không tìm thấy thiết bị này");
-    if (err != ESP_OK) return send_error(req, 400, "Tên không hợp lệ");
+    if (err == ESP_ERR_NOT_FOUND) return send_error(req, 404, "Device not found");
+    if (err != ESP_OK) return send_error(req, 400, "Invalid name");
     return send_json(req, 200, cJSON_CreateObject());
 }
 
-/* Bật / tắt / đảo một endpoint. Trả về ngay; kết quả (hoặc lỗi "Thiết bị không trả lời" sau 3 giây) đẩy qua
- * WebSocket sự kiện onoff_result, vì web server chỉ có một task, chờ ở đây sẽ treo mọi trang đang mở. */
+/* Turn an endpoint on / off / toggle it. Returns immediately; the result (or the error "Device did not respond" after 3 seconds)
+ * is pushed as the WebSocket event onoff_result, because the web server has only one task and waiting here would block every open page. */
 static esp_err_t h_device_onoff(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
@@ -603,14 +603,14 @@ static esp_err_t h_device_onoff(httpd_req_t *req)
               epv->valueint <= 240 && cmd >= 0;
     int ep = ok ? epv->valueint : 0;
     cJSON_Delete(in);
-    if (!ok) return send_error(req, 400, "Thiếu thiết bị, endpoint hoặc lệnh (on, off, toggle)");
-    if (!zigbee_running()) return send_error(req, 503, "Zigbee chưa sẵn sàng");
+    if (!ok) return send_error(req, 400, "Missing device, endpoint or command (on, off, toggle)");
+    if (!zigbee_running()) return send_error(req, 503, "Zigbee is not ready");
     esp_err_t err = zb_devices_onoff(ieee, (uint8_t)ep, (zb_onoff_cmd_t)cmd);
-    if (err == ESP_ERR_NOT_FOUND) return send_error(req, 404, "Không tìm thấy thiết bị này");
-    if (err == ESP_ERR_NOT_SUPPORTED) return send_error(req, 400, "Nút này không bật/tắt được");
-    if (err == ESP_ERR_NO_MEM) return send_error(req, 503, "Đang chờ thiết bị trả lời các lệnh trước, thử lại sau vài giây");
-    if (err == ESP_ERR_TIMEOUT) return send_error(req, 503, "Zigbee đang bận, thử lại sau vài giây");
-    if (err != ESP_OK) return send_error(req, 500, "Zigbee không gửi được lệnh");
+    if (err == ESP_ERR_NOT_FOUND) return send_error(req, 404, "Device not found");
+    if (err == ESP_ERR_NOT_SUPPORTED) return send_error(req, 400, "This endpoint cannot be switched on/off");
+    if (err == ESP_ERR_NO_MEM) return send_error(req, 503, "Waiting for the device to answer earlier commands, try again in a few seconds");
+    if (err == ESP_ERR_TIMEOUT) return send_error(req, 503, "Zigbee is busy, try again in a few seconds");
+    if (err != ESP_OK) return send_error(req, 500, "Zigbee could not send the command");
     return send_json(req, 202, cJSON_CreateObject());
 }
 
@@ -618,7 +618,7 @@ static esp_err_t h_map(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
     zb_link_t *links = malloc(ZB_LINK_MAX * sizeof(zb_link_t));
-    if (!links) return send_error(req, 500, "Thiếu bộ nhớ");
+    if (!links) return send_error(req, 500, "Out of memory");
     zb_map_info_t info;
     size_t        n = zb_devices_get_map(links, ZB_LINK_MAX, &info);
     cJSON        *o = cJSON_CreateObject();
@@ -643,8 +643,8 @@ static esp_err_t h_map(httpd_req_t *req)
 static esp_err_t h_map_scan(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
-    if (!zigbee_running()) return send_error(req, 503, "Zigbee chưa sẵn sàng");
-    if (zb_devices_scan_map() != ESP_OK) return send_error(req, 503, "Zigbee đang bận, thử lại sau vài giây");
+    if (!zigbee_running()) return send_error(req, 503, "Zigbee is not ready");
+    if (zb_devices_scan_map() != ESP_OK) return send_error(req, 503, "Zigbee is busy, try again in a few seconds");
     return send_json(req, 202, cJSON_CreateObject());
 }
 
@@ -659,36 +659,36 @@ static void schedule_restart(int ms)
     esp_timer_start_once(t, (uint64_t)ms * 1000);
 }
 
-/* Nhận file firmware (thân request là nội dung file .bin), ghi vào phân vùng OTA còn lại rồi khởi động lại. */
+/* Receive a firmware file (the request body is the .bin content), write it to the other OTA partition, then restart. */
 static esp_err_t h_ota(httpd_req_t *req)
 {
     REQUIRE_AUTH(req);
-    if (httpd_req_get_hdr_value_len(req, "X-Requested-With") == 0) return send_error(req, 403, "Thiếu header X-Requested-With");
+    if (httpd_req_get_hdr_value_len(req, "X-Requested-With") == 0) return send_error(req, 403, "Missing X-Requested-With header");
     char err[96] = "";
     if (ota_mgr_begin(req->content_len, err, sizeof(err)) != ESP_OK) return send_error(req, 400, err);
     char  *buf  = malloc(4096);
     size_t left = req->content_len;
     if (!buf) {
         ota_mgr_abort();
-        return send_error(req, 500, "Thiếu bộ nhớ");
+        return send_error(req, 500, "Out of memory");
     }
     int64_t t0       = esp_timer_get_time();
     int     timeouts = 0;
     while (left) {
         int r = httpd_req_recv(req, buf, left < 4096 ? left : 4096);
-        /* Mạng chậm thì chờ thêm, nhưng máy gửi bỏ đi giữa chừng thì phải thôi, không là kẹt cả web server */
+        /* Wait longer on a slow network, but give up if the sender goes away midway, otherwise the whole web server is stuck */
         if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) continue;
         if (r > 0) timeouts = 0;
         if (r <= 0) {
             free(buf);
             ota_mgr_abort();
-            ESP_LOGW(TAG, "Mất kết nối khi đang nhận firmware");
+            ESP_LOGW(TAG, "Connection lost while receiving firmware");
             return ESP_FAIL;
         }
         if (ota_mgr_write(buf, r, err, sizeof(err)) != ESP_OK) {
             free(buf);
             ota_mgr_abort();
-            /* Bỏ phần còn lại để trình duyệt nhận được thông báo lỗi */
+            /* Drop the rest so the browser receives the error message */
             httpd_resp_set_hdr(req, "Connection", "close");
             return send_error(req, 400, err);
         }
@@ -696,7 +696,7 @@ static esp_err_t h_ota(httpd_req_t *req)
     }
     free(buf);
     if (ota_mgr_end(err, sizeof(err)) != ESP_OK) return send_error(req, 400, err);
-    ESP_LOGW(TAG, "Nhận firmware xong sau %lld ms, khởi động lại để chạy bản mới", (esp_timer_get_time() - t0) / 1000);
+    ESP_LOGW(TAG, "Firmware received in %lld ms, restarting to run the new image", (esp_timer_get_time() - t0) / 1000);
     schedule_restart(1000);
     return send_json(req, 200, cJSON_CreateObject());
 }
@@ -707,7 +707,7 @@ static esp_err_t h_reboot(httpd_req_t *req)
     cJSON *in = read_json(req);
     if (!in) return ESP_OK;
     cJSON_Delete(in);
-    ESP_LOGW(TAG, "Khởi động lại theo yêu cầu từ web");
+    ESP_LOGW(TAG, "Restarting on request from the web");
     schedule_restart(800);
     return send_json(req, 202, NULL);
 }
@@ -716,11 +716,11 @@ static esp_err_t h_reboot(httpd_req_t *req)
 static esp_err_t h_ws(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
-        /* Bắt tay: chỉ nhận trình duyệt đã đăng nhập */
+        /* Handshake: accept only logged-in browsers */
         if (!is_authed(req)) return ESP_FAIL;
         return ESP_OK;
     }
-    /* Đọc và bỏ khung trình duyệt gửi lên (không dùng) */
+    /* Read and discard frames sent by the browser (unused) */
     httpd_ws_frame_t f = {0};
     if (httpd_ws_recv_frame(req, &f, 0) != ESP_OK) return ESP_FAIL;
     if (f.len && f.len < 256) {
@@ -767,7 +767,7 @@ static void on_wifi_change(void)
     }
 }
 
-/* ---------- File giao diện ---------- */
+/* ---------- UI files ---------- */
 static const web_file_t *find_file(const char *uri)
 {
     char path[64];
@@ -789,12 +789,12 @@ static esp_err_t h_static(httpd_req_t *req)
         wifi_mgr_status_t w;
         wifi_mgr_get_status(&w);
         if (w.ap_active) {
-            /* WiFi cài đặt: mọi đường dẫn lạ (điện thoại kiểm tra captive portal) chuyển về trang chính */
+            /* Setup WiFi: every unknown path (phones probing for a captive portal) redirects to the main page */
             httpd_resp_set_status(req, "302 Found");
             httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
             return httpd_resp_send(req, NULL, 0);
         }
-        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Không có trang này");
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Page not found");
         return ESP_OK;
     }
     char inm[24];
@@ -809,7 +809,7 @@ static esp_err_t h_static(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)f->data, f->len);
 }
 
-/* ---------- Khởi động ---------- */
+/* ---------- Startup ---------- */
 esp_err_t web_server_start(void)
 {
     httpd_config_t cfg   = HTTPD_DEFAULT_CONFIG();
@@ -817,9 +817,9 @@ esp_err_t web_server_start(void)
     cfg.uri_match_fn     = httpd_uri_match_wildcard;
     cfg.lru_purge_enable = true;
     cfg.stack_size       = 8192;
-    cfg.recv_wait_timeout = 15; /* tải firmware: flash xoá chậm có lúc làm chậm việc đọc socket */
+    cfg.recv_wait_timeout = 15; /* firmware upload: slow flash erases sometimes delay socket reads */
     cfg.max_open_sockets = 8;
-    ESP_RETURN_ON_ERROR(httpd_start(&s_server, &cfg), TAG, "Không mở được web server");
+    ESP_RETURN_ON_ERROR(httpd_start(&s_server, &cfg), TAG, "Could not start web server");
 
     const httpd_uri_t uris[] = {
         {.uri = "/api/session", .method = HTTP_GET, .handler = h_session},
@@ -848,6 +848,6 @@ esp_err_t web_server_start(void)
 
     zb_gateway_set_event_cb(web_server_broadcast);
     wifi_mgr_set_change_cb(on_wifi_change);
-    ESP_LOGI(TAG, "Web server chạy ở cổng 80 (%u file giao diện)", (unsigned)web_files_count);
+    ESP_LOGI(TAG, "Web server running on port 80 (%u UI files)", (unsigned)web_files_count);
     return ESP_OK;
 }
