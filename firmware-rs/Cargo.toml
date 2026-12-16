@@ -1,0 +1,30 @@
+[package]
+# Tên này thành tên project trong firmware. Trang web và OTA kiểm tra tên này,
+# nên phải trùng với bản C ("zigbee_gateway") để nạp qua lại được.
+name = "zigbee_gateway"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Gateway Zigbee chạy độc lập trên ESP32-C6, điều khiển qua web"
+publish = false
+
+[[bin]]
+name = "zigbee_gateway"
+harness = false # không dùng test harness mặc định của cargo trên chip
+
+[profile.release]
+opt-level = "s"
+debug = true    # có symbol để đọc lỗi; không làm firmware nạp vào flash nặng thêm
+codegen-units = 1
+lto = "fat"
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+log = "0.4"
+esp-idf-svc = { version = "0.54", features = ["experimental"] }
+
+[build-dependencies]
+embuild = "0.33"

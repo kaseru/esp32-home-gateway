@@ -50,6 +50,19 @@ Mở cổng serial sẽ reset mạch. Khi cắm USB vào máy tính mà không m
 khi dùng thật thì cắm sạc điện thoại; khi gỡ lỗi thì giữ cổng mở (monitor). Nên chạy thêm `stty -F /dev/ttyACM0 -hupcl`
 sau mỗi lần cắm lại.
 
+### Bản Rust (đang chuyển, xem `plans/RUST_PORT_PLAN.md`)
+
+`firmware-rs/` là bản Rust đang viết dần, chưa dùng thay bản C được. Dùng chung bảng phân vùng và NVS với bản C, nên
+nạp qua lại không mất cài đặt hay mạng Zigbee. Cần toolchain `esp` cài bằng `espup` và ESP-IDF v5.5.1 ở `~/esp/esp-idf`.
+
+```bash
+cd firmware-rs
+tools/build.sh          # ra build/zigbee_gateway.bin (tên project giống bản C, OTA nhận được)
+tools/flash.sh          # nạp USB: bootloader, bảng phân vùng, otadata, app vào ota_0
+```
+
+Quay lại bản C: `cd firmware && idf.py -p /dev/ttyACM0 flash`.
+
 ## Cài đặt gateway (trên web)
 
 1. Cấp điện cho mạch. Mạch chưa có WiFi nhà thì phát WiFi mở `ZGW-xxxx` (4 ký tự cuối địa chỉ MAC). Lúc này Zigbee tạm

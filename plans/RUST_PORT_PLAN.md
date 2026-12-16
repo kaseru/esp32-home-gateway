@@ -48,7 +48,7 @@ ghép không phải ghép lại, cài đặt WiFi và mật khẩu web giữ ngu
 
 ## Các giai đoạn
 
-### 0. Gọn bảng phân vùng (làm trên bản C)
+### 0. Gọn bảng phân vùng (làm trên bản C) (xong 2026-12-16)
 
 **Việc làm:** bỏ vùng `www` (web đã gói trong firmware) và vùng `zb_fct` (thư viện Zigbee lưu vào `nvs`, không dùng
 vùng này). Giữ `nvs` 128 KB vì mạng Zigbee và danh sách thiết bị lưu ở đây. Giữ `coredump` để đọc lỗi khi mạch bị
@@ -58,7 +58,7 @@ và hai vùng firmware giữ nguyên vị trí để không mất dữ liệu v�
 **Cách kiểm tra:** nạp USB toàn bộ (bảng phân vùng và firmware). Sau khi khởi động: WiFi tự vào, đăng nhập web bằng
 mật khẩu cũ, mọi thiết bị đã ghép còn đủ, cảm biến vẫn báo số. Nạp tiếp một bản qua web OTA thành công.
 
-### 1. Khung Rust chạy được trên C6
+### 1. Khung Rust chạy được trên C6 (xong 2026-12-16)
 
 **Việc làm:** tạo project Rust trong `firmware-rs/` cho ESP32-C6 trên ESP-IDF v5.5.1, dùng `esp-idf-svc`. Dùng chung
 bảng phân vùng và các dòng sdkconfig của bản C. Có script build và script nạp. Firmware chỉ in log khởi động và đọc

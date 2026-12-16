@@ -1,0 +1,34 @@
+# Giữ giống firmware/sdkconfig.defaults (bản C) để hai bản chạy như nhau.
+# Bảng phân vùng không đặt ở đây: esp-idf-sys bỏ qua CONFIG_PARTITION_TABLE_CUSTOM,
+# tools/build.sh tự sinh partition-table.bin từ ../firmware/partitions.csv.
+
+# Chip và flash
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
+
+# Stack: Rust std dùng stack nhiều hơn C một chút
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=4096
+
+# Console qua UART0 (cổng UART trên mạch)
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+
+# Ghi lỗi crash vào flash để đọc lại sau
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+
+# Web server: WebSocket, header dài (cookie), nhiều kết nối hơn
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_HTTPD_MAX_URI_LEN=512
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# WiFi và Zigbee dùng chung radio
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# Cập nhật firmware qua web: tự quay về bản cũ nếu bản mới không chạy ổn
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Đo % CPU theo task
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

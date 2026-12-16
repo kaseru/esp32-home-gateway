@@ -1,0 +1,15 @@
+[build]
+target = "riscv32imac-esp-espidf"
+
+[target.riscv32imac-esp-espidf]
+linker = "ldproxy"
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32c6"
+# Chỉ dùng khi chưa có IDF_PATH (tools/env.sh trỏ vào ESP-IDF trên máy).
+ESP_IDF_VERSION = "v5.5.1"
+ESP_IDF_SDKCONFIG_DEFAULTS = "sdkconfig.defaults"
