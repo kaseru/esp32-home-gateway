@@ -3,6 +3,8 @@
 //! - Every start (power plugged in or restart): 3 green blinks, so you can see the board has power and the firmware runs.
 //! - Then, depending on the mode chosen on the web: dark (default), status colours, or fully off (no boot blinks either).
 //! - "Find the board" on the web blinks white quickly for a few seconds, whatever the mode.
+//! - Optional traffic blink (off by default, its own switch on the web): a short flash each time the gateway receives
+//!   or sends a Zigbee packet, in a colour chosen for each direction. Works in every mode, after the boot blinks.
 
 pub type Rgb = (u8, u8, u8);
 
@@ -79,6 +81,69 @@ impl Level {
     }
 }
 
+/// Traffic blink: one flash lasts this long...
+pub const FLASH_MS: u64 = 80;
+/// ...and a new one starts at most this often, so busy traffic still shows as separate blinks instead of a steady light.
+pub const FLASH_GAP_MS: u64 = 200;
+
+pub const DEFAULT_RX: Rgb = (0, 200, 255); // cyan
+pub const DEFAULT_TX: Rgb = (180, 0, 255); // purple
+
+/// Everything chosen on the web.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Settings {
+    pub mode: Mode,
+    pub level: Level,
+    /// Flash on each Zigbee packet
+    pub activity: bool,
+    /// Flash colour for a received packet
+    pub rx: Rgb,
+    /// Flash colour for a sent packet
+    pub tx: Rgb,
+}
+
+impl Settings {
+    pub const DEFAULT: Settings =
+        Settings { mode: Mode::DEFAULT, level: Level::DEFAULT, activity: false, rx: DEFAULT_RX, tx: DEFAULT_TX };
+}
+
+/// Colour as `#rrggbb`.
+pub fn to_hex((r, g, b): Rgb) -> String {
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Parse `#rrggbb` (the `#` is optional).
+pub fn parse_hex(s: &str) -> Option<Rgb> {
+    let h = s.strip_prefix('#').unwrap_or(s);
+    if h.len() != 6 || !h.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+    Some((byte(0)?, byte(2)?, byte(4)?))
+}
+
+/// Packed as 0x00RRGGBB, for storage.
+pub fn to_u32((r, g, b): Rgb) -> u32 {
+    (r as u32) << 16 | (g as u32) << 8 | b as u32
+}
+
+pub fn from_u32(v: u32) -> Rgb {
+    ((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// Last traffic flash: when it started and which way the packet went.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Flash {
+    pub ms: u64,
+    /// true = received, false = sent
+    pub rx: bool,
+}
+
+/// Whether a packet at `now_ms` starts a new flash, given the last one. Packets closer than `FLASH_GAP_MS` are folded in.
+pub fn starts_flash(last: Option<Flash>, now_ms: u64) -> bool {
+    last.is_none_or(|f| now_ms.saturating_sub(f.ms) >= FLASH_GAP_MS)
+}
+
 /// What the gateway is doing right now.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Inputs {
@@ -92,6 +157,8 @@ pub struct Inputs {
     pub wifi_ok: bool,
     /// Pairing is open
     pub permit: bool,
+    /// Last traffic flash (same clock as `ms`)
+    pub flash: Option<Flash>,
 }
 
 /// `on_ms` on, then off for the rest of `period_ms`.
@@ -109,12 +176,13 @@ fn scale((r, g, b): Rgb, pct: u16) -> Rgb {
 }
 
 /// Colour to show now (already dimmed to the chosen brightness).
-pub fn color(mode: Mode, level: Level, i: &Inputs) -> Rgb {
+pub fn color(s: &Settings, i: &Inputs) -> Rgb {
+    let (mode, level) = (s.mode, s.level);
     if i.identify {
         // Always at least medium brightness, so the board can be spotted
         return scale(blink(i.ms, 120, 240, WHITE), level.pct().max(Level::Medium.pct()));
     }
-    let c = match mode {
+    let base = match mode {
         Mode::Off => BLACK,
         _ if i.ms < BOOT_MS => blink(i.ms, BOOT_PERIOD_MS / 2, BOOT_PERIOD_MS, GREEN),
         Mode::Boot => BLACK,
@@ -122,6 +190,14 @@ pub fn color(mode: Mode, level: Level, i: &Inputs) -> Rgb {
         Mode::Status if !i.wifi_ok => blink(i.ms, 500, 2000, RED),
         Mode::Status if i.permit => blink(i.ms, 500, 1000, BLUE),
         Mode::Status => GREEN,
+    };
+    let c = match i.flash {
+        Some(f) if s.activity && i.ms >= BOOT_MS && i.ms.saturating_sub(f.ms) < FLASH_MS => {
+            let fc = if f.rx { s.rx } else { s.tx };
+            // Same colour as the light already shows: dip to dark instead, so the flash is still visible
+            if fc == base { BLACK } else { fc }
+        }
+        _ => base,
     };
     scale(c, level.pct())
 }
@@ -132,6 +208,56 @@ mod tests {
 
     fn at(ms: u64) -> Inputs {
         Inputs { ms, wifi_ok: true, ..Default::default() }
+    }
+
+    fn color(mode: Mode, level: Level, i: &Inputs) -> Rgb {
+        super::color(&Settings { mode, level, ..Settings::DEFAULT }, i)
+    }
+
+    fn act(mode: Mode) -> Settings {
+        Settings { mode, level: Level::High, activity: true, ..Settings::DEFAULT }
+    }
+
+    #[test]
+    fn traffic_flash_uses_direction_colour_and_ends() {
+        let s = act(Mode::Boot);
+        let rx = Inputs { flash: Some(Flash { ms: 5000, rx: true }), ..at(5000) };
+        let tx = Inputs { flash: Some(Flash { ms: 5000, rx: false }), ..at(5040) };
+        assert_eq!(super::color(&s, &rx), DEFAULT_RX);
+        assert_eq!(super::color(&s, &tx), DEFAULT_TX);
+        assert_eq!(super::color(&s, &Inputs { flash: rx.flash, ..at(5000 + FLASH_MS) }), BLACK);
+        // Switched off: no flash
+        assert_eq!(super::color(&Settings { activity: false, ..s }, &rx), BLACK);
+        // Works even in off mode, but not during the boot blinks
+        assert_eq!(super::color(&act(Mode::Off), &rx), DEFAULT_RX);
+        let early = Inputs { flash: Some(Flash { ms: 100, rx: true }), ..at(100) };
+        assert_eq!(super::color(&s, &early), GREEN);
+    }
+
+    #[test]
+    fn traffic_flash_in_the_status_colour_dips_to_dark() {
+        let s = Settings { rx: GREEN, ..act(Mode::Status) };
+        let i = Inputs { flash: Some(Flash { ms: 4000, rx: true }), ..at(4000) };
+        assert_eq!(super::color(&s, &i), BLACK);
+        assert_eq!(super::color(&s, &at(4000)), GREEN);
+    }
+
+    #[test]
+    fn busy_traffic_is_folded_into_separate_flashes() {
+        assert!(starts_flash(None, 0));
+        let f = Some(Flash { ms: 1000, rx: true });
+        assert!(!starts_flash(f, 1000 + FLASH_GAP_MS - 1));
+        assert!(starts_flash(f, 1000 + FLASH_GAP_MS));
+    }
+
+    #[test]
+    fn hex_colours() {
+        assert_eq!(parse_hex("#00c8ff"), Some((0, 200, 255)));
+        assert_eq!(parse_hex("FF0000"), Some((255, 0, 0)));
+        assert_eq!(parse_hex("#fff"), None);
+        assert_eq!(parse_hex("#gg0000"), None);
+        assert_eq!(to_hex((0, 200, 255)), "#00c8ff");
+        assert_eq!(from_u32(to_u32(DEFAULT_TX)), DEFAULT_TX);
     }
 
     #[test]

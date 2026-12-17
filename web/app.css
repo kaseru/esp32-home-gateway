@@ -330,6 +330,10 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .led-legend li { display: grid; grid-template-columns: 10px 1fr; align-items: baseline; gap: 8px; }
 .led-legend .led-name { font-weight: 500; }
 .led-hint { flex-basis: 100%; }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.swatch { width: 32px; height: 32px; border-radius: 50%; background: var(--swatch); border: 1px solid color-mix(in srgb, var(--foreground) 15%, transparent); cursor: pointer; padding: 0; transition: box-shadow 150ms var(--ease); }
+.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--foreground); }
+.swatch:focus-visible { outline: 2px solid var(--ring); outline-offset: 4px; }
 .row-top { align-items: start; }
 .led-dot { width: 10px; height: 10px; border-radius: 50%; align-self: start; margin-top: 5px; }
 .led-success { background: var(--success); }

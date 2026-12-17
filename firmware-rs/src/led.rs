@@ -1,13 +1,13 @@
 //! Status LED: the RGB LED (WS2812) on GPIO8 of the ESP32-C6 DevKit, driven by the RMT peripheral.
 //! The colour for each moment comes from `zgw_core::led`; a small task sends it to the LED whenever it changes.
-//! Mode and brightness are chosen on the web and kept in NVS (namespace "led"; the C build ignores it).
+//! Mode, brightness and the traffic blink are chosen on the web and kept in NVS (namespace "led"; the C build ignores it).
 
 use std::sync::Mutex;
 use std::time::Duration;
 
 use esp_idf_svc::sys;
 use log::{info, warn};
-use zgw_core::led::{self, Level, Mode, Rgb};
+use zgw_core::led::{self, Flash, Level, Mode, Rgb, Settings};
 
 use crate::nvs::Nvs;
 use crate::util::{err_name, now_us};
@@ -19,8 +19,11 @@ const GPIO: i32 = 8;
 const RES_HZ: u32 = 10_000_000;
 const TICK_MS: u64 = 40;
 
-static CFG: Mutex<(Mode, Level)> = Mutex::new((Mode::DEFAULT, Level::DEFAULT));
+static CFG: Mutex<Settings> = Mutex::new(Settings::DEFAULT);
 static IDENTIFY_UNTIL_US: Mutex<i64> = Mutex::new(0);
+/// When the LED task started (µs), the clock of `led::Inputs::ms`; 0 = not started
+static T0_US: Mutex<i64> = Mutex::new(0);
+static FLASH: Mutex<Option<Flash>> = Mutex::new(None);
 
 struct Strip {
     chan: sys::rmt_channel_handle_t,
@@ -79,11 +82,16 @@ impl Drop for Strip {
     }
 }
 
-fn load() -> (Mode, Level) {
-    let h = Nvs::open(NS, false).ok();
-    let mode = h.as_ref().and_then(|h| h.get_u8("mode")).and_then(Mode::from_u8).unwrap_or(Mode::DEFAULT);
-    let level = h.as_ref().and_then(|h| h.get_u8("level")).and_then(Level::from_u8).unwrap_or(Level::DEFAULT);
-    (mode, level)
+fn load() -> Settings {
+    let d = Settings::DEFAULT;
+    let Ok(h) = Nvs::open(NS, false) else { return d };
+    Settings {
+        mode: h.get_u8("mode").and_then(Mode::from_u8).unwrap_or(d.mode),
+        level: h.get_u8("level").and_then(Level::from_u8).unwrap_or(d.level),
+        activity: h.get_u8("act").map(|v| v != 0).unwrap_or(d.activity),
+        rx: h.get_u32("rx").map(led::from_u32).unwrap_or(d.rx),
+        tx: h.get_u32("tx").map(led::from_u32).unwrap_or(d.tx),
+    }
 }
 
 /// Start the LED task. Call right after NVS is ready, so the boot blinks come as early as possible.
@@ -96,14 +104,16 @@ pub fn start() {
             return;
         }
     };
-    let (mode, level) = config();
-    info!(target: TAG, "Status LED on GPIO{GPIO}, mode {}, brightness {}", mode.as_str(), level.as_str());
+    let c = config();
+    info!(target: TAG, "Status LED on GPIO{GPIO}, mode {}, brightness {}, traffic blink {}", c.mode.as_str(), c.level.as_str(),
+        if c.activity { "on" } else { "off" });
     let t0 = now_us();
+    *T0_US.lock().unwrap() = t0;
     crate::util::spawn(c"led", 3072, 2, move || {
         // After a software restart the LED keeps its last colour, so always send the first frame
         let mut last: Option<Rgb> = None;
         loop {
-            let (mode, level) = config();
+            let cfg = config();
             let (wifi_ok, setup_ap) = crate::wifi::link();
             let now = now_us();
             let i = led::Inputs {
@@ -112,8 +122,9 @@ pub fn start() {
                 setup_ap,
                 wifi_ok,
                 permit: crate::zigbee::permit_open(),
+                flash: *FLASH.lock().unwrap(),
             };
-            let c = led::color(mode, level, &i);
+            let c = led::color(&cfg, &i);
             if last != Some(c) {
                 strip.show(c);
                 last = Some(c);
@@ -123,19 +134,36 @@ pub fn start() {
     });
 }
 
-pub fn config() -> (Mode, Level) {
+pub fn config() -> Settings {
     *CFG.lock().unwrap()
 }
 
-/// Save the mode and brightness chosen on the web; takes effect at once.
-pub fn set(mode: Mode, level: Level) -> Result<(), sys::EspError> {
+/// Save the settings chosen on the web; takes effect at once.
+pub fn set(s: Settings) -> Result<(), sys::EspError> {
     let h = Nvs::open(NS, true)?;
-    h.set_u8("mode", mode as u8)?;
-    h.set_u8("level", level as u8)?;
+    h.set_u8("mode", s.mode as u8)?;
+    h.set_u8("level", s.level as u8)?;
+    h.set_u8("act", s.activity as u8)?;
+    h.set_u32("rx", led::to_u32(s.rx))?;
+    h.set_u32("tx", led::to_u32(s.tx))?;
     h.commit()?;
-    *CFG.lock().unwrap() = (mode, level);
-    info!(target: TAG, "Mode {}, brightness {}", mode.as_str(), level.as_str());
+    *CFG.lock().unwrap() = s;
+    info!(target: TAG, "Mode {}, brightness {}, traffic blink {} (receive {}, send {})", s.mode.as_str(), s.level.as_str(),
+        if s.activity { "on" } else { "off" }, led::to_hex(s.rx), led::to_hex(s.tx));
     Ok(())
+}
+
+/// A Zigbee packet was received (`rx`) or sent: flash the LED if the traffic blink is on. Cheap, called for every packet.
+pub fn activity(rx: bool) {
+    let t0 = *T0_US.lock().unwrap();
+    if t0 == 0 || !CFG.lock().unwrap().activity {
+        return;
+    }
+    let ms = ((now_us() - t0) / 1000) as u64;
+    let mut f = FLASH.lock().unwrap();
+    if led::starts_flash(*f, ms) {
+        *f = Some(Flash { ms, rx });
+    }
 }
 
 /// Blink white quickly for `ms` milliseconds so the board can be spotted.

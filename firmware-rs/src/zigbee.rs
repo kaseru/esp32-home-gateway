@@ -107,7 +107,11 @@ const TRAFFIC_GAP_US: i64 = 400_000;
 
 /// Tell the web that a packet went from `src` to `dst` (0x0000 = the gateway), for the signal map animation.
 /// The same pair is reported at most once per 400 ms.
+/// Also flashes the status LED (when its traffic blink is on), broadcasts included.
 fn traffic(src: u16, dst: u16) {
+    if src != dst {
+        crate::led::activity(dst == 0);
+    }
     if EVENT_CB.get().is_none() || src == dst || dst >= 0xFFF8 {
         return; // no web yet, or a broadcast
     }

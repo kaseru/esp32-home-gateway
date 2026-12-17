@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import threading
 import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -74,7 +75,8 @@ def set_scenario(name):
             devices=mesh_devices(name),
             map_scanned=time.time() - 600 if name in ("mesh", "joined") else 0,
             fw={"version": "ecd719f", "build": "Dec 15 2026 19:40:12", "partition": "ota_0"},
-            led={"mode": "status" if name == "mesh" else "boot", "level": "medium"},
+            led={"mode": "status" if name == "mesh" else "boot", "level": "medium", "activity": name == "mesh",
+                 "rx_color": "#00c8ff", "tx_color": "#b400ff"},
             keys=[{"id": hashlib.sha256(MOCK_KEY.encode()).hexdigest()[:8], "label": "Hall panel (mock)", "key": MOCK_KEY,
                    "created": time.time() - 86400, "used": 0}],
         )
@@ -698,9 +700,12 @@ class Handler(SimpleHTTPRequestHandler):
             led = dict(STATE["led"])
             if "mode" in body:
                 led["mode"] = body["mode"]
-            if "level" in body:
-                led["level"] = body["level"]
-            if led["mode"] not in ("off", "boot", "status") or led["level"] not in ("low", "medium", "high"):
+            for k in ("level", "activity", "rx_color", "tx_color"):
+                if k in body:
+                    led[k] = body[k]
+            if (led["mode"] not in ("off", "boot", "status") or led["level"] not in ("low", "medium", "high")
+                    or not isinstance(led["activity"], bool)
+                    or not all(re.fullmatch(r"#[0-9a-fA-F]{6}", str(led[k])) for k in ("rx_color", "tx_color"))):
                 return self._json(400, {"error": "Invalid LED setting"})
             STATE["led"] = led
             return self._json(200, {"led": led})

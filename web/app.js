@@ -1446,10 +1446,19 @@ async function onKeyCreate() {
 
 /* ---------- Status LED ---------- */
 const LED_MODES = [['boot', 'Boot blink'], ['status', 'Status'], ['off', 'Off']];
-const LED_MODE_HINT = { boot: 'Blinks green at power-on, then stays dark', status: 'Blinks green at power-on, then shows the gateway status in colour', off: 'Never lights up, not even at power-on' };
+const LED_MODE_HINT = { boot: 'Blinks green at power-on, then stays dark', status: 'Blinks green at power-on, then shows the gateway status in colour', off: 'No power-on blink and no status colours' };
 const LED_LEVELS = [['low', 'Low'], ['medium', 'Medium'], ['high', 'High']];
 const LED_LEGEND = [['success', 'Steady green', 'Working normally'], ['info', 'Blue blinking', 'Pairing is open'],
   ['error', 'Red blinking', 'Lost the home WiFi'], ['warning', 'Yellow blinking', 'Broadcasting the setup WiFi']];
+// Colours an RGB LED shows well; a colour set through the API that is not here gets its own swatch
+const LED_COLORS = [['#00c8ff', 'Cyan'], ['#0040ff', 'Blue'], ['#b400ff', 'Purple'], ['#ff0000', 'Red'],
+  ['#ffd000', 'Yellow'], ['#00ff00', 'Green'], ['#ffffff', 'White']];
+function ledSwatches(key, cur, label) {
+  const list = LED_COLORS.some(([v]) => v === cur) ? LED_COLORS : [...LED_COLORS, [cur, 'Custom']];
+  return `<div class="swatches" role="radiogroup" aria-label="${label}">${list.map(([v, name]) =>
+    `<button type="button" class="swatch" role="radio" aria-checked="${v === cur}" aria-label="${t(name)}" title="${t(name)}"
+      data-action="led-set" data-${key}="${esc(v)}" style="--swatch:${esc(v)}"></button>`).join('')}</div>`;
+}
 function ledSeg(list, cur, key, label, disabled = false) {
   return `<div class="seg" role="group" aria-label="${label}">${list.map(([v, l]) =>
     `<button type="button" data-action="led-set" data-${key}="${v}" aria-pressed="${cur === v}" ${disabled ? 'disabled' : ''}>${t(l)}</button>`).join('')}</div>`;
@@ -1463,18 +1472,24 @@ function ledGroup(led) {
       <div class="grow"><h2 class="group-title" id="g-led">${t('Status light')}</h2><p class="group-desc">${t('RGB light on the board, shows that it has power')}</p></div></div>
     <dl class="rows" style="margin:0">
       <div class="row"><dt>${t('Mode')}</dt><dd>${ledSeg(LED_MODES, led.mode, 'mode', t('Mode'))}<span class="hint led-hint">${t(LED_MODE_HINT[led.mode] || '')}</span></dd></div>
-      <div class="row"><dt>${t('Brightness')}</dt><dd>${ledSeg(LED_LEVELS, led.level, 'level', t('Brightness'), led.mode === 'off')}</dd></div>
+      <div class="row"><dt>${t('Brightness')}</dt><dd>${ledSeg(LED_LEVELS, led.level, 'level', t('Brightness'), led.mode === 'off' && !led.activity)}</dd></div>
       ${legend}
+      ${led.activity == null ? '' : `<div class="row"><dt>${t('Traffic blink')}</dt><dd>
+        <button type="button" class="switch-item" role="switch" aria-checked="${led.activity}" data-action="led-activity">
+          <span class="switch-text">${led.activity ? t('On') : t('Off')}</span><span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span>
+        </button><span class="hint led-hint">${t('Flashes each time the gateway receives or sends a Zigbee signal')}</span></dd></div>
+      ${led.activity ? `<div class="row"><dt>${t('When receiving')}</dt><dd>${ledSwatches('rx_color', led.rx_color, t('When receiving'))}</dd></div>
+      <div class="row"><dt>${t('When sending')}</dt><dd>${ledSwatches('tx_color', led.tx_color, t('When sending'))}</dd></div>` : ''}`}
     </dl>
     <div class="group-foot"><button class="btn btn-outline" data-action="led-identify">${ic('lightbulb')}${t('Blink to find the board')}</button></div>
   </section>`;
 }
-async function setLed(change) {
+async function setLed(change, focus) {
   const prev = S.status.led;
   if (Object.entries(change).every(([k, v]) => prev[k] === v)) return;
   S.status.led = { ...prev, ...change };
   renderApp();
-  $(`[data-action="led-set"][data-${Object.keys(change)[0]}="${Object.values(change)[0]}"]`)?.focus();
+  $(focus || `[data-action="led-set"][data-${Object.keys(change)[0]}="${Object.values(change)[0]}"]`)?.focus();
   try {
     S.status.led = (await api('POST', '/api/led', change)).led;
   } catch (e) {
@@ -2053,7 +2068,11 @@ const actions = {
   'open-wifi'() { openDialog('wifi'); },
   'open-password'() { openDialog('password'); },
   'open-reboot'() { openDialog('reboot'); },
-  'led-set'(btn) { setLed(btn.dataset.mode ? { mode: btn.dataset.mode } : { level: btn.dataset.level }); },
+  'led-set'(btn) {
+    const k = ['mode', 'level', 'rx_color', 'tx_color'].find((k) => btn.dataset[k] != null);
+    setLed({ [k]: btn.dataset[k] });
+  },
+  'led-activity'() { setLed({ activity: !S.status.led.activity }, '[data-action="led-activity"]'); },
   async 'led-identify'(btn) {
     setBusy(btn, true, t('Sending command…'));
     try {

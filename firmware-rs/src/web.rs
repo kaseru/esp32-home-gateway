@@ -862,29 +862,50 @@ fn h_ota(r: &mut Req) -> R {
 }
 
 fn led_json() -> Value {
-    let (mode, level) = crate::led::config();
-    json!({ "mode": mode.as_str(), "level": level.as_str() })
+    let c = crate::led::config();
+    json!({
+        "mode": c.mode.as_str(),
+        "level": c.level.as_str(),
+        "activity": c.activity,
+        "rx_color": zgw_core::led::to_hex(c.rx),
+        "tx_color": zgw_core::led::to_hex(c.tx),
+    })
 }
 
-/// {mode?, level?}: save the LED settings; {identify: true}: blink the LED so the board can be found.
+/// {mode?, level?, activity?, rx_color?, tx_color?}: save the LED settings (colours as "#rrggbb");
+/// {identify: true}: blink the LED so the board can be found.
 fn h_led(r: &mut Req) -> R {
     require_auth!(r);
     let v = body!(r);
     if v.get("identify").and_then(Value::as_bool) == Some(true) {
         crate::led::identify(5000);
     }
-    if v.get("mode").is_some() || v.get("level").is_some() {
-        let (cur_mode, cur_level) = crate::led::config();
-        let mode = match jstr(&v, "mode") {
-            None => Some(cur_mode),
-            Some(s) => zgw_core::led::Mode::parse(s),
-        };
-        let level = match jstr(&v, "level") {
-            None => Some(cur_level),
-            Some(s) => zgw_core::led::Level::parse(s),
-        };
-        let (Some(mode), Some(level)) = (mode, level) else { return err(r, 400, "Invalid LED setting") };
-        if crate::led::set(mode, level).is_err() {
+    let keys = ["mode", "level", "activity", "rx_color", "tx_color"];
+    if keys.iter().any(|k| v.get(*k).is_some()) {
+        use zgw_core::led::{parse_hex, Level, Mode};
+        let mut c = crate::led::config();
+        let ok = (|| {
+            if let Some(m) = v.get("mode") {
+                c.mode = Mode::parse(m.as_str()?)?;
+            }
+            if let Some(l) = v.get("level") {
+                c.level = Level::parse(l.as_str()?)?;
+            }
+            if let Some(a) = v.get("activity") {
+                c.activity = a.as_bool()?;
+            }
+            if let Some(x) = v.get("rx_color") {
+                c.rx = parse_hex(x.as_str()?)?;
+            }
+            if let Some(x) = v.get("tx_color") {
+                c.tx = parse_hex(x.as_str()?)?;
+            }
+            Some(())
+        })();
+        if ok.is_none() {
+            return err(r, 400, "Invalid LED setting");
+        }
+        if crate::led::set(c).is_err() {
             return err(r, 500, "Could not save the LED setting");
         }
     }
