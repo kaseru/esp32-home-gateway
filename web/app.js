@@ -1235,6 +1235,7 @@ const pulses = [];           // { path: [sa…], t0, out, el, ok?: delivery resu
 const marks = [];            // { sa, t0, ok, el }: ticks / crosses floating up from a device
 let pulseRaf = 0;
 const HOP_MS = 520, RIPPLE_MS = 560, TRAIL = 4, MARK_MS = 1400, MARK_RISE = 30;
+const CAUSE_MS = 300; // an incoming packet this recent may be what made the gateway send (see onTraffic)
 // Packets on the map take the status light's receive / send colours (Settings → Status light), when the firmware has them
 function pktStyle() {
   const led = S.status?.led, hex = /^#[0-9a-f]{6}$/i, v = [];
@@ -1256,7 +1257,17 @@ function onTraffic(src, dst) {
   if (S.route !== 'devices' || document.hidden) return;
   if (!mapGeo?.svg.isConnected) { flashTreeRows(src, dst); return; }
   if (!mapGeo.pos.has(src) || !mapGeo.pos.has(dst) || pulses.length >= 24) return;
-  pulses.push({ path: mapRoute(src, dst), t0: performance.now(), out: src === 0, el: null });
+  const now = performance.now(), path = mapRoute(src, dst), out = src === 0;
+  // The gateway reacts within milliseconds (a switch press → command to the shutter), but the incoming packet takes
+  // HOP_MS per hop on the map. So a packet the gateway sends right after one started coming in leaves only once that
+  // one has arrived; otherwise the reply would be drawn before what caused it.
+  let t0 = now;
+  if (out) {
+    for (const p of pulses) {
+      if (!p.out && now - p.t0 < CAUSE_MS) t0 = Math.max(t0, p.t0 + HOP_MS * (p.path.length - 1));
+    }
+  }
+  pulses.push({ path, t0, out, el: null });
   if (!pulseRaf) pulseRaf = requestAnimationFrame(drawPulses);
 }
 // A request reached the device (ok) or not: attach the result to the packet still on its way there, so the mark shows
@@ -1334,6 +1345,7 @@ function drawPulses(now) {
     // Arrived with its delivery result known: float the tick / cross up from the device
     if (age >= travel && p.ok != null && !p.shown) { p.shown = true; addMark(dst, p.ok, now); }
     if (age > travel + RIPPLE_MS) { p.el?.remove(); pulses.splice(i, 1); continue; }
+    if (age < 0) continue; // waiting at the gateway for the packet that caused it (onTraffic)
     const k = Math.min(1, age / travel);
     const segLens = pts.slice(1).map((B, j) => Math.hypot(B.x - pts[j].x, B.y - pts[j].y));
     const total = segLens.reduce((a, b) => a + b, 0);
