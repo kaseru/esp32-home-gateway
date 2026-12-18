@@ -6,6 +6,7 @@
 //!   (ep u8, n_in u8, n_out u8, 1 padding byte, cl[12] u16 LE).
 //! - Key "hide" (version "hide_ver" = 1): 10-byte records ieee[8], hidden widgets u16 LE, only for devices with
 //!   hidden widgets.
+//! - Key "wpos" (version "wpos_ver" = 1): 9-byte records ieee[8], place on the Widgets page u8, only for placed devices.
 //! - Namespace "auth", key "sess": 4 sessions, 40 bytes each: token[33] (hex string with terminator),
 //!   3 padding bytes, last_used_s u32 LE.
 //! - Namespace "auth", key "keys": API keys for other controllers (Rust build only): version byte 1, then up to 4
@@ -133,6 +134,29 @@ pub fn decode_hidden(b: &[u8]) -> Option<Vec<([u8; 8], u16)>> {
     Some(b.chunks_exact(HIDE_REC).map(|r| (r[0..8].try_into().unwrap(), u16::from_le_bytes([r[8], r[9]]))).collect())
 }
 
+pub const WPOS_VERSION: u8 = 1;
+const WPOS_REC: usize = 9;
+
+/// Places on the Widgets page of the devices that have one → "wpos" blob.
+pub fn encode_wpos(devs: &[Device]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for d in devs {
+        if let Some(p) = d.wpos {
+            out.extend_from_slice(&d.ieee);
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// "wpos" blob → list of (ieee, place). None on a wrong length.
+pub fn decode_wpos(b: &[u8]) -> Option<Vec<([u8; 8], u8)>> {
+    if b.len() % WPOS_REC != 0 || b.len() / WPOS_REC > DEV_MAX {
+        return None;
+    }
+    Some(b.chunks_exact(WPOS_REC).map(|r| (r[0..8].try_into().unwrap(), r[8])).collect())
+}
+
 pub const SESSIONS: usize = 4;
 pub const TOKEN_LEN: usize = 32;
 const SESSION_REC: usize = 40;
@@ -231,6 +255,17 @@ mod tests {
         assert_eq!(decode_hidden(&blob).unwrap(), vec![([1; 8], 0x0103)]);
         assert_eq!(decode_hidden(&[]).unwrap(), vec![]);
         assert!(decode_hidden(&blob[..9]).is_none());
+    }
+
+    #[test]
+    fn wpos_roundtrip() {
+        let mut a = Device::new([1; 8], 0x1234);
+        a.wpos = Some(3);
+        let b = Device::new([2; 8], 0x2345);
+        let blob = encode_wpos(&[a, b]);
+        assert_eq!(blob.len(), 9);
+        assert_eq!(decode_wpos(&blob).unwrap(), vec![([1; 8], 3)]);
+        assert!(decode_wpos(&blob[..8]).is_none());
     }
 
     #[test]

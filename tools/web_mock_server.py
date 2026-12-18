@@ -206,7 +206,7 @@ def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
             "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
             "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote, "alarm": alarm, "cover": cover,
-            "rejoin": None, "hidden": 0}
+            "rejoin": None, "hidden": 0, "position": None}
 
 
 # Alarm sensor (IAS zone): kind, state; active None = no report yet
@@ -262,7 +262,7 @@ def mesh_devices(name):
         _dev(0x2212, "a4:c1:38:11:22:33:44:14", "Bathroom leak sensor", "_TZ3000_upgcbody", "TS0207", "end_device", 3, 140, R1, None, 600,
              alarm=_alarm("water", False, 86000, tamper=True)),
         _dev(0x2213, "a4:c1:38:11:22:33:44:15", "Garage roller door", "_TZ3000_vd43bbfq", "TS130F", "router", 1, 170, 0, -55, 10,
-             endpoints=[{"ep": 1, "in": [0x0000, 0x0003, 0x0004, 0x0005, 0x0102], "out": [0x0019], "on": None}],
+             endpoints=[{"ep": 1, "in": [0x0000, 0x0003, 0x0004, 0x0005, 0x0006, 0x0102, 0xe001], "out": [0x0019], "on": None}],
              cover={"ep": 1, "open_pct": 40, "updated_s": 10}),
         _dev(0x2203, "a4:c1:38:11:22:33:44:06", "Bedroom temp/humidity", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 41, R3, None, 1260,
              sensor={"temperature": 27.84, "humidity": 71.3, "battery": 12, "voltage": 2.4, "updated_s": 1260}),
@@ -700,6 +700,12 @@ class Handler(SimpleHTTPRequestHandler):
                     push_event({"type": "devices"})
                     return self._json(200)
             return self._json(404, {"error": "Device not found"})
+        if url.path == "/api/devices/widgets" and isinstance(body.get("order"), list):
+            order = body["order"]
+            for d in STATE["devices"]:
+                d["position"] = order.index(d["ieee"]) if d["ieee"] in order else None
+            push_event({"type": "devices"})
+            return self._json(200)
         if url.path == "/api/devices/widgets":
             hidden = body.get("hidden")
             if not isinstance(hidden, int) or not 0 <= hidden <= 0xFFFF:

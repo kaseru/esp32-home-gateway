@@ -179,10 +179,10 @@ fn schedule_save() {
 }
 
 fn save() {
-    let (devs, eps, rules, zones, hidden) = {
+    let (devs, eps, rules, zones, hidden, wpos) = {
         let s = st();
         let devs = &s.devs;
-        (store::encode_devs(devs), store::encode_eps(devs), remote::encode_rules(&s.rules), ias::encode_types(devs), store::encode_hidden(devs))
+        (store::encode_devs(devs), store::encode_eps(devs), remote::encode_rules(&s.rules), ias::encode_types(devs), store::encode_hidden(devs), store::encode_wpos(devs))
     };
     let Ok(h) = Nvs::open(NS, true) else { return };
     let _ = h.set_u8("ver", store::DEVS_VERSION);
@@ -198,6 +198,10 @@ fn save() {
     let _ = h.set_u8("hide_ver", store::HIDE_VERSION);
     if let Err(e) = if hidden.is_empty() { h.erase_key("hide") } else { h.set_blob("hide", &hidden) } {
         warn!(target: TAG, "Failed to save hidden widgets: {e}");
+    }
+    let _ = h.set_u8("wpos_ver", store::WPOS_VERSION);
+    if let Err(e) = if wpos.is_empty() { h.erase_key("wpos") } else { h.set_blob("wpos", &wpos) } {
+        warn!(target: TAG, "Failed to save the widget order: {e}");
     }
     let _ = h.set_u8("rules_ver", remote::RULES_VERSION);
     if let Err(e) = if rules.is_empty() { h.erase_key("rules") } else { h.set_blob("rules", &rules) } {
@@ -247,6 +251,13 @@ pub fn init() {
             for (ieee, m) in h.get_blob("hide").and_then(|b| store::decode_hidden(&b)).unwrap_or_default() {
                 if let Some(d) = s.devs.iter_mut().find(|d| d.ieee == ieee) {
                     d.hidden = m;
+                }
+            }
+        }
+        if h.get_u8("wpos_ver") == Some(store::WPOS_VERSION) {
+            for (ieee, p) in h.get_blob("wpos").and_then(|b| store::decode_wpos(&b)).unwrap_or_default() {
+                if let Some(d) = s.devs.iter_mut().find(|d| d.ieee == ieee) {
+                    d.wpos = Some(p);
                 }
             }
         }
@@ -685,7 +696,7 @@ fn poll_mains_zb(s: &mut St) -> bool {
         }
         let mut sent = false;
         if !d.read_pending && (d.last_seen_us == 0 || now - d.last_seen_us >= POLL_STALE_US) {
-            for e in d.eps.iter().filter(|e| e.has_in(CL_ONOFF)) {
+            for e in d.eps.iter().filter(|e| e.is_switch()) {
                 send_read_zb(d.short_addr, e.ep, CL_ONOFF, READ_ONOFF);
                 sent = true;
             }
@@ -1448,6 +1459,18 @@ pub fn set_hidden(ieee: &[u8; 8], hidden: u16) -> bool {
     schedule_save();
     emit_simple("devices");
     true
+}
+
+/// Order of the device groups on the Widgets page: listed devices get their place, the others none.
+pub fn set_widget_order(order: &[[u8; 8]]) {
+    {
+        let mut s = st();
+        for d in s.devs.iter_mut() {
+            d.wpos = order.iter().position(|x| *x == d.ieee).map(|p| p.min(254) as u8);
+        }
+    }
+    schedule_save();
+    emit_simple("devices");
 }
 
 // ---------- Pick parent again (battery devices) ----------

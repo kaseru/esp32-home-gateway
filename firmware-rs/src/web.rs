@@ -470,12 +470,12 @@ fn channel_move_json() -> Value {
 
 // ---------- Devices and signal map ----------
 fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
-    use zgw_core::device::CL_ONOFF;
     let mut j = Map::new();
     j.insert("ieee".into(), eui64::format(&d.ieee).into());
     j.insert("short_addr".into(), d.short_addr.into());
     j.insert("name".into(), d.name.clone().into());
     j.insert("hidden".into(), d.hidden.into());
+    j.insert("position".into(), d.wpos.into());
     j.insert("manufacturer".into(), d.manufacturer.clone().into());
     j.insert("model".into(), d.model.clone().into());
     j.insert("type".into(), d.dev_type.as_str().into());
@@ -521,7 +521,7 @@ fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
                         ej.insert("ep".into(), e.ep.into());
                         ej.insert("in".into(), e.inputs().to_vec().into());
                         ej.insert("out".into(), e.outputs().to_vec().into());
-                        if e.has_in(CL_ONOFF) {
+                        if e.is_switch() {
                             ej.insert("on".into(), d.onoff(k).into());
                         }
                         Value::Object(ej)
@@ -685,10 +685,17 @@ fn h_device_name(r: &mut Req) -> R {
     }
 }
 
-/// Widgets hidden from the Widgets page: {ieee, hidden: bit mask}.
+/// Widgets page settings: {ieee, hidden: bit mask} = widgets hidden for one device; {order: [ieee…]} = order of the
+/// device groups (devices not listed go after, by name).
 fn h_device_widgets(r: &mut Req) -> R {
     require_auth!(r);
     let v = body!(r);
+    if let Some(list) = v.get("order").and_then(Value::as_array) {
+        let order: Option<Vec<[u8; 8]>> = list.iter().map(|x| x.as_str().and_then(eui64::parse)).collect();
+        let Some(order) = order.filter(|o| o.len() <= zgw_core::device::DEV_MAX) else { return err(r, 400, "Invalid order") };
+        devices::set_widget_order(&order);
+        return ok(r, 200);
+    }
     let ieee = jstr(&v, "ieee").and_then(eui64::parse);
     let hidden = v.get("hidden").and_then(Value::as_u64).and_then(|m| u16::try_from(m).ok());
     let (Some(ieee), Some(hidden)) = (ieee, hidden) else { return err(r, 400, "Missing device or widgets") };

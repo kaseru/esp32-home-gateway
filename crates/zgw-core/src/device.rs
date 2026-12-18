@@ -73,6 +73,12 @@ impl Ep {
         self.inputs().contains(&cluster)
     }
 
+    /// A real on/off switch. Tuya shutter switches (TS130F) also list On/Off next to Window covering, but there it
+    /// does nothing useful and never answers reads.
+    pub fn is_switch(&self) -> bool {
+        self.has_in(CL_ONOFF) && !self.has_in(CL_COVER)
+    }
+
     pub fn inputs(&self) -> &[u16] {
         &self.cl[..(self.n_in as usize).min(EP_CL_MAX)]
     }
@@ -141,6 +147,9 @@ pub struct Device {
     /// Widgets the user hid from the Widgets page, one bit per widget (meaning of the bits: web/app.js WIDGET_BITS).
     /// Stored in flash under its own key; 0 = all shown.
     pub hidden: u16,
+    /// Place of the device's group on the Widgets page (0 = first), None = after the placed ones, by name.
+    /// Stored in flash under its own key.
+    pub wpos: Option<u8>,
 
     // RAM only
     /// 0 = not heard since boot
@@ -320,7 +329,7 @@ impl Device {
     /// (endpoint, cluster) pairs to bind to the gateway: every endpoint with On/Off, and the first endpoint with metering.
     pub fn bind_targets(&self) -> Vec<(u8, u16)> {
         let mut out: Vec<(u8, u16)> =
-            self.eps.iter().filter(|e| e.has_in(CL_ONOFF)).map(|e| (e.ep, CL_ONOFF)).collect();
+            self.eps.iter().filter(|e| e.is_switch()).map(|e| (e.ep, CL_ONOFF)).collect();
         out.extend(self.eps.iter().filter(|e| e.has_in(CL_COVER)).map(|e| (e.ep, CL_COVER)));
         for c in [CL_ELEC, CL_METER] {
             if let Some(ep) = self.first_ep_with(c) {

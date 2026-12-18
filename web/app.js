@@ -23,6 +23,8 @@ const ICONS = {
   'triangle-alert': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   'circle-alert': '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  'arrow-up-down': '<path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>',
+  'grip-vertical': '<circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>',
   'layout-grid': '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
   pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
@@ -183,7 +185,8 @@ const CLUSTERS = {
   0x0402: 'Temperature', 0x0405: 'Humidity', 0x0500: 'IAS Zone', 0x0702: 'Metering', 0x0b04: 'Electrical measurement',
   0x1000: 'Touchlink', 0xe000: 'Tuya', 0xe001: 'Tuya', 0xef00: 'Tuya',
 };
-const onoffEps = (d) => (d.endpoints || []).filter((e) => e.in.includes(0x0006));
+// Tuya shutter switches (TS130F) also list On/Off next to Window covering: not a real switch there
+const onoffEps = (d) => (d.endpoints || []).filter((e) => e.in.includes(0x0006) && !e.in.includes(0x0102));
 const hasMeter = (d) => (d.endpoints || []).some((e) => e.in.includes(0x0b04) || e.in.includes(0x0702));
 function devKind(d) {
   if (d.remote) return d.remote.buttons ? t('{n}-button wireless switch', { n: d.remote.buttons }) : t('Wireless switch');
@@ -676,6 +679,7 @@ function gatewayBadge() {
   return `<span class="badge badge-success">${t('Running')}</span>`;
 }
 function renderApp() {
+  if (S.wDrag) return; // a card is being dragged: redrawing would drop it
   const page = S.route === 'settings' ? pageSettings() : S.route === 'widgets' ? pageWidgets() : pageDevices();
   const banner = S.rebooting
     ? alertBox('warning', t('The gateway is restarting. This page reconnects automatically when it is back.'))
@@ -833,15 +837,100 @@ function widgetGroup(d) {
     <div class="wtiles">${shown.map((w) => widgetHtml(d, w)).join('')}</div>
   </section>`;
 }
+// Order of the device groups: the one being arranged, else the saved places, then the rest by name
+function widgetDevices() {
+  const byName = (a, b) => devName(a).localeCompare(devName(b), LOCALE());
+  const devs = (S.devices || []).filter((d) => deviceWidgets(d).length);
+  const rank = S.wOrder ? (d) => { const i = S.wOrder.indexOf(d.ieee); return i < 0 ? Infinity : i; } : (d) => d.position ?? Infinity;
+  return devs.sort((a, b) => rank(a) - rank(b) || byName(a, b));
+}
+function arrangeHtml(devs) {
+  const n = devs.length;
+  return `<p class="hint">${t('Drag a card, or use the arrows, to change where it shows. The order saves on its own.')}</p>
+    <ol class="card list wsort" aria-label="${t('Order of the widgets')}">${devs.map((d, i) => {
+      const nShown = deviceWidgets(d).filter((w) => !widgetHidden(d, w)).length;
+      const mv = (dir, icon, label, off) => `<button type="button" class="btn btn-ghost btn-icon" data-action="w-move" data-ieee="${esc(d.ieee)}" data-dir="${dir}"
+        aria-label="${t(label, { name: esc(devName(d)) })}"${off ? ' disabled' : ''}>${ic(icon)}</button>`;
+      return `<li class="list-item wsort-item${S.wDrag === d.ieee ? ' is-dragging' : ''}" draggable="true" data-ieee="${esc(d.ieee)}">
+        <span class="wsort-grip muted" aria-hidden="true">${ic('grip-vertical')}</span>
+        <span class="num wsort-num muted" aria-hidden="true">${i + 1}</span>
+        <span class="item-icon">${ic(devIcon(d))}</span>
+        <span class="grow"><span class="title">${esc(devName(d))}</span>
+          <span class="sub">${nShown ? tn(nShown, '{n} widget', '{n} widgets') : t('All widgets hidden')}</span></span>
+        ${mv(-1, 'chevron-up', 'Move {name} up', i === 0)}${mv(1, 'chevron-down', 'Move {name} down', i === n - 1)}
+      </li>`;
+    }).join('')}</ol>`;
+}
+function moveWidgetGroup(ieee, to) {
+  const order = widgetDevices().map((d) => d.ieee);
+  const from = order.indexOf(ieee);
+  if (from < 0 || to < 0 || to >= order.length || to === from) return false;
+  order.splice(to, 0, ...order.splice(from, 1));
+  S.wOrder = order;
+  clearTimeout(S.wOrderTimer);
+  S.wOrderTimer = setTimeout(saveWidgetOrder, 600);
+  renderApp();
+  return true;
+}
+async function saveWidgetOrder() {
+  const order = S.wOrder;
+  S.wOrderTimer = null;
+  if (!order) return;
+  try {
+    await api('POST', '/api/devices/widgets', { order });
+    for (const d of S.devices || []) { const i = order.indexOf(d.ieee); d.position = i < 0 ? null : i; }
+  } catch (e) {
+    toast(t('Could not save the order: {err}', { err: e.message }), 'err');
+  }
+  if (S.wOrder === order && !S.arrange) { S.wOrder = null; renderApp(); }
+}
+function setArrange(on) {
+  S.arrange = on;
+  if (on) S.wOrder = widgetDevices().map((d) => d.ieee);
+  else if (S.wOrderTimer) { clearTimeout(S.wOrderTimer); S.wOrderTimer = null; saveWidgetOrder(); }
+  else S.wOrder = null;
+  renderApp();
+  $(`[data-action="${on ? 'arrange-done' : 'arrange'}"]`)?.focus();
+}
+// Drag to reorder (mouse); touch screens use the arrows
+document.addEventListener('dragstart', (e) => {
+  const li = e.target.closest?.('.wsort-item');
+  if (!li) return;
+  S.wDrag = li.dataset.ieee;
+  e.dataTransfer.effectAllowed = 'move';
+  e.dataTransfer.setData('text/plain', li.dataset.ieee);
+  requestAnimationFrame(() => li.classList.add('is-dragging'));
+});
+document.addEventListener('dragover', (e) => {
+  const li = S.wDrag && e.target.closest?.('.wsort-item');
+  if (!li) return;
+  e.preventDefault();
+  if (li.dataset.ieee === S.wDrag) return;
+  const r = li.getBoundingClientRect();
+  const drag = document.querySelector('.wsort-item.is-dragging');
+  if (drag) li.parentNode.insertBefore(drag, e.clientY > r.top + r.height / 2 ? li.nextSibling : li);
+});
+document.addEventListener('drop', (e) => { if (S.wDrag && e.target.closest?.('.wsort')) e.preventDefault(); });
+document.addEventListener('dragend', () => {
+  if (!S.wDrag) return;
+  const ieee = S.wDrag;
+  S.wDrag = null;
+  const idx = [...document.querySelectorAll('.wsort-item')].findIndex((x) => x.dataset.ieee === ieee);
+  if (!moveWidgetGroup(ieee, idx)) renderApp();
+});
 function pageWidgets() {
   const z = S.status?.zigbee;
-  const head = `<div class="page-head"><div><h1>${t('Widgets')}</h1><p>${t('Control and check every device in one place')}</p></div></div>`;
+  const tools = S.devices?.length && widgetDevices().length
+    ? S.arrange ? `<button class="btn btn-primary" data-action="arrange-done">${ic('check')}${t('Done')}</button>`
+      : `<button class="btn btn-outline" data-action="arrange">${ic('arrow-up-down')}${t('Arrange')}</button>` : '';
+  const head = `<div class="page-head"><div><h1>${t('Widgets')}</h1><p>${t('Control and check every device in one place')}</p></div>${tools}</div>`;
   if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
   const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
     ? t('Zigbee failed to start. Try restarting the gateway from Settings.') : t('Zigbee is starting, wait a few seconds…')) : '';
   if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', t('Could not load the device list: {err}', { err: esc(S.devicesError) }))}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}${t('Reload')}</button></div></div>`;
   if (!S.status || !S.devices) return head + zbNote + `<div class="wgrid" aria-busy="true">${[0, 1, 2].map(() => `<div class="card wgroup"><div class="wgroup-head"><span class="skeleton" style="width:45%;height:16px"></span></div><div class="wtiles">${[0, 1].map(() => '<span class="skeleton" style="height:104px;border-radius:10px"></span>').join('')}</div></div>`).join('')}</div>`;
-  const sorted = [...S.devices].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
+  if (S.arrange && widgetDevices().length) return head + arrangeHtml(widgetDevices());
+  const sorted = widgetDevices();
   const groups = sorted.map(widgetGroup).filter(Boolean);
   const nHidden = sorted.reduce((n, d) => n + deviceWidgets(d).filter((w) => widgetHidden(d, w)).length, 0);
   const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: alarmText(d) }))).join('');
@@ -2317,6 +2406,17 @@ const actions = {
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
   'edit-name'() { setNameEditing(true); },
   'widget-vis'(btn) { toggleWidget(Number(btn.dataset.bit)); },
+  arrange() { setArrange(true); },
+  'arrange-done'() { setArrange(false); },
+  'w-move'(btn) {
+    const { ieee } = btn.dataset, dir = Number(btn.dataset.dir);
+    const i = widgetDevices().findIndex((d) => d.ieee === ieee);
+    if (!moveWidgetGroup(ieee, i + dir)) return;
+    // Keep focus on the moved card's arrow (or the other one once it reaches the end)
+    const sel = (d) => `.wsort-item[data-ieee="${CSS.escape(ieee)}"] [data-dir="${d}"]`;
+    const b = $(sel(dir));
+    (b && !b.disabled ? b : $(sel(-dir)))?.focus();
+  },
   'cancel-name'() { setNameEditing(false); },
   'map-mode'(btn) { S.mapAll = btn.dataset.all === '1'; renderApp(); },
   'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
@@ -2541,6 +2641,7 @@ document.addEventListener('input', (e) => {
 window.addEventListener('hashchange', () => {
   const r = location.hash.replace('#/', '');
   S.route = ROUTES[r] ? r : 'widgets';
+  if (S.arrange && S.route !== 'widgets') setArrange(false);
   if (S.session?.authenticated && !S.session.setup_required) { renderApp(); window.scrollTo(0, 0); if (S.route === 'devices') loadMap(); if (S.route === 'settings') loadKeys(); }
 });
 
