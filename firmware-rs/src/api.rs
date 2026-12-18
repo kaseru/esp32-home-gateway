@@ -87,8 +87,7 @@ fn thing_json(d: &Device, t: &Thing, first_switch: bool) -> Value {
             }
         }
         Kind::Cover => {
-            // ZCL reports % closed; the API speaks % open like the web
-            st.insert("position".into(), d.cover_lift.map(|l| 100 - l.min(100)).into());
+            st.insert("position".into(), d.cover_open_pct().into());
         }
         Kind::Alarm(_) => {
             let s = d.zone_status.map(ias::decode_status);
@@ -236,7 +235,7 @@ fn h_command(r: &mut Req) -> R {
                 "close" => Cover::Close,
                 "stop" => Cover::Stop,
                 _ => match v.get("position").and_then(Value::as_u64).filter(|p| *p <= 100) {
-                    Some(p) => Cover::Lift(100 - p as u8),
+                    Some(p) => Cover::Position(p as u8),
                     None => return err(r, 400, "position must be 0 (closed) to 100 (open)"),
                 },
             };

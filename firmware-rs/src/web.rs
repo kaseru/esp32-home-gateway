@@ -584,7 +584,7 @@ fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
         match d.eps.iter().find(|e| e.has_in(zgw_core::device::CL_COVER)) {
             Some(e) => json!({
                 "ep": e.ep,
-                "open_pct": d.cover_lift.map(|l| 100 - l.min(100)),
+                "open_pct": d.cover_open_pct(),
                 "updated_s": if d.cover_us != 0 { ago_s(d.cover_us) } else { -1 },
             }),
             None => Value::Null,
@@ -810,7 +810,7 @@ fn h_device_cover(r: &mut Req) -> R {
         (Some("open"), _) => Some(Cover::Open),
         (Some("close"), _) => Some(Cover::Close),
         (Some("stop"), _) => Some(Cover::Stop),
-        (Some("position"), Some(p)) => Some(Cover::Lift(100 - p as u8)),
+        (Some("position"), Some(p)) => Some(Cover::Position(p as u8)),
         _ => None,
     };
     let (Some(ieee), Some(ep), Some(cmd)) = (ieee, ep, cmd) else {

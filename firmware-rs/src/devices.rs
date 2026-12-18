@@ -1372,7 +1372,7 @@ fn run_action(r: Rule) {
 }
 
 /// Move a roller shutter / curtain. Fire and forget: the new position arrives in the device's reports.
-pub fn cover(ieee: &[u8; 8], ep: u8, c: Cover) -> Result<(), CmdErr> {
+pub fn cover(ieee: &[u8; 8], ep: u8, mut c: Cover) -> Result<(), CmdErr> {
     let Some(_zb) = zigbee::lock(Some(2000)) else { return Err(CmdErr::Busy) };
     let addr = {
         let s = st();
@@ -1380,6 +1380,9 @@ pub fn cover(ieee: &[u8; 8], ep: u8, c: Cover) -> Result<(), CmdErr> {
         let d = &s.devs[i];
         if !d.ep_index(ep).is_some_and(|k| d.eps[k].has_in(CL_COVER)) {
             return Err(CmdErr::NotSupported);
+        }
+        if let Cover::Position(p) = c {
+            c = Cover::Lift(d.cover_lift_for(p));
         }
         d.short_addr
     };

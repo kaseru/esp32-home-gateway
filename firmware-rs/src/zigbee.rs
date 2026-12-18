@@ -521,7 +521,9 @@ pub enum Cover {
     Open,
     Close,
     Stop,
-    /// Go to this lift position, in % closed (ZCL: 0 = open)
+    /// Go to this position in % open (100 = fully open); `devices::cover` turns it into `Lift`
+    Position(u8),
+    /// Go to this raw lift value, as the device counts it (ZCL: % closed)
     Lift(u8),
 }
 
@@ -533,8 +535,9 @@ pub fn cover(addr: u16, ep: u8, c: Cover) -> bool {
         Cover::Open => 0,
         Cover::Close => 1,
         Cover::Stop => 2,
-        Cover::Lift(p) => {
-            cmd.payload.lift_percentage = p.min(100);
+        Cover::Lift(p) | Cover::Position(p) => {
+            // Position should have become Lift in devices::cover; if not, send it the ZCL way
+            cmd.payload.lift_percentage = if matches!(c, Cover::Position(_)) { 100 - p.min(100) } else { p.min(100) };
             5
         }
     };

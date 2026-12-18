@@ -226,7 +226,8 @@ pub struct Device {
     pub zone_us: i64,
 
     // Window covering
-    /// Lift position in % closed (0 = open), None = unknown
+    /// Lift position as the device reports it: % closed (0 = open) per ZCL, % open on some Tuya
+    /// switches; read it through `cover_open_pct`. None = unknown
     pub cover_lift: Option<u8>,
     pub cover_us: i64,
 }
@@ -353,6 +354,24 @@ impl Device {
         } else {
             self.onoff_on &= !bit;
         }
+    }
+
+    /// Tuya TS130F shutter switches report and take the lift position as % open, the reverse of ZCL
+    /// (Zigbee2MQTT marks them `coverInverted` too).
+    fn cover_inverted(&self) -> bool {
+        self.model == "TS130F"
+    }
+
+    /// Shutter position in % open (100 = fully open), None = unknown.
+    pub fn cover_open_pct(&self) -> Option<u8> {
+        let l = self.cover_lift?.min(100);
+        Some(if self.cover_inverted() { l } else { 100 - l })
+    }
+
+    /// Lift value to send to reach `open_pct` % open.
+    pub fn cover_lift_for(&self, open_pct: u8) -> u8 {
+        let p = open_pct.min(100);
+        if self.cover_inverted() { p } else { 100 - p }
     }
 
     /// Has a load: an endpoint is on, or power is not back to 0.
@@ -683,6 +702,12 @@ mod tests {
         assert!(c.apply_value(1, CL_COVER, ATTR_COVER_LIFT, &[30], 5));
         assert_eq!(c.cover_lift, Some(30));
         assert!(!c.apply_value(1, CL_COVER, ATTR_COVER_LIFT, &[0xFF], 6));
+        assert_eq!(c.cover_open_pct(), Some(70));
+        assert_eq!(c.cover_lift_for(70), 30);
+        // Tuya TS130F speaks % open: 0 means closed
+        c.model = "TS130F".into();
+        assert_eq!(c.cover_open_pct(), Some(30));
+        assert_eq!(c.cover_lift_for(70), 70);
     }
 
     #[test]
