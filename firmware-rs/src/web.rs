@@ -631,10 +631,17 @@ fn rule_json<'a>(rules: impl Iterator<Item = &'a Rule>) -> Vec<Value> {
 fn h_devices(r: &mut Req) -> R {
     require_auth!(r);
     let rules = devices::rules();
+    let rejoins = devices::rejoins();
     let devs: Vec<Value> = devices::snapshot()
         .iter()
         .filter(|d| d.short_addr != zgw_core::device::NO_ADDR) // left the network / changed address
-        .map(|d| device_json(d, &rules))
+        .map(|d| {
+            let mut v = device_json(d, &rules);
+            if let Value::Object(o) = &mut v {
+                o.insert("rejoin".into(), rejoins.iter().find(|r| r.ieee == d.ieee).map_or(Value::Null, rejoin_json));
+            }
+            v
+        })
         .collect();
     send_json(r, 200, &json!({ "devices": devs }))
 }
@@ -677,18 +684,37 @@ fn h_device_name(r: &mut Req) -> R {
     }
 }
 
-/// Ask a battery device to pick its parent again (leave and rejoin straight away). It acts on it the next time it wakes.
+/// Progress / outcome of "pick parent again": parents as network addresses (0 = gateway, null = unknown).
+fn rejoin_json(j: &devices::Rejoin) -> Value {
+    let addr = |a: u16| if a == zgw_core::device::NO_ADDR { Value::Null } else { a.into() };
+    json!({
+        "phase": j.phase.as_str(),
+        "from": addr(j.from),
+        "to": if j.phase == devices::RejoinPhase::Done { addr(j.to) } else { Value::Null },
+        "tries": j.tries,
+        "started_s": ago_s(j.started_us),
+        "phase_s": ago_s(j.phase_us),
+        "error": j.error,
+    })
+}
+
+/// Ask a battery device to pick its parent again (leave and rejoin straight away). The gateway waits for the device to
+/// wake up and sends it then; progress comes in the device list (`rejoin`) and "rejoin" events. {cancel: true} stops
+/// waiting.
 fn h_device_rejoin(r: &mut Req) -> R {
     require_auth!(r);
     let v = body!(r);
     let Some(ieee) = jstr(&v, "ieee").and_then(eui64::parse) else { return err(r, 400, "Missing device") };
+    if v.get("cancel").and_then(Value::as_bool) == Some(true) {
+        return if devices::cancel_rejoin(&ieee) { ok(r, 200) } else { err(r, 409, "Nothing to stop: the device already joined again") };
+    }
     match devices::rechoose_parent(&ieee) {
-        Ok(()) => ok(r, 202),
+        Ok(j) => send_json(r, 202, &json!({ "rejoin": rejoin_json(&j) })),
         Err(devices::RejoinErr::NotFound) => err(r, 404, "Device not found"),
         Err(devices::RejoinErr::NotEndDevice) => {
             err(r, 400, "Only battery devices have a parent; mains-powered devices already talk to every neighbor")
         }
-        Err(devices::RejoinErr::Failed) => err(r, 500, "Zigbee did not accept the command"),
+        Err(devices::RejoinErr::Busy) => err(r, 503, "Zigbee is busy, try again"),
     }
 }
 

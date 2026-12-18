@@ -1612,9 +1612,42 @@ function deviceLiveHtml(d) {
   }
   return html;
 }
+const viaHtml = (d) => (d.parent == null ? `<span class="muted">${t('Unknown, wait for the next map scan')}</span>` : d.parent === 0 ? t('Directly to the gateway') : t('Via {name}', { name: esc(nodeName(d.parent)) }));
+// "Connection" section of a battery device: its parent, and the progress / outcome of "pick parent again"
+function connHtml(d) {
+  const j = d.rejoin;
+  const name = (a) => (a == null ? t('unknown') : a === 0 ? t('the gateway') : esc(nodeName(a)));
+  const pick = `<button type="button" class="btn btn-outline btn-sm" data-action="open-rejoin" data-ieee="${esc(d.ieee)}">${ic('refresh')}${t('Pick parent again')}</button>`;
+  const stop = `<button type="button" class="btn btn-ghost btn-sm" data-action="cancel-rejoin" data-ieee="${esc(d.ieee)}">${t('Stop waiting')}</button>`;
+  let sub = t('Moved it? Ask it to pick the closest parent again.'), btn = pick, status = '';
+  if (j?.phase === 'waiting') {
+    sub = spinnerLabel(t('Waiting for the device to wake up…'));
+    btn = stop;
+    status = alertBox('info', t('The gateway sends the request as soon as it hears from the device. Press its button briefly (do not hold it) to wake it now.'));
+  } else if (j?.phase === 'sent') {
+    sub = spinnerLabel(t('Request delivered, waiting for it to join again…'));
+    btn = stop;
+    if (j.tries > 1) status = alertBox('info', t('Sent {n} times: the device kept talking without joining again. Trying again when it next wakes up.', { n: j.tries }));
+  } else if (j?.phase === 'joined') {
+    sub = spinnerLabel(t('Joined again, finding out which device it connects through…'));
+    btn = '';
+  } else if (j?.phase === 'done') {
+    status = j.to == null ? alertBox('success', t('Back on the network. Its new parent shows after the next map scan.'))
+      : j.from != null && j.to === j.from ? alertBox('info', t('Still connects through {name}: that is still the best signal it hears.', { name: name(j.to) }))
+      : alertBox('success', t('Now connects through {to} (was {from}).', { to: name(j.to), from: name(j.from) }));
+  } else if (j?.phase === 'failed') {
+    status = alertBox('warning', esc(tServer(j.error || '')));
+  }
+  return `<span class="section-label">${t('Connection')}</span>
+    <div class="card list"><div class="list-item wrap">
+      <span class="grow"><span class="title">${viaHtml(d)}</span><span class="sub">${sub}</span></span>${btn}
+    </div></div>${status}`;
+}
 function refreshDeviceLive() {
-  const box = $('#dev-live');
   const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+  const conn = $('#dev-conn');
+  if (conn && d) conn.innerHTML = connHtml(d);
+  const box = $('#dev-live');
   // Not while the user drags the position slider
   if (box && d && document.activeElement?.id !== 'cover-pos') box.innerHTML = deviceLiveHtml(d);
 }
@@ -1668,7 +1701,7 @@ function dialogHtml(name) {
     const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
     if (!d) return `${dlgHead(t('Device not found'), t('The device may have left the network.'))}<div class="dlg-foot"><button class="btn btn-primary" data-action="close-dialog">${t('Close')}</button></div>`;
     const l = lqiLevel(d.lqi);
-    const via = d.parent == null ? `<span class="muted">${t('Unknown, wait for the next map scan')}</span>` : d.parent === 0 ? t('Directly to the gateway') : t('Via {name}', { name: esc(nodeName(d.parent)) });
+    const via = viaHtml(d);
     const v = d.sensor;
     const tile = (icon, label, value, extra = '') => `<div class="metric"><span class="metric-label">${ic(icon)}${label}</span><span class="metric-value num">${value}</span>${extra}</div>`;
     const readings = isClimate(d) || v ? `<div class="field">
@@ -1692,13 +1725,7 @@ function dialogHtml(name) {
           <p class="hint" id="dev-name-hint">${t('e.g. Living room plug. Up to 31 bytes (about 15 accented characters).')}</p>
         </div>
         <div id="form-error"></div>
-        ${d.type === 'end_device' ? `<div class="field">
-          <span class="section-label">${t('Connection')}</span>
-          <div class="card list"><div class="list-item wrap">
-            <span class="grow"><span class="title">${via}</span><span class="sub">${t('Moved it? Ask it to pick the closest parent again.')}</span></span>
-            <button type="button" class="btn btn-outline btn-sm" data-action="open-rejoin" data-ieee="${esc(d.ieee)}">${ic('refresh')}${t('Pick parent again')}</button>
-          </div></div>
-        </div>` : ''}
+        ${d.type === 'end_device' ? `<div id="dev-conn" class="field">${connHtml(d)}</div>` : ''}
         <div class="field">
           <span class="section-label">${t('Technical details')}</span>
           <dl class="rows card" style="margin:0">
@@ -1734,7 +1761,7 @@ function dialogHtml(name) {
     const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
     return `${dlgHead(t('Pick parent again for {name}?', { name: esc(d ? devName(d) : t('this device')) }), t('The device leaves the network and joins again right away through the closest gateway or plug. No need to pair again.'))}
       <div class="dlg-body">
-        ${alertBox('info', t('A battery device only receives the command when it wakes up. Press its button briefly (do not hold it) to wake it now.'))}
+        ${alertBox('info', t('A battery device only receives the command while it is awake. The gateway waits and sends it as soon as it hears from the device; press its button briefly (do not hold it) to wake it now.'))}
         <p class="hint">${t('A few older devices ignore the “join again” part and stay out of the network. If it has not come back after 10 minutes, pair it again.')}</p>
       </div>
       <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
@@ -2017,16 +2044,26 @@ const actions = {
     poll();
   },
   async rejoin(btn) {
-    const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+    const ieee = S.dialogArg;
     setBusy(btn, true, t('Sending command…'));
     try {
-      await api('POST', '/api/devices/rejoin', { ieee: S.dialogArg });
-      $('#dlg').close();
-      toast(t('Sent. {name} will pick its parent again the next time it wakes up.', { name: d ? devName(d) : t('The device') }));
+      const r = await api('POST', '/api/devices/rejoin', { ieee });
+      const d = (S.devices || []).find((x) => x.ieee === ieee);
+      if (d && r?.rejoin) d.rejoin = r.rejoin;
+      openDialog('device', ieee); // back to the device, where the progress shows
     } catch (e) {
       setBusy(btn, false);
       toast(t('Could not send the command: {err}', { err: e.message }), 'err');
     }
+  },
+  async 'cancel-rejoin'(btn) {
+    setBusy(btn, true, t('Stopping…'));
+    try {
+      await api('POST', '/api/devices/rejoin', { ieee: btn.dataset.ieee, cancel: true });
+    } catch (e) {
+      toast(t('Could not stop: {err}', { err: e.message }), 'err');
+    }
+    loadDevices();
   },
   'pick-wifi'(btn) {
     S.wifi.selected = btn.dataset.ssid;
@@ -2301,6 +2338,12 @@ function connectWs() {
       toast(t('Device {addr} joined the network', { addr: hex4(ev.short_addr) }));
       renderApp(); refreshPairDialog();
     } else if (ev.type === 'devices') {
+      loadDevices();
+    } else if (ev.type === 'rejoin') {
+      const d = (S.devices || []).find((x) => x.ieee === ev.ieee);
+      const name = d ? devName(d) : t('The device');
+      if (ev.phase === 'done') toast(t('{name} picked its parent again', { name }));
+      else if (ev.phase === 'failed') toast(t('{name} could not pick its parent again', { name }), 'err');
       loadDevices();
     } else if (ev.type === 'channel_move') {
       poll();

@@ -133,6 +133,10 @@ struct St {
     cmd_seq: u32,
     /// Actions assigned to remote buttons (stored in flash)
     rules: Vec<Rule>,
+    /// Battery devices asked to pick their parent again, with the outcome (kept in memory only)
+    rejoins: Vec<Rejoin>,
+    /// When the current / last map scan started
+    scan_started_us: i64,
 }
 
 static ST: Mutex<St> = Mutex::new(St {
@@ -149,6 +153,8 @@ static ST: Mutex<St> = Mutex::new(St {
     cmds: [None; CMD_SLOTS],
     cmd_seq: 0,
     rules: Vec::new(),
+    rejoins: Vec::new(),
+    scan_started_us: 0,
 });
 
 fn st() -> std::sync::MutexGuard<'static, St> {
@@ -924,9 +930,13 @@ pub fn on_frame(f: &Frame) {
         }
     }
     let heard = idx.map(|i| s.devs[i].ieee);
+    let rejoin = heard.and_then(|ieee| rejoin_heard_zb(&mut s, ieee, src));
     drop(s);
     if let Some(ieee) = heard {
         crate::chan::on_heard(&ieee, src); // a battery device is awake right now
+    }
+    if let Some(r) = rejoin {
+        emit_rejoin(&r);
     }
     if changed {
         schedule_save();
@@ -1076,6 +1086,7 @@ fn finish_scan_zb(s: &mut St) {
             send_interview_zb(d);
         }
     }
+    rejoin_after_scan(s);
 }
 
 fn next_router_zb(s: &mut St) {
@@ -1173,6 +1184,7 @@ fn start_scan_zb() {
         return;
     }
     s.map.scanning = true;
+    s.scan_started_us = now_us();
     s.map.routers_failed = 0;
     s.failed.clear();
     s.prev = s.devs.iter().filter(|d| d.parent != NO_ADDR).map(|d| (d.ieee, d.parent, d.lqi)).collect();
@@ -1250,6 +1262,7 @@ fn tick() {
     if offline_changed {
         emit_simple("devices");
     }
+    rejoin_tick();
     sched::after(TICK_MS, tick);
 }
 
@@ -1286,9 +1299,15 @@ pub fn on_announce(short_addr: u16, ieee: [u8; 8]) {
     if s.ms.busy && s.ms.addr == short_addr {
         s.ms.busy = false; // drop the unfinished setup, start over
     }
+    let rejoin = rejoin_announced(&mut s, ieee);
     drop(s);
     if changed {
         schedule_save();
+    }
+    if let Some(r) = rejoin {
+        emit_rejoin(&r);
+        // Give the device and its new parent a moment to settle, then find out who the parent is
+        sched::after(REJOIN_SETTLE_MS, move || find_new_parent(ieee));
     }
     crate::chan::on_heard(&ieee, short_addr);
     emit_simple("devices");
@@ -1398,23 +1417,274 @@ pub fn rename(ieee: &[u8; 8], name: &str) -> Result<(), RenameErr> {
     Ok(())
 }
 
-pub enum RejoinErr {
-    NotFound,
-    NotEndDevice,
+// ---------- Pick parent again (battery devices) ----------
+// A sleepy device's parent keeps a message for it only until its next poll (~7.7 s), and many sensors sleep for minutes
+// or hours. So the gateway remembers the request and sends Mgmt_Leave (rejoin) right after hearing from the device, when
+// it is awake and polling. Once the device announces itself again, the gateway's own neighbor table or a map scan tells
+// which parent it took.
+
+/// Heard again this long after the request without rejoining = it did not act on it: send again
+const REJOIN_RESEND_US: i64 = 20_000_000;
+const REJOIN_TRIES: u8 = 3;
+/// A frame this soon after the first (blind) send may have been on its way already: do not send twice
+const REJOIN_BLIND_GAP_US: i64 = 2_000_000;
+/// Longest wait for the device to wake up / come back
+const REJOIN_WAIT_US: i64 = 2 * 3600 * 1_000_000;
+const REJOIN_SETTLE_MS: u64 = 3000;
+/// Joined again but no map scan found its parent by then: finish with what is known
+const REJOIN_FIND_US: i64 = 5 * 60 * 1_000_000;
+/// Keep the outcome this long for the web
+const REJOIN_KEEP_US: i64 = 3600 * 1_000_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RejoinPhase {
+    /// Waiting for the device to wake up
+    Waiting,
+    /// Sent while it was awake, waiting for it to join again
+    Sent,
+    /// Joined again, finding out its parent
+    Joined,
+    Done,
     Failed,
 }
 
-/// Make a battery device pick its parent again (see zigbee::leave_rejoin).
-pub fn rechoose_parent(ieee: &[u8; 8]) -> Result<(), RejoinErr> {
-    let (short, typ) = {
-        let s = st();
-        let d = s.find_ieee(ieee).map(|i| &s.devs[i]).filter(|d| d.short_addr != NO_ADDR).ok_or(RejoinErr::NotFound)?;
-        (d.short_addr, d.dev_type)
-    };
-    if typ != DevType::EndDevice {
+impl RejoinPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RejoinPhase::Waiting => "waiting",
+            RejoinPhase::Sent => "sent",
+            RejoinPhase::Joined => "joined",
+            RejoinPhase::Done => "done",
+            RejoinPhase::Failed => "failed",
+        }
+    }
+
+    fn active(self) -> bool {
+        matches!(self, RejoinPhase::Waiting | RejoinPhase::Sent | RejoinPhase::Joined)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Rejoin {
+    pub ieee: [u8; 8],
+    pub phase: RejoinPhase,
+    /// Parent before the request (NO_ADDR = unknown)
+    pub from: u16,
+    /// Parent after rejoining (Done; NO_ADDR = unknown)
+    pub to: u16,
+    /// Times the request was sent while the device was awake
+    pub tries: u8,
+    pub started_us: i64,
+    /// Last time the request was sent, 0 = never
+    pub sent_us: i64,
+    pub phase_us: i64,
+    /// Why it failed (English, shown in the web UI)
+    pub error: Option<&'static str>,
+}
+
+impl Rejoin {
+    fn set_phase(&mut self, p: RejoinPhase) {
+        self.phase = p;
+        self.phase_us = now_us();
+    }
+}
+
+fn emit_rejoin(r: &Rejoin) {
+    zigbee::emit(
+        &serde_json::json!({"type": "rejoin", "ieee": eui64::format(&r.ieee), "phase": r.phase.as_str()}).to_string(),
+    );
+}
+
+/// The device's parent is now `to`: finish the request and keep the map in step.
+fn rejoin_done(s: &mut St, k: usize, to: u16) {
+    let ieee = s.rejoins[k].ieee;
+    if to != NO_ADDR {
+        if let Some(i) = s.find_ieee(&ieee) {
+            s.devs[i].parent = to;
+        }
+    }
+    let r = &mut s.rejoins[k];
+    r.to = to;
+    r.set_phase(RejoinPhase::Done);
+    info!(target: TAG, "{} picked its parent again: 0x{:04x} -> 0x{to:04x}", eui64::format(&ieee), r.from);
+}
+
+/// Heard from the device (Zigbee lock and ST held): it is awake, so send the request now. Some = the request changed.
+fn rejoin_heard_zb(s: &mut St, ieee: [u8; 8], short: u16) -> Option<Rejoin> {
+    let now = now_us();
+    let r = s.rejoins.iter_mut().find(|r| r.ieee == ieee)?;
+    match r.phase {
+        RejoinPhase::Waiting if r.sent_us == 0 || now - r.sent_us >= REJOIN_BLIND_GAP_US => {}
+        RejoinPhase::Sent if now - r.sent_us >= REJOIN_RESEND_US => {
+            if r.tries >= REJOIN_TRIES {
+                warn!(target: TAG, "0x{short:04x} keeps talking after {REJOIN_TRIES} leave-and-rejoin requests: it ignores them");
+                r.error = Some("The device ignores the request. To move it, pair it again near the new parent.");
+                r.set_phase(RejoinPhase::Failed);
+                return Some(*r);
+            }
+        }
+        _ => return None,
+    }
+    if !zigbee::leave_rejoin_zb(short, ieee) {
+        return None; // try again next time it is heard
+    }
+    r.tries += 1;
+    r.sent_us = now;
+    info!(target: TAG, "0x{short:04x} is awake: asked it to leave and rejoin (try {})", r.tries);
+    let changed = r.phase != RejoinPhase::Sent;
+    r.set_phase(RejoinPhase::Sent);
+    changed.then_some(*r)
+}
+
+/// The device announced itself again (ST held). Some = it was asked to pick its parent again.
+fn rejoin_announced(s: &mut St, ieee: [u8; 8]) -> Option<Rejoin> {
+    let r = s.rejoins.iter_mut().find(|r| r.ieee == ieee && matches!(r.phase, RejoinPhase::Waiting | RejoinPhase::Sent))?;
+    r.set_phase(RejoinPhase::Joined);
+    info!(target: TAG, "{} joined again, finding its new parent", eui64::format(&ieee));
+    Some(*r)
+}
+
+/// After rejoining: a child of the gateway shows in its own neighbor table; otherwise ask the routers (map scan).
+fn find_new_parent(ieee: [u8; 8]) {
+    let done = zigbee::locked(|| {
+        let nbs = zigbee::neighbors();
+        let mut s = st();
+        let k = s.rejoins.iter().position(|r| r.ieee == ieee && r.phase == RejoinPhase::Joined)?;
+        let short = s.find_ieee(&ieee).map(|i| s.devs[i].short_addr)?;
+        if nbs.iter().any(|n| n.short_addr == short && n.relationship == 1) {
+            rejoin_done(&mut s, k, 0x0000);
+            return Some(s.rejoins[k]);
+        }
+        drop(s);
+        start_scan_zb(); // if a scan is already running, rejoin_after_scan starts another one
+        None
+    });
+    if let Some(r) = done {
+        emit_rejoin(&r);
+        emit_simple("devices");
+    }
+}
+
+/// A map scan finished (ST held): devices that joined again before it started now have a known parent.
+fn rejoin_after_scan(s: &mut St) {
+    let mut rescan = false;
+    for k in 0..s.rejoins.len() {
+        if s.rejoins[k].phase != RejoinPhase::Joined {
+            continue;
+        }
+        if s.scan_started_us < s.rejoins[k].phase_us {
+            rescan = true; // the scan was already running when it rejoined
+            continue;
+        }
+        let parent = s.find_ieee(&s.rejoins[k].ieee).map_or(NO_ADDR, |i| s.devs[i].parent);
+        rejoin_done(s, k, parent);
+        emit_rejoin(&s.rejoins[k]);
+    }
+    if rescan {
+        sched::after(1000, || {
+            let _ = scan_map();
+        });
+    }
+}
+
+/// Deadlines and clean-up (every tick).
+fn rejoin_tick() {
+    let now = now_us();
+    let mut changed = Vec::new();
+    {
+        let mut s = st();
+        for k in 0..s.rejoins.len() {
+            let r = s.rejoins[k];
+            match r.phase {
+                RejoinPhase::Waiting | RejoinPhase::Sent if now - r.started_us > REJOIN_WAIT_US => {
+                    let r = &mut s.rejoins[k];
+                    r.error = Some(if r.phase == RejoinPhase::Waiting {
+                        "The device did not wake up within 2 hours. Press its button to wake it, then try again."
+                    } else {
+                        "Not heard from since the request. If it does not respond, pair it again."
+                    });
+                    r.set_phase(RejoinPhase::Failed);
+                    changed.push(*r);
+                }
+                RejoinPhase::Joined if now - r.phase_us > REJOIN_FIND_US => {
+                    let parent = s.find_ieee(&r.ieee).map_or(NO_ADDR, |i| s.devs[i].parent);
+                    rejoin_done(&mut s, k, parent);
+                    changed.push(s.rejoins[k]);
+                }
+                _ => {}
+            }
+        }
+        s.rejoins.retain(|r| r.phase.active() || now - r.phase_us < REJOIN_KEEP_US);
+    }
+    for r in &changed {
+        emit_rejoin(r);
+    }
+}
+
+pub enum RejoinErr {
+    NotFound,
+    NotEndDevice,
+    Busy,
+}
+
+/// Make a battery device pick its parent again. The gateway sends the request every time it hears the device while
+/// it is awake, until the device joins again; the outcome is in `rejoins()` and pushed as "rejoin" events.
+pub fn rechoose_parent(ieee: &[u8; 8]) -> Result<Rejoin, RejoinErr> {
+    if !zigbee::running() {
+        return Err(RejoinErr::Busy);
+    }
+    let Some(_zb) = zigbee::lock(Some(2000)) else { return Err(RejoinErr::Busy) };
+    let mut s = st();
+    let d = s.find_ieee(ieee).map(|i| &s.devs[i]).filter(|d| d.short_addr != NO_ADDR).ok_or(RejoinErr::NotFound)?;
+    if d.dev_type != DevType::EndDevice {
         return Err(RejoinErr::NotEndDevice);
     }
-    if zigbee::leave_rejoin(short, *ieee) { Ok(()) } else { Err(RejoinErr::Failed) }
+    let (short, from) = (d.short_addr, d.parent);
+    if let Some(r) = s.rejoins.iter().find(|r| r.ieee == *ieee && r.phase.active()) {
+        return Ok(*r); // already in progress
+    }
+    let now = now_us();
+    let mut r = Rejoin {
+        ieee: *ieee,
+        phase: RejoinPhase::Waiting,
+        from,
+        to: NO_ADDR,
+        tries: 0,
+        started_us: now,
+        sent_us: 0,
+        phase_us: now,
+        error: None,
+    };
+    // Also send right away: a device that polls often, or was just woken by its button, gets it now. If it is asleep
+    // the parent drops it after a few seconds, and it is sent again when the device is next heard.
+    if zigbee::leave_rejoin_zb(short, *ieee) {
+        r.sent_us = now;
+    }
+    info!(target: TAG, "0x{short:04x} will pick its parent again (now 0x{from:04x}), waiting for it to wake up");
+    s.rejoins.retain(|x| x.ieee != *ieee);
+    s.rejoins.push(r);
+    drop(s);
+    emit_rejoin(&r);
+    Ok(r)
+}
+
+/// Stop waiting for the device. false if there is nothing to stop (already joined again or finished).
+pub fn cancel_rejoin(ieee: &[u8; 8]) -> bool {
+    let mut s = st();
+    let n = s.rejoins.len();
+    s.rejoins.retain(|r| !(r.ieee == *ieee && matches!(r.phase, RejoinPhase::Waiting | RejoinPhase::Sent)));
+    let stopped = s.rejoins.len() < n;
+    drop(s);
+    if stopped {
+        info!(target: TAG, "Stopped asking {} to pick its parent again", eui64::format(ieee));
+        emit_simple("devices");
+    }
+    stopped
+}
+
+/// Pick-parent-again requests in progress and recent outcomes.
+pub fn rejoins() -> Vec<Rejoin> {
+    st().rejoins.clone()
 }
 
 /// Start a signal map scan (runs in the background for a few to a few dozen seconds). Err if Zigbee is busy.

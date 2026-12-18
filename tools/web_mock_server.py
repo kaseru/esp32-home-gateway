@@ -159,6 +159,27 @@ def onoff_later(dev, ep, state):
     threading.Thread(target=answer, daemon=True).start()
 
 
+def rejoin_later(dev):
+    """Pick parent again: the sensor wakes up after a few seconds, rejoins, and takes the closest router (or stays)."""
+    def run():
+        j = dev["rejoin"]
+        for phase, wait in (("sent", 5), ("joined", 4), ("done", 4)):
+            time.sleep(wait)
+            if dev["rejoin"] is not j:
+                return  # stopped
+            j.update(phase=phase, phase_s=0)
+            if phase == "sent":
+                j["tries"] = 1
+                push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
+            if phase == "done":
+                routers = [d["short_addr"] for d in STATE["devices"] if d["type"] == "router" and not d["offline"]]
+                j["to"] = next((r for r in routers if r != j["from"]), j["from"])
+                dev["parent"] = j["to"]
+            push_event({"type": "rejoin", "ieee": dev["ieee"], "phase": phase})
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def cover_later(c, act, pos):
     def move():
         time.sleep(1.5)
@@ -175,7 +196,8 @@ def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=
     return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
             "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
-            "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote, "alarm": alarm, "cover": cover}
+            "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote, "alarm": alarm, "cover": cover,
+            "rejoin": None}
 
 
 # Alarm sensor (IAS zone): kind, state; active None = no report yet
@@ -636,7 +658,19 @@ class Handler(SimpleHTTPRequestHandler):
                 if d["ieee"] == body.get("ieee"):
                     if d["type"] != "end_device":
                         return self._json(400, {"error": "Only battery devices have a parent; mains-powered devices already talk to every neighbor"})
-                    return self._json(202)
+                    j = d.get("rejoin")
+                    active = j and j["phase"] in ("waiting", "sent", "joined")
+                    if body.get("cancel"):
+                        if not active or j["phase"] == "joined":
+                            return self._json(409, {"error": "Nothing to stop: the device already joined again"})
+                        d["rejoin"] = None
+                        push_event({"type": "devices"})
+                        return self._json(200)
+                    if not active:
+                        d["rejoin"] = {"phase": "waiting", "from": d["parent"], "to": None, "tries": 0, "started_s": 0,
+                                       "phase_s": 0, "error": None}
+                        rejoin_later(d)
+                    return self._json(202, {"rejoin": d["rejoin"]})
             return self._json(404, {"error": "Device not found"})
         if url.path == "/api/devices/name":
             name = body.get("name", "").strip()

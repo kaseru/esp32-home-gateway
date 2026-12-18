@@ -1040,13 +1040,10 @@ unsafe fn send_permit(dst: u16, seconds: u8) -> z::ezb_err_t {
     z::ezb_zdo_nwk_mgmt_permit_joining_req(&req)
 }
 
-/// Ask a device to leave and immediately rejoin: it scans again and takes the best parent it hears now.
-/// A sleepy device gets the request from its parent the next time it wakes up.
-pub fn leave_rejoin(short_addr: u16, ieee: [u8; 8]) -> bool {
-    if !running() {
-        return false;
-    }
-    let Some(_g) = lock(Some(2000)) else { return false };
+/// Ask a device to leave and immediately rejoin: it scans again and takes the best parent it hears now. Zigbee lock
+/// held. A sleepy device's parent keeps the request only until its next poll (a few seconds), so send it right after
+/// hearing from the device.
+pub fn leave_rejoin_zb(short_addr: u16, ieee: [u8; 8]) -> bool {
     let mut req = z::ezb_zdo_nwk_mgmt_leave_req_t::default();
     req.dst_nwk_addr = short_addr;
     req.field.device_addr.__bindgen_anon_1.u8_ = ieee;

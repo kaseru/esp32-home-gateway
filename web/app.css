@@ -290,6 +290,7 @@ a:hover { text-decoration: underline; }
 .list-item.wrap .grow { flex: 1 1 240px; }
 .list-item .title { font-weight: 500; overflow-wrap: anywhere; }
 .list-item .sub { font-size: 12px; line-height: 16px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.list-item .sub > .spin { width: 14px; height: 14px; margin-right: 6px; vertical-align: -3px; }
 .item-icon { width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center; background: var(--muted); color: var(--muted-foreground); }
 button.list-btn {
   width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; color: inherit; font: inherit;
