@@ -393,17 +393,31 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .map-canvas svg.focus .node.hl .lbl.hidden { opacity: 1; }
 /* Live traffic: a dot travels along the route, ripples at the sender and receiver */
 .traffic { pointer-events: none; }
-.pulse { --pkt: var(--info); color: var(--pkt); }
-.pulse.out { --pkt: var(--violet); }
+/* Colours: the status light's receive / send colours (--pkt-in / --pkt-out, set on .map-body), else info / violet */
+.pulse { --pkt: var(--pkt-in, var(--info)); color: var(--pkt); }
+.pulse.out { --pkt: var(--pkt-out, var(--violet)); }
 .pulse .ripple { fill: none; stroke: currentColor; stroke-width: 2; }
 .pulse .trail { fill: currentColor; }
-.pulse .head { fill: currentColor; stroke: var(--card); stroke-width: 2; filter: drop-shadow(0 0 4px var(--pkt)); }
+/* The thin dark shadow keeps white / yellow packets visible on a light card */
+.pulse .head { fill: currentColor; stroke: var(--card); stroke-width: 2; filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.35)) drop-shadow(0 0 4px var(--pkt)); }
 .link.main.live { stroke-width: 3.5; transition: stroke-width 120ms var(--ease); }
 .node.talk .dot { stroke-width: 3.5px; }
-.map-legend i.pkt { width: 8px; height: 8px; border-radius: 50%; background: var(--info); box-shadow: 0 0 0 2px var(--info-soft); }
-.map-legend i.pkt.out { background: var(--violet); box-shadow: 0 0 0 2px var(--violet-soft); }
+.map-legend i.pkt { --pkt: var(--pkt-in, var(--info)); width: 8px; height: 8px; border-radius: 50%; background: var(--pkt);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.15), 0 0 0 3px color-mix(in srgb, var(--pkt) 25%, transparent); }
+.map-legend i.pkt.out { --pkt: var(--pkt-out, var(--violet)); }
+/* Delivery result floating up from a device: green tick = it received the request, red cross = it never got there */
+.ack circle { fill: var(--success); stroke: var(--card); stroke-width: 2; }
+.ack.fail circle { fill: var(--destructive); }
+.ack path { fill: none; stroke: #fff; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
+.ack { filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.25)); }
+.map-legend i.ack { width: 14px; height: 14px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--success); color: #fff; }
+.map-legend i.ack.fail { background: var(--destructive); }
+.map-legend i.ack svg { width: 10px; height: 10px; stroke-width: 3.5; }
 .map-tree .tree-dot.talk { animation: talk 700ms var(--ease); }
+.map-tree .tree-dot.ack { animation: ack 900ms var(--ease); --ack: var(--success); }
+.map-tree .tree-dot.nak { animation: ack 900ms var(--ease); --ack: var(--destructive); }
 @keyframes talk { 30% { transform: scale(1.8); box-shadow: 0 0 0 4px var(--info-soft); } }
+@keyframes ack { 30% { transform: scale(1.8); background: var(--ack); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ack) 25%, transparent); } }
 .map-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 4px 8px 0; font-size: 12px; color: var(--muted-foreground); }
 .map-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .map-legend i { width: 16px; height: 3px; border-radius: 2px; display: inline-block; }

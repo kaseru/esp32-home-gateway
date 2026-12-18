@@ -103,7 +103,28 @@ pub fn emit(json: &str) {
 
 /// Last time each (src, dst) pair was reported to the web, to keep chatty devices from flooding the WebSocket.
 static TRAFFIC_SEEN: Mutex<Vec<(u16, u16, i64)>> = Mutex::new(Vec::new());
+/// Same for delivery reports: (device, 1 delivered / 0 lost).
+static DELIVERY_SEEN: Mutex<Vec<(u16, u16, i64)>> = Mutex::new(Vec::new());
 const TRAFFIC_GAP_US: i64 = 400_000;
+
+/// True if the pair (a, b) was not reported in the last 400 ms (and remember it now).
+fn fresh(seen: &Mutex<Vec<(u16, u16, i64)>>, a: u16, b: u16) -> bool {
+    let now = now_us();
+    let mut seen = seen.lock().unwrap();
+    if let Some(e) = seen.iter_mut().find(|e| e.0 == a && e.1 == b) {
+        if now - e.2 < TRAFFIC_GAP_US {
+            return false;
+        }
+        e.2 = now;
+    } else {
+        if seen.len() >= 32 {
+            seen.sort_by_key(|e| e.2);
+            seen.remove(0);
+        }
+        seen.push((a, b, now));
+    }
+    true
+}
 
 /// Tell the web that a packet went from `src` to `dst` (0x0000 = the gateway), for the signal map animation.
 /// The same pair is reported at most once per 400 ms.
@@ -115,23 +136,20 @@ fn traffic(src: u16, dst: u16) {
     if EVENT_CB.get().is_none() || src == dst || dst >= 0xFFF8 {
         return; // no web yet, or a broadcast
     }
-    let now = now_us();
-    {
-        let mut seen = TRAFFIC_SEEN.lock().unwrap();
-        if let Some(e) = seen.iter_mut().find(|e| e.0 == src && e.1 == dst) {
-            if now - e.2 < TRAFFIC_GAP_US {
-                return;
-            }
-            e.2 = now;
-        } else {
-            if seen.len() >= 32 {
-                seen.sort_by_key(|e| e.2);
-                seen.remove(0);
-            }
-            seen.push((src, dst, now));
-        }
+    if fresh(&TRAFFIC_SEEN, src, dst) {
+        emit(&format!("{{\"type\":\"traffic\",\"src\":{src},\"dst\":{dst}}}"));
     }
-    emit(&format!("{{\"type\":\"traffic\",\"src\":{src},\"dst\":{dst}}}"));
+}
+
+/// Tell the web whether a request the gateway sent reached `dst` (it acknowledged or answered it), so the map can show
+/// a tick or a cross over the device. Reported at most once per 400 ms per device and outcome.
+fn delivery(dst: u16, ok: bool) {
+    if EVENT_CB.get().is_none() || dst == 0 || dst >= 0xFFF8 {
+        return;
+    }
+    if fresh(&DELIVERY_SEEN, dst, ok as u16) {
+        emit(&format!("{{\"type\":\"delivery\",\"dst\":{dst},\"ok\":{ok}}}"));
+    }
 }
 
 pub fn info() -> Info {
@@ -370,12 +388,25 @@ fn sent(addr: u16, err: z::ezb_err_t) -> bool {
     ok
 }
 
+/// The stack finished sending a unicast ZCL command (Zigbee task). Status 0 = the device acknowledged it (for a
+/// sleeping device: it picked the packet up when it woke); otherwise it never got there (no route, no answer after the
+/// retries, or a sleeping device that did not wake in time). `user` carries the device address.
+unsafe extern "C" fn zcl_confirm(cnf: *mut z::ezb_af_user_cnf_t, user: *mut c_void) {
+    delivery(user as usize as u16, cnf.as_ref().is_some_and(|c| c.status == 0));
+}
+
+/// Ask the stack to report whether the command reached `addr` (see `zcl_confirm`).
+fn confirm_ctx(addr: u16) -> z::ezb_zcl_cmd_cnf_ctx_t {
+    z::ezb_zcl_cmd_cnf_ctx_t { cb: Some(zcl_confirm), user_ctx: addr as usize as *mut c_void }
+}
+
 fn cmd_ctrl(addr: u16, ep: u8, cluster: u16) -> z::ezb_zcl_cmd_ctrl_t {
     let mut c = z::ezb_zcl_cmd_ctrl_t::default();
     c.dst_addr = short_dst(addr);
     c.dst_ep = ep;
     c.src_ep = EP_ID;
     c.cluster_id = cluster;
+    c.cnf_ctx = confirm_ctx(addr);
     c
 }
 
@@ -433,10 +464,7 @@ impl OnOff {
 /// On/off/toggle, requesting a Default Response to know the device received it.
 pub fn onoff(addr: u16, ep: u8, cmd: OnOff) -> bool {
     let mut c = z::ezb_zcl_on_off_cmd_t::default();
-    c.cmd_ctrl.dst_addr = short_dst(addr);
-    c.cmd_ctrl.dst_ep = ep;
-    c.cmd_ctrl.src_ep = EP_ID;
-    c.cmd_ctrl.dis_default_rsp = false;
+    c.cmd_ctrl = cluster_ctrl(addr, ep);
     let err = unsafe {
         match cmd {
             OnOff::On => z::ezb_zcl_on_off_on_cmd_req(&c),
@@ -460,6 +488,7 @@ fn cluster_ctrl(addr: u16, ep: u8) -> z::ezb_zcl_cluster_cmd_ctrl_t {
     c.dst_ep = ep;
     c.src_ep = EP_ID;
     c.dis_default_rsp = false;
+    c.cnf_ctx = confirm_ctx(addr);
     c
 }
 
@@ -528,9 +557,11 @@ fn pack<T>(cb: Cb<T>, ctx: u32, addr: u16) -> *mut c_void {
     Box::into_raw(Box::new((cb, ctx, addr))) as *mut c_void
 }
 
-/// Take back the context; when the device answered, show its reply on the map.
+/// Take back the context in the stack's callback: mark the request as delivered or lost on the map, and when the
+/// device answered, show its reply travelling back.
 unsafe fn unpack<T>(p: *mut c_void, answered: bool) -> (Cb<T>, u32) {
     let (cb, ctx, addr) = *Box::from_raw(p as *mut (Cb<T>, u32, u16));
+    delivery(addr, answered);
     if answered {
         traffic(addr, 0);
     }
@@ -547,8 +578,9 @@ fn send(addr: u16, err: z::ezb_err_t, ctx: *mut c_void, free: unsafe fn(*mut c_v
     true
 }
 
+/// The request was never sent: just free the context.
 unsafe fn free_ctx<T>(p: *mut c_void) {
-    let _ = unpack::<T>(p, false);
+    drop(Box::from_raw(p as *mut (Cb<T>, u32, u16)));
 }
 
 /// Bind cluster `cluster` on the device's endpoint `src_ep` to the gateway's endpoint. Result: response status.

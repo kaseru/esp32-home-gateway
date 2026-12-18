@@ -146,6 +146,7 @@ def onoff_later(dev, ep, state):
         push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
         time.sleep(3 if dev["offline"] else 0.4)
         ok = not dev["offline"]
+        push_event({"type": "delivery", "dst": dev["short_addr"], "ok": ok})
         if ok:
             push_event({"type": "traffic", "src": dev["short_addr"], "dst": 0})
             ep["on"] = (not ep["on"]) if state == "toggle" else state == "on"
@@ -180,9 +181,17 @@ def rejoin_later(dev):
     threading.Thread(target=run, daemon=True).start()
 
 
-def cover_later(c, act, pos):
+def cover_later(dev, act, pos):
+    """The gateway sends the command; an offline shutter never acknowledges it (lost after a few seconds)."""
+    c = dev["cover"]
+
     def move():
-        time.sleep(1.5)
+        push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
+        time.sleep(3 if dev["offline"] else 0.3)
+        push_event({"type": "delivery", "dst": dev["short_addr"], "ok": not dev["offline"]})
+        if dev["offline"]:
+            return
+        time.sleep(1.2)
         if act != "stop":
             c["open_pct"] = {"open": 100, "close": 0}.get(act, pos)
             c["updated_s"] = 0
@@ -314,10 +323,19 @@ def traffic_loop():
     while True:
         time.sleep(random.uniform(0.4, 1.6))
         with LOCK:
-            devs = [d for d in STATE.get("devices", []) if not d["offline"]] if STATE.get("scenario") == "mesh" else []
-        if devs:
-            sa = random.choice(devs)["short_addr"]
-            push_event({"type": "traffic", "src": sa, "dst": 0} if random.random() < 0.7 else {"type": "traffic", "src": 0, "dst": sa})
+            devs = STATE.get("devices", []) if STATE.get("scenario") == "mesh" else []
+        if not devs:
+            continue
+        d = random.choice(devs)
+        sa = d["short_addr"]
+        if random.random() < 0.7:
+            if not d["offline"]:  # an offline device says nothing
+                push_event({"type": "traffic", "src": sa, "dst": 0})
+        else:
+            # The gateway polls it: acknowledged, or lost when it is offline (the firmware reports that after retries)
+            push_event({"type": "traffic", "src": 0, "dst": sa})
+            threading.Timer(0.3 if not d["offline"] else 2.5,
+                            push_event, [{"type": "delivery", "dst": sa, "ok": not d["offline"]}]).start()
 
 
 def move_json(s):
@@ -702,7 +720,7 @@ class Handler(SimpleHTTPRequestHandler):
             c = dev.get("cover")
             if not c or c["ep"] != body.get("ep"):
                 return self._json(400, {"error": "This endpoint is not a roller shutter or curtain"})
-            cover_later(c, act, pos)
+            cover_later(dev, act, pos)
             return self._json(202)
         if url.path == "/api/remote/action":
             dev = next((d for d in STATE["devices"] if d["ieee"] == body.get("remote")), None)
@@ -768,7 +786,7 @@ class Handler(SimpleHTTPRequestHandler):
             pos = body.get("position")
             if cmd == "position" and not (isinstance(pos, int) and 0 <= pos <= 100):
                 return self._json(400, {"error": "position must be 0 (closed) to 100 (open)"})
-            cover_later(dev["cover"], cmd, pos)
+            cover_later(dev, cmd, pos)
         print(f"API command {cmd} to {t['id']} (key {caller})", flush=True)
         return self._json(202, {"id": t["id"], "cmd": cmd})
 
