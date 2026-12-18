@@ -832,5 +832,7 @@ const VI = {
   'Could not save the order: {err}': 'Không lưu được thứ tự: {err}',
   'Invalid order': 'Thứ tự không hợp lệ',
   'No action yet': 'Chưa gán việc',
+  'Press': 'Bấm',
+  'Details of {name}': 'Chi tiết {name}',
   'Choose what it does in the device details': 'Chọn việc cho nút trong chi tiết thiết bị',
 };
