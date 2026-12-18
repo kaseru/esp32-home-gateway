@@ -756,14 +756,9 @@ const VI = {
   /* ----- Roller shutters ----- */
   'Roller shutter or curtain': 'Cửa cuốn hoặc rèm',
   'Roller shutter': 'Cửa cuốn',
-  'Position unknown': 'Chưa biết vị trí',
-  'Open {n}%': 'Mở {n}%',
   'Stop': 'Dừng',
   'Control {name}': 'Điều khiển {name}',
-  'reported {ago}': 'cập nhật {ago}',
-  'The motor reports its position after it moves': 'Động cơ báo vị trí sau khi chạy',
-  'Move to': 'Đưa tới',
-  '0% is fully closed, 100% fully open. Release the slider to move.': '0% là đóng hết, 100% là mở hết. Thả thanh trượt để cửa chạy.',
+  'Open, close or stop': 'Mở, đóng hoặc dừng',
   'Missing device, endpoint or action (open, close, stop, position 0–100)': 'Thiếu thiết bị, endpoint hoặc lệnh (mở, đóng, dừng, vị trí 0–100)',
   'This endpoint is not a roller shutter or curtain': 'Thiết bị này không phải cửa cuốn hay rèm',
   /* ----- API keys ----- */

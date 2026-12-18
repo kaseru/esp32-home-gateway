@@ -625,11 +625,6 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .item-icon.is-on { background: var(--primary-soft); color: var(--primary); }
 .item-icon.is-alarm { background: var(--destructive-soft); color: var(--destructive); }
 .cover-btns { display: flex; gap: 8px; flex-shrink: 0; }
-.cover-pos { gap: 16px; }
-.cover-pos .label { margin: 0; flex-shrink: 0; }
-.cover-pos input[type="range"] { flex: 1; min-width: 0; accent-color: var(--primary); height: 24px; }
-.cover-pos input[type="range"]:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
-.cover-pos output { min-width: 4ch; text-align: right; font-weight: 600; }
 .dev-row { padding: 0; gap: 0; }
 .dev-row .dev-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 20px; min-height: 56px; align-self: stretch; }
 .dev-switches { display: flex; align-items: center; gap: 8px; padding: 6px 16px 6px 4px; flex-shrink: 0; }

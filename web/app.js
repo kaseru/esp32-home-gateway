@@ -253,12 +253,8 @@ function onZoneEvent(ev) {
   }
   redrawRemote();
 }
-/* Roller shutters, curtains (window covering): position is % open */
-function coverText(d) {
-  const p = d.cover.open_pct;
-  if (p == null) return t('Position unknown');
-  return p >= 100 ? t('Open') : p <= 0 ? t('Closed') : t('Open {n}%', { n: p });
-}
+/* Roller shutters, curtains (window covering): open, close and stop only. The motor's position is not shown,
+   it is only a guess from run time that depends on each shutter's length. */
 function coverBtns(d, size = 'btn-sm') {
   const busy = S.pending.has(`${d.ieee}/cover`);
   const b = (act, icon, label) => `<button type="button" class="btn btn-outline btn-icon ${size}" data-action="cover" data-act="${act}"
@@ -785,7 +781,7 @@ function deviceRow(d) {
   const main = `<span class="item-icon${hazardOn(d) ? ' is-alarm' : eps.some((e) => e.on) || flash || d.alarm?.active ? ' is-on' : ''}">${ic(devIcon(d))}</span>
     <span class="grow">
       <span class="title">${esc(devName(d))}${status}</span>
-      <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.alarm ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.cover ? `${esc(devKind(d))} · ${coverText(d)}` : deviceSub(d)}</span>
+      <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.alarm ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.cover ? esc(devKind(d)) : deviceSub(d)}</span>
       <span class="sub">${d.remote ? `<span class="${flash ? 'text-primary' : ''}">${lastPress(d)}</span>` : d.alarm ? alarmWhen(d) : lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : ''}</span>
     </span>
     ${readingRow(d)}${powerReading(d)}${alarmBadge(d)}
@@ -879,7 +875,7 @@ function widgetHtml(d, w) {
       <span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span></button>`;
   }
   if (w.kind === 'cover') {
-    return wrow(wicon('blinds', d.cover.open_pct > 0 ? 'is-on' : ''), coverText(d), single ? '' : esc(w.label),
+    return wrow(wicon('blinds'), single ? t('Roller shutter') : esc(w.label), '',
       `<span class="w-btns" role="group" aria-label="${t('Control {name}', { name: esc(devName(d)) })}">${coverBtns(d)}</span>`);
   }
   if (w.kind === 'alarm') {
@@ -922,7 +918,7 @@ function widgetGroup(d) {
   const bat = d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>`
     : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : '';
   const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>` : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
-  const on = onoffEps(d).some((e) => e.on) || d.alarm?.active || d.cover?.open_pct > 0;
+  const on = onoffEps(d).some((e) => e.on) || d.alarm?.active;
   return `<section class="card wgroup${d.offline ? ' is-offline' : ''}${hazardOn(d) ? ' is-alarm' : ''}" aria-label="${esc(devName(d))}">
     <button class="list-btn wgroup-head" data-action="open-device" data-ieee="${esc(d.ieee)}" aria-label="${t('Details of {name}', { name: esc(devName(d)) })}">
       <span class="grow"><span class="title">${esc(devName(d))}${status}</span><span class="sub">${lastSeen(d)}${bat}</span></span>${ic('chevron-right', 'muted chev')}
@@ -1967,16 +1963,9 @@ function deviceLiveHtml(d) {
       <span class="sub">${l ? timeAgo(l.ago_s) : t('Press a button on the switch to see it here')}</span></span></div></div>`;
   }
   if (d.cover) {
-    const c = d.cover;
     html += `<div class="field"><span class="section-label">${t('Roller shutter')}</span>
-      <div class="card list"><div class="list-item wrap"><span class="grow"><span class="title">${coverText(d)}</span>
-        <span class="sub">${c.updated_s >= 0 ? t('reported {ago}', { ago: timeAgo(c.updated_s) }) : t('The motor reports its position after it moves')}</span></span>
-        <div class="cover-btns" role="group" aria-label="${t('Control {name}', { name: esc(devName(d)) })}">${coverBtns(d, '')}</div></div>
-      <div class="list-item cover-pos"><label class="label" for="cover-pos">${t('Move to')}</label>
-        <input type="range" id="cover-pos" min="0" max="100" step="5" value="${c.open_pct ?? 0}" data-ieee="${esc(d.ieee)}" data-ep="${c.ep}"
-          aria-describedby="cover-pos-hint" ${S.pending.has(`${d.ieee}/cover`) ? 'disabled' : ''}>
-        <output class="num" for="cover-pos">${nf0.format(c.open_pct ?? 0)}%</output></div></div>
-      <p class="hint" id="cover-pos-hint">${t('0% is fully closed, 100% fully open. Release the slider to move.')}</p></div>`;
+      <div class="card list"><div class="list-item wrap"><span class="grow"><span class="title">${t('Open, close or stop')}</span></span>
+        <div class="cover-btns" role="group" aria-label="${t('Control {name}', { name: esc(devName(d)) })}">${coverBtns(d, '')}</div></div></div></div>`;
   }
   if (d.alarm) {
     const a = d.alarm;
@@ -2041,7 +2030,7 @@ function refreshDeviceLive() {
   if (conn && d) conn.innerHTML = connHtml(d);
   const box = $('#dev-live');
   // Not while the user drags the position slider
-  if (box && d && document.activeElement?.id !== 'cover-pos') box.innerHTML = deviceLiveHtml(d);
+  if (box && d) box.innerHTML = deviceLiveHtml(d);
 }
 // Display name: shown as text; the input only appears after pressing Edit
 function nameViewHtml(d) {
@@ -2724,10 +2713,8 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.id === 'ota-file') onOtaFile(e.target);
   else if (e.target.matches('[data-remote-action]')) onRemoteActionChange(e.target);
-  else if (e.target.id === 'cover-pos') coverCmd(e.target.dataset.ieee, Number(e.target.dataset.ep), 'position', Number(e.target.value));
 });
 document.addEventListener('input', (e) => {
-  if (e.target.id === 'cover-pos') e.target.nextElementSibling.textContent = `${nf0.format(e.target.value)}%`;
   // Field showing an error: clear it as soon as the user types
   if (e.target.getAttribute('aria-invalid') === 'true') setFieldError(e.target.id, '');
 });
