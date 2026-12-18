@@ -1057,12 +1057,13 @@ function mapTreeList() {
   return `<ul class="map-tree" aria-label="${t('Devices by route to the gateway')}"><li style="--depth:0" data-sa="0"><div class="tree-row"><span class="tree-dot gw"></span><span class="grow"><span class="title">Gateway</span></span></div></li>${rows.join('')}</ul>`;
 }
 let measureCtx = null;
-let lastMap = null; // { key, el, scroll, scrolled }: last drawing, reused by drawMap when its inputs did not change
-const MAP_MIN_W = 640; // narrower boxes (phones) scroll the drawing sideways
+let lastMap = null; // { key, el }: last drawing, reused by drawMap when its inputs did not change
+const MAP_MIN_W = 640; // narrower boxes (phones) draw at this width and shrink the drawing to fit
 const phoneMq = matchMedia('(max-width: 640px)');
+let mapFs = 12; // label font size in drawing units (bigger when the drawing is shrunk, so text stays readable)
 function textWidth(t, weight = 400) {
   measureCtx = measureCtx || document.createElement('canvas').getContext('2d');
-  measureCtx.font = `${weight} 12px ${getComputedStyle(document.body).fontFamily}`;
+  measureCtx.font = `${weight} ${mapFs}px ${getComputedStyle(document.body).fontFamily}`;
   return measureCtx.measureText(t).width;
 }
 // Does a line segment intersect a rectangle? (Liang–Barsky)
@@ -1086,16 +1087,16 @@ function placeLabels(items, segs, w, h) {
   const hitAll = (b) => hit(b) || segs.some((sg) => segHitsBox(sg, b));
   const order = [...items].sort((a, b) => a.prio - b.prio);
   for (const it of order) {
-    const tw = it.tw, th = 16, g = it.r + 6;
-    const right = { anchor: 'start', x: it.x + g, y: it.y + 4, b: { x0: it.x + g - 2, y0: it.y - th / 2, x1: it.x + g + tw + 2, y1: it.y + th / 2 } };
-    const left = { anchor: 'end', x: it.x - g, y: it.y + 4, b: { x0: it.x - g - tw - 2, y0: it.y - th / 2, x1: it.x - g + 2, y1: it.y + th / 2 } };
-    const below = { anchor: 'middle', x: it.x, y: it.y + g + 10, b: { x0: it.x - tw / 2 - 2, y0: it.y + g - 2, x1: it.x + tw / 2 + 2, y1: it.y + g + th - 2 } };
+    const k = mapFs / 12, tw = it.tw, th = 16 * k, g = it.r + 6, base = 4 * k; // base: text baseline below the middle
+    const right = { anchor: 'start', x: it.x + g, y: it.y + base, b: { x0: it.x + g - 2, y0: it.y - th / 2, x1: it.x + g + tw + 2, y1: it.y + th / 2 } };
+    const left = { anchor: 'end', x: it.x - g, y: it.y + base, b: { x0: it.x - g - tw - 2, y0: it.y - th / 2, x1: it.x - g + 2, y1: it.y + th / 2 } };
+    const below = { anchor: 'middle', x: it.x, y: it.y + g + 10 * k, b: { x0: it.x - tw / 2 - 2, y0: it.y + g - 2, x1: it.x + tw / 2 + 2, y1: it.y + g + th - 2 } };
     const above = { anchor: 'middle', x: it.x, y: it.y - g - 2, b: { x0: it.x - tw / 2 - 2, y0: it.y - g - th + 2, x1: it.x + tw / 2 + 2, y1: it.y - g + 2 } };
     // Four diagonals: used when the four main directions are taken
     const diag = (sx, sy) => {
-      const x = it.x + sx * (it.r * 0.7 + 4), y = it.y + sy * (it.r * 0.7 + 10);
+      const x = it.x + sx * (it.r * 0.7 + 4), y = it.y + sy * (it.r * 0.7 + 10 * k);
       const x0 = sx > 0 ? x - 2 : x - tw - 2;
-      return { anchor: sx > 0 ? 'start' : 'end', x, y: y + 4, b: { x0, y0: y - th / 2, x1: x0 + tw + 4, y1: y + th / 2 } };
+      return { anchor: sx > 0 ? 'start' : 'end', x, y: y + base, b: { x0, y0: y - th / 2, x1: x0 + tw + 4, y1: y + th / 2 } };
     };
     const c = Math.cos(it.t), s = Math.sin(it.t);
     const main = it.center ? [below, above, right, left]
@@ -1112,20 +1113,21 @@ function placeLabels(items, segs, w, h) {
 function drawMap() {
   const box = $('#map-canvas');
   if (!box) return;
-  // Phones: the user picks the drawing or an indented list. The drawing keeps a minimum width and scrolls sideways.
+  // Phones: the user picks the drawing or an indented list. The drawing is laid out at a minimum width and shrunk
+  // to fit the box; labels get a bigger font in drawing units so they still read at about 10px on screen.
   const narrow = !!(S.mapList && phoneMq.matches); // a boolean: toggle(cls, undefined) would flip the class each redraw
   box.parentElement.classList.toggle('as-tree', narrow);
-  const scroll = !narrow && box.clientWidth < MAP_MIN_W;
-  box.classList.toggle('scroll', scroll);
-  box.addEventListener('scroll', () => { if (lastMap) lastMap.scroll = box.scrollLeft; }, { passive: true });
+  const boxW = Math.max(box.clientWidth, 240);
+  const scale = Math.min(1, boxW / MAP_MIN_W);
+  mapFs = Math.max(12, Math.round((10 / scale) * 10) / 10);
   const devs = S.devices || [];
-  const w = scroll ? MAP_MIN_W : Math.max(box.clientWidth, 280);
+  const w = scale < 1 ? MAP_MIN_W : boxW;
   // renderApp rebuilds the whole page every few seconds (status poll). If nothing the drawing depends on changed,
   // put the previous drawing back instead of redrawing, so it does not flicker and keeps hover highlight and traffic.
-  const key = JSON.stringify([narrow, w, S.mapAll, LANG, S.map?.links, S.map?.failed,
+  const key = JSON.stringify([narrow, w, boxW, S.mapAll, LANG, S.map?.links, S.map?.failed,
     devs.map((d) => [d.short_addr, d.ieee, d.type, d.offline, d.lqi, d.parent, devName(d), devIcon(d)])]);
-  if (lastMap?.key === key) { box.replaceChildren(lastMap.el); box.scrollLeft = lastMap.scroll; return; }
-  if (narrow) { mapGeo = null; box.innerHTML = mapTreeList(); lastMap = { key, el: box.firstElementChild, scroll: 0 }; return; }
+  if (lastMap?.key === key) { box.replaceChildren(lastMap.el); return; }
+  if (narrow) { mapGeo = null; box.innerHTML = mapTreeList(); lastMap = { key, el: box.firstElementChild }; return; }
   const h = Math.round(Math.min(Math.max(w * 0.7, 460), 640));
   const { pos, tree, maxDepth, cx, cy, rx, ry } = layoutMap(w, h, 110, 36);
   const { parentOf, kindOf } = tree;
@@ -1166,8 +1168,8 @@ function drawMap() {
     let lbl = '';
     for (const a of ANGLES) {
       const x = cx + rx * n * Math.cos(a), y = cy + ry * n * Math.sin(a);
-      const b = { x0: x - tw / 2 - 4, y0: y - 9, x1: x + tw / 2 + 4, y1: y + 9 };
-      if (!hitAll(b)) { boxes.push(b); lbl = `<text class="map-ring-label" x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle">${txt}</text>`; break; }
+      const k = mapFs / 12, b = { x0: x - tw / 2 - 4, y0: y - 9 * k, x1: x + tw / 2 + 4, y1: y + 9 * k };
+      if (!hitAll(b)) { boxes.push(b); lbl = `<text class="map-ring-label" x="${x.toFixed(1)}" y="${(y + 4 * k).toFixed(1)}" text-anchor="middle">${txt}</text>`; break; }
     }
     return `<ellipse class="map-ring" cx="${cx}" cy="${cy}" rx="${(rx * n).toFixed(1)}" ry="${(ry * n).toFixed(1)}"/>${lbl}`;
   };
@@ -1186,16 +1188,14 @@ function drawMap() {
     return `<g class="node n-${kind}${d?.offline ? ' off' : ''}${it.bad ? ' bad' : ''}" data-sa="${it.sa}" ${attrs}><title>${esc(desc)}</title>
       <circle class="hit" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${Math.max(r + 6, 14)}"/>
       <circle class="dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}"/>${icon}
-      ${(it.bad || it.warn) && kind !== 'gw' ? `<circle class="flag${it.bad ? '' : ' warn'}" cx="${(x + r * 0.72).toFixed(1)}" cy="${(y - r * 0.72).toFixed(1)}" r="4"/>` : ''}
+      ${(it.bad || it.warn) && kind !== 'gw' && !d.offline ? `<circle class="flag${it.bad ? '' : ' warn'}" cx="${(x + r * 0.72).toFixed(1)}" cy="${(y - r * 0.72).toFixed(1)}" r="4"/>` : ''}
       <text class="${L.hidden ? 'lbl hidden' : 'lbl'}" x="${L.x.toFixed(1)}" y="${L.y.toFixed(1)}" text-anchor="${L.anchor}">${esc(it.text)}</text></g>`;
   }).join('');
   const weak = items.filter((it) => it.bad).length;
-  box.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="group" aria-label="${t('Signal map: {n} devices, {weak} need attention', { n: devs.length, weak })}">
+  box.innerHTML = `<svg width="${Math.round(w * scale)}" height="${Math.round(h * scale)}" viewBox="0 0 ${w} ${h}" style="--map-fs:${mapFs}px" role="group" aria-label="${t('Signal map: {n} devices, {weak} need attention', { n: devs.length, weak })}">
     <g class="rings" aria-hidden="true">${rings}</g><g class="links">${lines}</g><g class="traffic" aria-hidden="true"></g><g class="nodes">${nodes}</g><g class="acks" aria-hidden="true"></g></svg>`;
   const svg = box.firstElementChild;
-  // Scrolling drawing: start with the gateway in the middle, or where the user had scrolled to
-  if (scroll) box.scrollLeft = lastMap?.scrolled ? lastMap.scroll : (w - box.clientWidth) / 2;
-  lastMap = { key, el: svg, scroll: box.scrollLeft, scrolled: scroll };
+  lastMap = { key, el: svg };
   mapGeo = { svg, pos, radius: new Map(items.map((it) => [it.sa, it.r])), up: (sa) => { const d = devByShort(sa); return d ? parentOf(d) : 0; } };
   // Hover / focus on a node: highlight its route to the gateway, dim everything else
   const focusNode = (g) => {

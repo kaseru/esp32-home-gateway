@@ -317,7 +317,6 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 }
 .seg.map-view { display: none; } /* Map / List switch: phones only */
 @media (max-width: 640px) { .seg.map-view { display: inline-flex; } }
-.map-canvas.scroll { overflow-x: auto; overscroll-behavior-x: contain; }
 .map-canvas svg:focus { outline: none; }
 .seg { display: inline-flex; padding: 2px; gap: 2px; background: var(--muted); border-radius: var(--r-md); }
 .seg button { font: inherit; font-size: 13px; font-weight: 500; color: var(--muted-foreground); background: none; border: 0; border-radius: var(--r-sm); min-height: 28px; padding: 0 10px; cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
@@ -357,9 +356,9 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .map-wrap { padding: 8px 12px 14px; min-width: 0; }
 .map-canvas { min-height: 120px; }
 .map-canvas svg { display: block; overflow: visible; }
-.map-canvas text { font-size: 12px; fill: var(--foreground); paint-order: stroke; stroke: var(--card); stroke-width: 4px; stroke-linejoin: round; }
+.map-canvas text { font-size: var(--map-fs, 12px); fill: var(--foreground); paint-order: stroke; stroke: var(--card); stroke-width: calc(var(--map-fs, 12px) / 3); stroke-linejoin: round; }
 .map-ring { fill: none; stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 4; }
-.map-canvas .map-ring-label { fill: var(--muted-foreground); font-size: 12px; }
+.map-canvas .map-ring-label { fill: var(--muted-foreground); }
 .link { stroke-linecap: round; transition: opacity 150ms var(--ease); }
 .link.main { stroke-width: 2.25; }
 .link.main.off { stroke-dasharray: 3 4; }
@@ -378,9 +377,11 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .n-router .node-ic { stroke: var(--primary); }
 .n-router .lbl { font-weight: 500; }
 .n-end .dot { fill: var(--muted-foreground); stroke: var(--card); }
-.node.off .dot { fill: var(--card); stroke: var(--muted-foreground); stroke-dasharray: 3 3; }
-.node.off .node-ic { stroke: var(--muted-foreground); }
-.node.off .lbl { fill: var(--muted-foreground); }
+/* Offline: red, so a lost device stands out */
+.node.off .dot { fill: var(--card); stroke: var(--destructive); stroke-dasharray: 3 3; }
+.n-end.off .dot { fill: var(--destructive); stroke: var(--card); stroke-dasharray: none; }
+.node.off .node-ic { stroke: var(--destructive); }
+.node.off .lbl { fill: var(--destructive); }
 .node .flag { fill: var(--destructive); stroke: var(--card); stroke-width: 2px; }
 .node .flag.warn { fill: var(--warning); }
 .node .lbl.hidden { opacity: 0; }
@@ -438,7 +439,7 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .tree-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--muted-foreground); }
 .tree-dot.r { background: var(--card); border: 2px solid var(--primary); }
 .tree-dot.gw { width: 14px; height: 14px; background: var(--primary); }
-.tree-dot.off { background: var(--card); border: 2px dashed var(--muted-foreground); }
+.tree-dot.off { background: var(--card); border: 2px dashed var(--destructive); }
 .map-side { border-top: 1px solid var(--border); padding: 14px 0 8px; display: grid; gap: 4px; align-content: start; }
 .map-side .section-label { padding: 0 20px; }
 .map-side .list + .section-label, .map-side-more + .section-label { margin-top: 12px; }
