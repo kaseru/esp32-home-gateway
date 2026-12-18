@@ -286,7 +286,8 @@ a:hover { text-decoration: underline; }
 .tab-count { font-size: 12px; line-height: 18px; padding: 0 7px; border-radius: 999px; background: var(--muted); color: var(--muted-foreground); }
 .page-tab[aria-selected="true"] .tab-count { background: var(--primary-soft); color: var(--primary); }
 .tab-panel { display: grid; gap: 16px; align-content: start; min-width: 0; }
-#panel-settings { max-width: 960px; } /* key–value cards read badly when stretched across a wide screen */
+/* Settings: cards fill the page width like the other pages; wide screens put two groups side by side */
+#panel-settings { grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); align-items: start; }
 @media (max-width: 640px) {
   .page-tab { padding: 0 10px; gap: 6px; }
   .page-tab > svg { display: none; }
