@@ -10,6 +10,7 @@ const ICONS = {
   'wifi-off': '<path d="M12 20h.01"/><path d="M8.5 16.429a5 5 0 0 1 7 0"/><path d="M5 12.859a10 10 0 0 1 5.17-2.69"/><path d="M19 12.859a10 10 0 0 0-2.007-1.523"/><path d="M2 8.82a15 15 0 0 1 4.177-2.643"/><path d="M22 8.82a15 15 0 0 0-11.288-3.764"/><path d="m2 2 20 20"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   key: '<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".5" fill="currentColor"/>',
+  route: '<circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/>',
   tower: '<path d="M4.9 16.1C1 12.2 1 5.8 4.9 1.9"/><path d="M7.8 4.7a6.14 6.14 0 0 0-.8 7.5"/><circle cx="12" cy="9" r="2"/><path d="M16.2 4.8c2 2 2.26 5.11.8 7.47"/><path d="M19.1 1.9a9.96 9.96 0 0 1 0 14.1"/><path d="M9.5 18h5"/><path d="m8 22 4-11 4 11"/>',
   radar: '<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62a10 10 0 1 0 19.02-1.27"/><path d="M16.24 7.76a6 6 0 1 0-8.01 8.91"/><path d="M12 18h.01"/><path d="M17.99 11.66a6 6 0 0 1-2.22 5.01"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/>',
   settings: '<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>',
@@ -85,6 +86,7 @@ const S = {
   ota: null,              // {file, info, error, sending, sent, total} while the firmware update dialog is open
   keys: null,            // API keys for other controllers (Settings), loaded when the page opens
   pending: new Map(),     // on/off commands waiting for the device to answer: "ieee/ep" -> {prev, want}
+  tabs: loadTabs(),       // open tab of each page: {devices, settings}, kept across reloads
 };
 
 /* ---------- API ---------- */
@@ -683,6 +685,45 @@ async function onLogin(form) {
 
 /* ---------- App shell ---------- */
 // Labels are translated at use: t(r.label)
+/* ---------- Page tabs ---------- */
+function loadTabs() {
+  try { return JSON.parse(localStorage.getItem('zgw-tabs')) || {}; } catch { return {}; }
+}
+const PAGE_TABS = {
+  devices: [['list', 'Devices', 'cable'], ['map', 'Signal map', 'route'], ['network', 'Zigbee network', 'tower']],
+  settings: [['wifi', 'WiFi', 'wifi'], ['security', 'Security', 'shield'], ['led', 'Status light', 'lightbulb'], ['system', 'System', 'cpu']],
+};
+function curTab(page) {
+  const ids = PAGE_TABS[page].map(([id]) => id);
+  return ids.includes(S.tabs[page]) ? S.tabs[page] : ids[0];
+}
+// Tab bar + the open tab's panel. counts: optional number shown next to a tab label
+function tabbed(page, panel, counts = {}) {
+  const cur = curTab(page);
+  const bar = `<div class="page-tabs" role="tablist" aria-label="${t(ROUTES[page].label)}">${PAGE_TABS[page].map(([id, label, icon]) => {
+    const on = id === cur;
+    return `<button type="button" class="page-tab" role="tab" id="tab-${page}-${id}" aria-selected="${on}" aria-controls="panel-${page}" tabindex="${on ? 0 : -1}"
+      data-action="page-tab" data-page="${page}" data-tab="${id}">${ic(icon)}<span>${t(label)}</span>${counts[id] != null ? `<span class="tab-count num">${counts[id]}</span>` : ''}</button>`;
+  }).join('')}</div>`;
+  return `${bar}<div class="tab-panel" role="tabpanel" id="panel-${page}" aria-labelledby="tab-${page}-${cur}">${panel}</div>`;
+}
+function openTab(page, tab, focus = true) {
+  S.tabs = { ...S.tabs, [page]: tab };
+  try { localStorage.setItem('zgw-tabs', JSON.stringify(S.tabs)); } catch { /* private mode */ }
+  renderApp();
+  if (page === 'devices' && tab === 'map') loadMap();
+  if (focus) document.getElementById(`tab-${page}-${tab}`)?.focus();
+}
+// Arrow keys move between tabs (WAI-ARIA tabs pattern, automatic activation)
+document.addEventListener('keydown', (e) => {
+  const tab = e.target.closest?.('.page-tab');
+  if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const all = [...tab.parentElement.querySelectorAll('.page-tab')];
+  const i = all.indexOf(tab);
+  const next = e.key === 'Home' ? all[0] : e.key === 'End' ? all[all.length - 1] : all[(i + (e.key === 'ArrowRight' ? 1 : all.length - 1)) % all.length];
+  e.preventDefault();
+  openTab(next.dataset.page, next.dataset.tab);
+});
 const ROUTES = {
   widgets: { label: 'Widgets', icon: 'layout-grid' },
   devices: { label: 'Devices', icon: 'cable' },
@@ -777,22 +818,30 @@ function pageDevices() {
   const devs = S.devices;
   if (!devs.length) {
     // Empty: only one pair button (inside the empty state), unless pairing is open
-    return (permitLeft() ? head : `<div class="page-head">${headText}</div>`) + zbNote + `<div class="empty">
+    const empty = `<div class="empty">
       <div class="empty-icon">${ic('radar', 'icon-24')}</div>
       <h2>${t('No devices yet')}</h2>
       <p>${t('Press “Pair device”, then reset the Zigbee device into pairing mode (usually hold the button for 5 seconds until the light blinks fast). Devices that join will appear here.')}</p>
       ${pairButton()}
-    </div>${networkSections(z)}`;
+    </div>`;
+    return (permitLeft() ? head : `<div class="page-head">${headText}</div>`) + zbNote + devicesTabs(z, empty, 0);
   }
   const weak = devs.filter((d) => d.lqi != null && d.lqi < 60).length;
   const sorted = [...devs].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
   const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: alarmText(d) }))).join('');
-  return head + alarms + zbNote + `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. The signal map below shows how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. The signal map below shows how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
+  const list = `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. The Signal map tab shows how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. The Signal map tab shows how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
     <section class="card" aria-labelledby="dev-title">
       <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title">${tn(devs.length, '{n} device', '{n} devices')}</h2>
       <p class="group-desc">${t('Click a device to name it and see technical details')}</p></div></div>
       <div class="list">${sorted.map(deviceRow).join('')}</div>
-    </section>${networkSections(z)}`;
+    </section>`;
+  return head + alarms + zbNote + devicesTabs(z, list, devs.length);
+}
+// Devices page: device list, signal map and network details each on their own tab (only once Zigbee runs)
+function devicesTabs(z, list, n) {
+  if (z?.state !== 'running') return list;
+  const tab = curTab('devices');
+  return tabbed('devices', tab === 'map' ? mapSection() : tab === 'network' ? channelSection(z) + netDetailSection(z) : list, { list: n });
 }
 
 /* ---------- Widgets page: each device's functions as controls, one group per device ---------- */
@@ -1029,12 +1078,9 @@ async function toggleWidget(bit) {
 
 const zbOffMsg = () => t('Zigbee is paused because the gateway is broadcasting its setup WiFi (both share the antenna). Zigbee starts about 2 minutes after the gateway joins your home WiFi.');
 
-/* ---------- Zigbee network (below the device list) ---------- */
-function networkSections(z) {
-  if (z?.state !== 'running') return '';
-  return `${mapSection()}
-    ${channelSection(z)}
-    <section class="card" aria-labelledby="net-detail">
+/* ---------- Zigbee network (tab of the Devices page) ---------- */
+function netDetailSection(z) {
+  return `<section class="card" aria-labelledby="net-detail">
       <div class="group-head"><div class="group-icon">${ic('tower', 'icon-20')}</div>
         <div class="grow"><h2 class="group-title" id="net-detail">${t('Zigbee network')}</h2><p class="group-desc">${t('Private network formed by the gateway; all paired devices join it')}</p></div></div>
       <dl class="rows" style="margin:0">
@@ -1720,7 +1766,8 @@ function pageSettings() {
       <button class="btn btn-ghost" data-action="open-reboot">${ic('power')}${t('Restart')}</button>
     </div>
   </section>`;
-  return head + `<div class="grid-2"><div class="stack">${wifiGroup}${apiKeysGroup()}</div><div class="stack">${secGroup}${ledGroup(st.led)}</div></div>${sysGroup}`;
+  const tab = curTab('settings');
+  return head + tabbed('settings', tab === 'security' ? secGroup + apiKeysGroup() : tab === 'led' ? ledGroup(st.led) : tab === 'system' ? sysGroup : wifiGroup);
 }
 
 /* ---------- API keys (other controllers: wall panel, another gateway) ---------- */
@@ -2444,6 +2491,7 @@ const actions = {
   'setup-finish'() { S.setupFlow = false; location.hash = '#/devices'; startApp(); },
   'open-pair'() { openDialog('pair'); },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
+  'page-tab'(btn) { openTab(btn.dataset.page, btn.dataset.tab); },
   'edit-name'() { setNameEditing(true); },
   'widget-vis'(btn) { toggleWidget(Number(btn.dataset.bit)); },
   arrange() { setArrange(true); },

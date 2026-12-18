@@ -277,7 +277,7 @@ const VI = {
   'Could not load the device list: {err}': 'Chưa tải được danh sách thiết bị: {err}',
   'No devices yet': 'Chưa có thiết bị',
   'Press “Pair device”, then reset the Zigbee device into pairing mode (usually hold the button for 5 seconds until the light blinks fast). Devices that join will appear here.': 'Bấm “Ghép thiết bị”, rồi reset thiết bị Zigbee về chế độ ghép (thường là giữ nút 5 giây đến khi đèn nháy nhanh). Thiết bị vào mạng sẽ hiện ở đây.',
-  '{n} devices have a weak signal and may miss commands. The signal map below shows how they connect; usually adding one Zigbee plug in between is enough.': '{n} thiết bị sóng yếu, dễ mất lệnh. Bản đồ sóng bên dưới cho thấy nó nối qua đâu; thường chỉ cần thêm một ổ cắm Zigbee ở giữa.',
+  '{n} devices have a weak signal and may miss commands. The Signal map tab shows how they connect; usually adding one Zigbee plug in between is enough.': '{n} thiết bị sóng yếu, dễ mất lệnh. Tab Bản đồ sóng cho thấy nó nối qua đâu; thường chỉ cần thêm một ổ cắm Zigbee ở giữa.',
   '{n} devices': '{n} thiết bị',
   'Click a device to name it and see technical details': 'Bấm vào thiết bị để đặt tên và xem thông tin kỹ thuật',
   'Zigbee is paused because the gateway is broadcasting its setup WiFi (both share the antenna). Zigbee starts about 2 minutes after the gateway joins your home WiFi.': 'Zigbee đang tạm tắt vì gateway đang phát WiFi cài đặt (hai thứ dùng chung ăng-ten). Zigbee tự bật khoảng 2 phút sau khi gateway vào được WiFi nhà.',
