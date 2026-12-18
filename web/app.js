@@ -293,6 +293,28 @@ function actionTargets(self) {
     ...(x.cover ? [{ d: x, ep: x.cover.ep, cmds: ['open', 'close', 'stop'], label: devName(x) }] : []),
   ]).sort((a, b) => a.label.localeCompare(b.label, LOCALE()));
 }
+// What a single press of this button does (its action, if the target still exists), for the button tiles
+function pressAction(d, button) {
+  const a = (d.remote?.actions || []).find((x) => x.button === button && x.press === 'single');
+  const x = a && (S.devices || []).find((y) => y.ieee === a.target);
+  if (!x) return null;
+  const cover = ['open', 'close', 'stop'].includes(a.cmd);
+  if (cover ? x.cover?.ep !== a.ep : !onoffEps(x).some((e) => e.ep === a.ep)) return null;
+  const e = !cover && onoffEps(x).find((y) => y.ep === a.ep);
+  const name = e && onoffEps(x).length > 1 ? `${devName(x)} · ${epLabel(x, e)}` : devName(x);
+  return { target: a.target, ep: a.ep, cmd: a.cmd, cover, text: t(CMD_TEXT[a.cmd], { name }) };
+}
+// Tapping a button tile does what pressing the real button once does
+function runPress(ieee, button) {
+  const d = (S.devices || []).find((x) => x.ieee === ieee);
+  const act = d && pressAction(d, button);
+  if (!act) return;
+  S.flash = { ieee, button };
+  clearTimeout(S.flashTimer);
+  S.flashTimer = setTimeout(() => { S.flash = null; redrawRemote(); }, 1600);
+  if (act.cover) coverCmd(act.target, act.ep, act.cmd);
+  else toggleOnOff(act.target, act.ep, act.cmd === 'toggle' ? undefined : act.cmd === 'on');
+}
 const ruleOwner = (d) => d.remote || d.alarm; // devices whose events can trigger actions
 function actionSelect(d, button, press, targets, label = `${t('Button {n}', { n: button })}, ${t(PRESS_ROW[press] || press).toLowerCase()}`) {
   const cur = (ruleOwner(d).actions || []).find((a) => a.button === button && a.press === press);
@@ -782,7 +804,10 @@ function deviceWidgets(d) {
   if (d.alarm) list.push({ kind: 'alarm', icon: alarmInfo(d)[0], label: t(alarmInfo(d)[1]) });
   if (isClimate(d) || d.sensor?.temperature != null || d.sensor?.humidity != null) list.push({ kind: 'climate', icon: 'thermometer', label: t('Temperature and humidity') });
   if (d.power || hasMeter(d)) list.push({ kind: 'power', icon: 'zap', label: t('Power') });
-  if (d.remote) list.push({ kind: 'remote', icon: 'circle-dot', label: t('Last press') });
+  // Wireless switch: one tile per button once its buttons are known (bits 0–7, it has no on/off endpoints)
+  if (d.remote?.buttons && !onoffEps(d).length) {
+    for (let b = 1; b <= Math.min(d.remote.buttons, 8); b++) list.push({ kind: 'press', bit: b - 1, button: b, icon: 'circle-dot', label: t('Button {n}', { n: b }) });
+  } else if (d.remote) list.push({ kind: 'remote', icon: 'circle-dot', label: t('Last press') });
   return list.map((w) => ({ ...w, bit: w.bit ?? WIDGET_BITS[w.kind] }));
 }
 const widgetHidden = (d, w) => ((d.hidden || 0) >> w.bit) & 1;
@@ -818,6 +843,21 @@ function widgetHtml(d, w) {
     return `<div class="widget">${head(p?.power > 0)}
       <span class="w-value num">${p?.power != null ? fmtW(p.power) : '—'}</span>
       <span class="w-sub">${p?.energy != null ? `<span class="num">${t('Consumed')} ${nf2.format(p.energy)} kWh</span>` : t('No readings yet')}</span></div>`;
+  }
+  if (w.kind === 'press') {
+    const r = d.remote, b = w.button, act = pressAction(d, b);
+    const flash = S.flash?.ieee === d.ieee && S.flash.button === b;
+    const last = r.last?.button === b ? `${t(PRESS_DONE[r.last.press] || r.last.press)}, ${timeAgo(r.last.ago_s)}` : t('not pressed since the gateway restarted');
+    const top = `<span class="w-head"><span class="btn-num num" aria-hidden="true">${b}</span><span class="w-label">${esc(w.label)}</span></span>`;
+    if (!act) {
+      const stale = (r.actions || []).some((x) => x.button === b && x.press === 'single');
+      return `<div class="widget w-press${flash ? ' flash' : ''}">${top}<span class="w-value muted">${stale ? t('Device no longer available') : t('No action yet')}</span>
+        <span class="w-sub">${t('Choose what it does in the device details')}</span></div>`;
+    }
+    const busy = S.pending.has(act.cover ? `${act.target}/cover` : `${act.target}/${act.ep}`);
+    return `<button type="button" class="widget w-press${flash ? ' flash' : ''}" data-action="remote-press" data-ieee="${esc(d.ieee)}" data-button="${b}"
+      aria-label="${esc(w.label)} – ${esc(devName(d))}: ${esc(act.text)}" ${busy ? 'aria-busy="true" disabled' : ''}>
+      ${top}<span class="w-value">${esc(act.text)}</span><span class="w-sub">${last}</span></button>`;
   }
   const l = d.remote.last, flash = S.flash?.ieee === d.ieee;
   return `<div class="widget">${head(flash)}
@@ -2420,6 +2460,7 @@ const actions = {
   'cancel-name'() { setNameEditing(false); },
   'map-mode'(btn) { S.mapAll = btn.dataset.all === '1'; renderApp(); },
   'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
+  'remote-press'(btn) { runPress(btn.dataset.ieee, Number(btn.dataset.button)); },
   cover(btn) { coverCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.act); },
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },
@@ -2580,11 +2621,11 @@ function redrawSwitches() {
   if (S.dialog === 'device') refreshDeviceLive(); else if (!S.dialog) renderApp();
 }
 // Flip the switch immediately on click; if the device reports an error (or doesn't answer in 3 s, reported via WebSocket), revert it
-async function toggleOnOff(ieee, ep) {
+async function toggleOnOff(ieee, ep, wantState) {
   const { d, e } = findEp(ieee, ep);
   const key = `${ieee}/${ep}`;
   if (!e || S.pending.has(key)) return;
-  const prev = e.on, want = prev !== true;
+  const prev = e.on, want = wantState ?? prev !== true;
   S.pending.set(key, { prev, want });
   e.on = want;
   redrawSwitches();

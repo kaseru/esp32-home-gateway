@@ -668,6 +668,14 @@ button.wgroup-head { border-bottom: 1px solid var(--border); }
 .w-toggle[data-unknown] .switch-thumb { top: 1px; left: 1px; box-shadow: none; background: var(--input); }
 .w-toggle:disabled { cursor: progress; }
 .w-toggle[aria-busy="true"] .switch { opacity: 0.6; }
+/* Wireless switch button tile: tapping it runs the button's single-press action */
+button.w-press { cursor: pointer; transition: background-color 120ms var(--ease), border-color 120ms var(--ease); }
+button.w-press:not(:disabled):hover { background: var(--accent); }
+button.w-press:disabled { cursor: progress; }
+.w-press .w-value { font-size: 15px; line-height: 20px; }
+.w-press.flash { border-color: color-mix(in srgb, var(--primary) 35%, transparent); background: var(--primary-soft); }
+.w-press.flash .btn-num { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+.w-head .btn-num { width: 32px; height: 32px; }
 /* Arrange mode: one row per device, drag or arrows */
 .wsort { margin: 0; padding: 0; list-style: none; max-width: 640px; }
 .wsort-item { gap: 10px; padding: 8px 8px 8px 12px; cursor: grab; background: var(--card); }

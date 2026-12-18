@@ -831,4 +831,6 @@ const VI = {
   'All widgets hidden': 'Đã ẩn hết widget',
   'Could not save the order: {err}': 'Không lưu được thứ tự: {err}',
   'Invalid order': 'Thứ tự không hợp lệ',
+  'No action yet': 'Chưa gán việc',
+  'Choose what it does in the device details': 'Chọn việc cho nút trong chi tiết thiết bị',
 };
