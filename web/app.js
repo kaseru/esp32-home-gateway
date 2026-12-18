@@ -23,6 +23,7 @@ const ICONS = {
   'triangle-alert': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   'circle-alert': '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  'layout-grid': '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
   pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
@@ -66,7 +67,7 @@ const S = {
   status: null,           // /api/status
   statusFailed: false,    // lost connection to the gateway
   rebooting: false,
-  route: 'devices',
+  route: 'widgets',
   permitUntil: 0,         // time (ms) when pairing closes, computed in the browser
   pairVia: null,          // device chosen to pair through (null = any, 0 = gateway, else router short address)
   setup: { step: 1 },
@@ -658,6 +659,7 @@ async function onLogin(form) {
 /* ---------- App shell ---------- */
 // Labels are translated at use: t(r.label)
 const ROUTES = {
+  widgets: { label: 'Widgets', icon: 'layout-grid' },
   devices: { label: 'Devices', icon: 'cable' },
   settings: { label: 'Settings', icon: 'settings' },
 };
@@ -674,7 +676,7 @@ function gatewayBadge() {
   return `<span class="badge badge-success">${t('Running')}</span>`;
 }
 function renderApp() {
-  const page = S.route === 'settings' ? pageSettings() : pageDevices();
+  const page = S.route === 'settings' ? pageSettings() : S.route === 'widgets' ? pageWidgets() : pageDevices();
   const banner = S.rebooting
     ? alertBox('warning', t('The gateway is restarting. This page reconnects automatically when it is back.'))
     : S.statusFailed ? alertBox('error', t('Lost connection to the gateway. Reconnecting…')) : '';
@@ -765,6 +767,135 @@ function pageDevices() {
       <p class="group-desc">${t('Click a device to name it and see technical details')}</p></div></div>
       <div class="list">${sorted.map(deviceRow).join('')}</div>
     </section>${networkSections(z)}`;
+}
+
+/* ---------- Widgets page: each device's functions as controls, one group per device ---------- */
+// Bit of each widget in the device's `hidden` mask, stored by the gateway (on/off endpoints use bits 0–7 by position)
+const WIDGET_BITS = { cover: 8, alarm: 9, climate: 10, power: 11, remote: 12 };
+function deviceWidgets(d) {
+  const list = onoffEps(d).slice(0, 8).map((e, i) => ({ kind: 'onoff', bit: i, e, icon: 'power', label: epLabel(d, e) }));
+  if (d.cover) list.push({ kind: 'cover', icon: 'blinds', label: t('Roller shutter') });
+  if (d.alarm) list.push({ kind: 'alarm', icon: alarmInfo(d)[0], label: t(alarmInfo(d)[1]) });
+  if (isClimate(d) || d.sensor?.temperature != null || d.sensor?.humidity != null) list.push({ kind: 'climate', icon: 'thermometer', label: t('Temperature and humidity') });
+  if (d.power || hasMeter(d)) list.push({ kind: 'power', icon: 'zap', label: t('Power') });
+  if (d.remote) list.push({ kind: 'remote', icon: 'circle-dot', label: t('Last press') });
+  return list.map((w) => ({ ...w, bit: w.bit ?? WIDGET_BITS[w.kind] }));
+}
+const widgetHidden = (d, w) => ((d.hidden || 0) >> w.bit) & 1;
+function widgetHtml(d, w) {
+  const head = (on = false, alarm = false) => `<span class="w-head"><span class="item-icon${alarm ? ' is-alarm' : on ? ' is-on' : ''}">${ic(w.icon)}</span><span class="w-label">${esc(w.label)}</span></span>`;
+  if (w.kind === 'onoff') {
+    const e = w.e, key = `${d.ieee}/${e.ep}`, busy = S.pending.has(key);
+    const st = e.on == null ? t('Unknown') : e.on ? t('On') : t('Off');
+    return `<button type="button" class="widget w-toggle" role="switch" aria-checked="${e.on === true}" ${e.on == null ? 'data-unknown' : ''}
+      ${busy ? 'aria-busy="true" disabled' : ''} data-action="toggle-onoff" data-ieee="${esc(d.ieee)}" data-ep="${e.ep}"
+      aria-label="${esc(w.label)} – ${esc(devName(d))}${e.on == null ? t(', state unknown') : ''}">
+      ${head(e.on === true)}
+      <span class="w-foot"><span class="w-value">${st}</span><span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span></span></button>`;
+  }
+  if (w.kind === 'cover') {
+    return `<div class="widget">${head(d.cover.open_pct > 0)}<span class="w-value">${coverText(d)}</span>
+      <div class="w-btns" role="group" aria-label="${t('Control {name}', { name: esc(devName(d)) })}">${coverBtns(d, '')}</div></div>`;
+  }
+  if (w.kind === 'alarm') {
+    const a = d.alarm;
+    return `<div class="widget${hazardOn(d) ? ' is-alarm' : ''}">${head(a.active, hazardOn(d))}
+      <span class="w-value${hazardOn(d) ? ' text-destructive' : ''}">${alarmText(d)}</span>
+      <span class="w-sub">${a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : t('no change since the gateway restarted')}</span></div>`;
+  }
+  if (w.kind === 'climate') {
+    const v = d.sensor || {};
+    return `<div class="widget">${head()}
+      <span class="w-value num">${v.temperature != null ? `${nf1.format(v.temperature)} °C` : '—'}</span>
+      <span class="w-sub">${v.humidity != null ? `<span class="num">${t('Humidity')} ${nf0.format(v.humidity)}%</span>` : t('No readings yet')}${v.updated_s >= 0 && (v.temperature != null || v.humidity != null) ? ` · ${timeAgo(v.updated_s)}` : ''}</span></div>`;
+  }
+  if (w.kind === 'power') {
+    const p = d.power;
+    return `<div class="widget">${head(p?.power > 0)}
+      <span class="w-value num">${p?.power != null ? fmtW(p.power) : '—'}</span>
+      <span class="w-sub">${p?.energy != null ? `<span class="num">${t('Consumed')} ${nf2.format(p.energy)} kWh</span>` : t('No readings yet')}</span></div>`;
+  }
+  const l = d.remote.last, flash = S.flash?.ieee === d.ieee;
+  return `<div class="widget">${head(flash)}
+    <span class="w-value${flash ? ' text-primary' : ''}">${l ? esc(pressText(l)) : t('No press yet')}</span>
+    <span class="w-sub">${l ? timeAgo(l.ago_s) : t('Press a button on the switch to see it here')}</span></div>`;
+}
+function widgetGroup(d) {
+  const shown = deviceWidgets(d).filter((w) => !widgetHidden(d, w));
+  if (!shown.length) return '';
+  const bat = d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>`
+    : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : '';
+  const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>` : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
+  return `<section class="card wgroup${d.offline ? ' is-offline' : ''}" aria-label="${esc(devName(d))}">
+    <button class="list-btn wgroup-head" data-action="open-device" data-ieee="${esc(d.ieee)}">
+      <span class="grow"><span class="title">${esc(devName(d))}${status}</span><span class="sub">${lastSeen(d)}${bat}</span></span>${ic('chevron-right', 'muted chev')}
+    </button>
+    <div class="wtiles">${shown.map((w) => widgetHtml(d, w)).join('')}</div>
+  </section>`;
+}
+function pageWidgets() {
+  const z = S.status?.zigbee;
+  const head = `<div class="page-head"><div><h1>${t('Widgets')}</h1><p>${t('Control and check every device in one place')}</p></div></div>`;
+  if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
+  const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
+    ? t('Zigbee failed to start. Try restarting the gateway from Settings.') : t('Zigbee is starting, wait a few seconds…')) : '';
+  if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', t('Could not load the device list: {err}', { err: esc(S.devicesError) }))}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}${t('Reload')}</button></div></div>`;
+  if (!S.status || !S.devices) return head + zbNote + `<div class="wgrid" aria-busy="true">${[0, 1, 2].map(() => `<div class="card wgroup"><div class="wgroup-head"><span class="skeleton" style="width:45%;height:16px"></span></div><div class="wtiles">${[0, 1].map(() => '<span class="skeleton" style="height:104px;border-radius:10px"></span>').join('')}</div></div>`).join('')}</div>`;
+  const sorted = [...S.devices].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
+  const groups = sorted.map(widgetGroup).filter(Boolean);
+  const nHidden = sorted.reduce((n, d) => n + deviceWidgets(d).filter((w) => widgetHidden(d, w)).length, 0);
+  const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: alarmText(d) }))).join('');
+  if (!groups.length) {
+    const none = !S.devices.length;
+    return head + zbNote + `<div class="empty">
+      <div class="empty-icon">${ic('layout-grid', 'icon-24')}</div>
+      <h2>${none ? t('No devices yet') : nHidden ? t('All widgets are hidden') : t('No widgets yet')}</h2>
+      <p>${none ? t('Pair a Zigbee device on the Devices page; its switches and readings show up here.')
+        : nHidden ? t('Open a device on the Devices page and turn its widgets back on.')
+        : t('Switches, shutters, sensors and plugs show up here once the gateway knows what they do.')}</p>
+      <a class="btn btn-primary" href="#/devices">${ic('cable')}${t('Go to Devices')}</a>
+    </div>`;
+  }
+  return head + alarms + zbNote + `<div class="wgrid">${groups.join('')}</div>
+    ${nHidden ? `<p class="hint">${tn(nHidden, '{n} widget is hidden. Open its device to show it again.', '{n} widgets are hidden. Open their device to show them again.')}</p>` : ''}`;
+}
+// Device dialog: which of its widgets show on the Widgets page
+function widgetVisHtml(d) {
+  const list = deviceWidgets(d);
+  if (!list.length) return '';
+  const busy = S.widgetSaving === d.ieee;
+  return `<span class="section-label">${t('Widgets')}</span>
+    <div class="card list">${list.map((w) => {
+      const on = !widgetHidden(d, w);
+      return `<div class="list-item"><span class="item-icon">${ic(w.icon)}</span><span class="grow"><span class="title">${esc(w.label)}</span>
+        <span class="sub">${on ? t('Shown on the Widgets page') : t('Hidden')}</span></span>
+        <button type="button" class="switch-item bare" role="switch" aria-checked="${on}" data-action="widget-vis" data-bit="${w.bit}"
+          aria-label="${t('Show {what} on the Widgets page', { what: esc(w.label) })}" ${busy ? 'aria-busy="true" disabled' : ''}>
+          <span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span></button></div>`;
+    }).join('')}</div>`;
+}
+function refreshWidgetVis(focusBit) {
+  const box = $('#dev-widgets');
+  const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+  if (!box || !d) return;
+  box.innerHTML = widgetVisHtml(d);
+  if (focusBit != null) box.querySelector(`[data-bit="${focusBit}"]`)?.focus();
+}
+async function toggleWidget(bit) {
+  const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+  if (!d || S.widgetSaving) return;
+  const prev = d.hidden || 0, next = prev ^ (1 << bit);
+  d.hidden = next;
+  S.widgetSaving = d.ieee;
+  refreshWidgetVis(bit);
+  try {
+    await api('POST', '/api/devices/widgets', { ieee: d.ieee, hidden: next });
+  } catch (e) {
+    d.hidden = prev;
+    toast(t('Could not save: {err}', { err: e.message }), 'err');
+  }
+  S.widgetSaving = null;
+  refreshWidgetVis(bit);
 }
 
 const zbOffMsg = () => t('Zigbee is paused because the gateway is broadcasting its setup WiFi (both share the antenna). Zigbee starts about 2 minutes after the gateway joins your home WiFi.');
@@ -1604,7 +1735,12 @@ function dialogEl() {
     d.id = 'dlg';
     d.className = 'dlg';
     d.setAttribute('aria-labelledby', 'dlg-title');
-    d.addEventListener('close', () => { S.dialog = null; S.wifi = null; S.ota = null; });
+    d.addEventListener('close', () => {
+      const was = S.dialog;
+      S.dialog = null; S.wifi = null; S.ota = null;
+      // Live updates skip the page behind the device dialog (e.g. a widget just hidden): catch up now
+      if (was === 'device') renderApp();
+    });
     // While firmware is uploading, don't allow accidental closing (Esc, click outside)
     d.addEventListener('cancel', (e) => {
       if (S.ota?.sending) e.preventDefault();
@@ -1820,6 +1956,7 @@ function dialogHtml(name) {
         <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
         ${ruleOwner(d) ? `<div id="dev-actions" class="field">${actionsHtml(d)}</div>` : ''}
         ${readings}
+        ${deviceWidgets(d).length ? `<div class="field" id="dev-widgets">${widgetVisHtml(d)}</div>` : ''}
         <div class="field" id="dev-name-box">${nameViewHtml(d)}</div>
         ${d.type === 'end_device' ? `<div id="dev-conn" class="field">${connHtml(d)}</div>` : ''}
         <div class="field">
@@ -2179,6 +2316,7 @@ const actions = {
   'open-pair'() { openDialog('pair'); },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
   'edit-name'() { setNameEditing(true); },
+  'widget-vis'(btn) { toggleWidget(Number(btn.dataset.bit)); },
   'cancel-name'() { setNameEditing(false); },
   'map-mode'(btn) { S.mapAll = btn.dataset.all === '1'; renderApp(); },
   'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
@@ -2402,7 +2540,7 @@ document.addEventListener('input', (e) => {
 });
 window.addEventListener('hashchange', () => {
   const r = location.hash.replace('#/', '');
-  S.route = ROUTES[r] ? r : 'devices';
+  S.route = ROUTES[r] ? r : 'widgets';
   if (S.session?.authenticated && !S.session.setup_required) { renderApp(); window.scrollTo(0, 0); if (S.route === 'devices') loadMap(); if (S.route === 'settings') loadKeys(); }
 });
 
@@ -2498,7 +2636,7 @@ async function loadDevices() {
     holdMapDuringScan();
   } catch (e) { S.devicesError = e.message; }
   devLoading = false;
-  if (S.dialog === 'device') { refreshDeviceLive(); refreshRemoteActions(); return; } // don't redraw the whole dialog while the name is being edited
+  if (S.dialog === 'device') { refreshDeviceLive(); refreshRemoteActions(); if (!S.widgetSaving && !$('#dev-widgets')?.contains(document.activeElement)) refreshWidgetVis(); return; } // don't redraw the whole dialog while the name is being edited
   if (!S.setupFlow && S.session?.authenticated) renderApp();
 }
 async function loadMap() {
@@ -2555,7 +2693,7 @@ function setLang(lang) {
 /* ---------- Startup ---------- */
 function startApp() {
   const r = location.hash.replace('#/', '');
-  S.route = ROUTES[r] ? r : 'devices';
+  S.route = ROUTES[r] ? r : 'widgets';
   renderApp();
   poll();
   connectWs();

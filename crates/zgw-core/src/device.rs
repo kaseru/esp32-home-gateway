@@ -138,6 +138,9 @@ pub struct Device {
     /// Endpoints and clusters (stored in flash under a separate key). Only queried for mains-powered devices.
     pub eps_done: bool,
     pub eps: Vec<Ep>,
+    /// Widgets the user hid from the Widgets page, one bit per widget (meaning of the bits: web/app.js WIDGET_BITS).
+    /// Stored in flash under its own key; 0 = all shown.
+    pub hidden: u16,
 
     // RAM only
     /// 0 = not heard since boot

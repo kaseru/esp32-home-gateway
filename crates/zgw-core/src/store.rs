@@ -4,6 +4,8 @@
 //!   ieee[8], short_addr u16 LE, name[32], manufacturer[33], model[33], power_source u8, type u8, interviewed u8.
 //! - Key "eps" (version "eps_ver" = 1): array of 121-byte records: ieee[8], ep_count u8, eps[4] of 28 bytes each
 //!   (ep u8, n_in u8, n_out u8, 1 padding byte, cl[12] u16 LE).
+//! - Key "hide" (version "hide_ver" = 1): 10-byte records ieee[8], hidden widgets u16 LE, only for devices with
+//!   hidden widgets.
 //! - Namespace "auth", key "sess": 4 sessions, 40 bytes each: token[33] (hex string with terminator),
 //!   3 padding bytes, last_used_s u32 LE.
 //! - Namespace "auth", key "keys": API keys for other controllers (Rust build only): version byte 1, then up to 4
@@ -110,6 +112,27 @@ pub fn decode_eps(b: &[u8]) -> Option<Vec<([u8; 8], Vec<Ep>)>> {
     )
 }
 
+pub const HIDE_VERSION: u8 = 1;
+const HIDE_REC: usize = 10;
+
+/// Hidden widgets of the devices that have any → "hide" blob.
+pub fn encode_hidden(devs: &[Device]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for d in devs.iter().filter(|d| d.hidden != 0) {
+        out.extend_from_slice(&d.ieee);
+        out.extend_from_slice(&d.hidden.to_le_bytes());
+    }
+    out
+}
+
+/// "hide" blob → list of (ieee, hidden widgets). None on a wrong length.
+pub fn decode_hidden(b: &[u8]) -> Option<Vec<([u8; 8], u16)>> {
+    if b.len() % HIDE_REC != 0 || b.len() / HIDE_REC > DEV_MAX {
+        return None;
+    }
+    Some(b.chunks_exact(HIDE_REC).map(|r| (r[0..8].try_into().unwrap(), u16::from_le_bytes([r[8], r[9]]))).collect())
+}
+
 pub const SESSIONS: usize = 4;
 pub const TOKEN_LEN: usize = 32;
 const SESSION_REC: usize = 40;
@@ -198,6 +221,18 @@ pub fn decode_keys(b: &[u8]) -> Option<Vec<ApiKey>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hidden_roundtrip() {
+        let mut a = Device::new([1; 8], 0x1234);
+        a.hidden = 0x0103;
+        let b = Device::new([2; 8], 0x2345);
+        let blob = encode_hidden(&[a, b]);
+        assert_eq!(blob.len(), 10);
+        assert_eq!(decode_hidden(&blob).unwrap(), vec![([1; 8], 0x0103)]);
+        assert_eq!(decode_hidden(&[]).unwrap(), vec![]);
+        assert!(decode_hidden(&blob[..9]).is_none());
+    }
+
     #[test]
     fn keys_roundtrip() {
         let k = |n: u8| ApiKey { label: format!("Bảng {n}"), hash: [n; 32], created_s: 100 + n as u32, used_s: n as u32 };

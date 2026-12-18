@@ -206,7 +206,7 @@ def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
             "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
             "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote, "alarm": alarm, "cover": cover,
-            "rejoin": None}
+            "rejoin": None, "hidden": 0}
 
 
 # Alarm sensor (IAS zone): kind, state; active None = no report yet
@@ -697,6 +697,16 @@ class Handler(SimpleHTTPRequestHandler):
             for d in STATE["devices"]:
                 if d["ieee"] == body.get("ieee"):
                     d["name"] = name
+                    push_event({"type": "devices"})
+                    return self._json(200)
+            return self._json(404, {"error": "Device not found"})
+        if url.path == "/api/devices/widgets":
+            hidden = body.get("hidden")
+            if not isinstance(hidden, int) or not 0 <= hidden <= 0xFFFF:
+                return self._json(400, {"error": "Missing device or widgets"})
+            for d in STATE["devices"]:
+                if d["ieee"] == body.get("ieee"):
+                    d["hidden"] = hidden
                     push_event({"type": "devices"})
                     return self._json(200)
             return self._json(404, {"error": "Device not found"})

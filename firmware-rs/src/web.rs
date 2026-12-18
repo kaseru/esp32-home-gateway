@@ -475,6 +475,7 @@ fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
     j.insert("ieee".into(), eui64::format(&d.ieee).into());
     j.insert("short_addr".into(), d.short_addr.into());
     j.insert("name".into(), d.name.clone().into());
+    j.insert("hidden".into(), d.hidden.into());
     j.insert("manufacturer".into(), d.manufacturer.clone().into());
     j.insert("model".into(), d.model.clone().into());
     j.insert("type".into(), d.dev_type.as_str().into());
@@ -682,6 +683,16 @@ fn h_device_name(r: &mut Req) -> R {
         Err(devices::RenameErr::NotFound) => err(r, 404, "Device not found"),
         Err(devices::RenameErr::TooLong) => err(r, 400, "Invalid name"),
     }
+}
+
+/// Widgets hidden from the Widgets page: {ieee, hidden: bit mask}.
+fn h_device_widgets(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let ieee = jstr(&v, "ieee").and_then(eui64::parse);
+    let hidden = v.get("hidden").and_then(Value::as_u64).and_then(|m| u16::try_from(m).ok());
+    let (Some(ieee), Some(hidden)) = (ieee, hidden) else { return err(r, 400, "Missing device or widgets") };
+    if devices::set_hidden(&ieee, hidden) { ok(r, 200) } else { err(r, 404, "Device not found") }
 }
 
 /// Progress / outcome of "pick parent again": parents as network addresses (0 = gateway, null = unknown).
@@ -1020,6 +1031,7 @@ pub fn start() {
         (c"/api/ota", POST, h_ota, false),
         (c"/api/devices", GET, h_devices, false),
         (c"/api/devices/name", POST, h_device_name, false),
+        (c"/api/devices/widgets", POST, h_device_widgets, false),
         (c"/api/devices/rejoin", POST, h_device_rejoin, false),
         (c"/api/devices/onoff", POST, h_device_onoff, false),
         (c"/api/remote/action", POST, h_remote_action, false),

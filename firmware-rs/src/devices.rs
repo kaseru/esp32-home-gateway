@@ -179,9 +179,10 @@ fn schedule_save() {
 }
 
 fn save() {
-    let (devs, eps, rules, zones) = {
+    let (devs, eps, rules, zones, hidden) = {
         let s = st();
-        (store::encode_devs(&s.devs), store::encode_eps(&s.devs), remote::encode_rules(&s.rules), ias::encode_types(&s.devs))
+        let devs = &s.devs;
+        (store::encode_devs(devs), store::encode_eps(devs), remote::encode_rules(&s.rules), ias::encode_types(devs), store::encode_hidden(devs))
     };
     let Ok(h) = Nvs::open(NS, true) else { return };
     let _ = h.set_u8("ver", store::DEVS_VERSION);
@@ -193,6 +194,10 @@ fn save() {
     let _ = h.set_u8("ias_ver", ias::IAS_VERSION);
     if let Err(e) = if zones.is_empty() { h.erase_key("ias") } else { h.set_blob("ias", &zones) } {
         warn!(target: TAG, "Failed to save alarm sensor types: {e}");
+    }
+    let _ = h.set_u8("hide_ver", store::HIDE_VERSION);
+    if let Err(e) = if hidden.is_empty() { h.erase_key("hide") } else { h.set_blob("hide", &hidden) } {
+        warn!(target: TAG, "Failed to save hidden widgets: {e}");
     }
     let _ = h.set_u8("rules_ver", remote::RULES_VERSION);
     if let Err(e) = if rules.is_empty() { h.erase_key("rules") } else { h.set_blob("rules", &rules) } {
@@ -235,6 +240,13 @@ pub fn init() {
             for (ieee, t) in h.get_blob("ias").and_then(|b| ias::decode_types(&b)).unwrap_or_default() {
                 if let Some(d) = s.devs.iter_mut().find(|d| d.ieee == ieee) {
                     d.zone_type = Some(t);
+                }
+            }
+        }
+        if h.get_u8("hide_ver") == Some(store::HIDE_VERSION) {
+            for (ieee, m) in h.get_blob("hide").and_then(|b| store::decode_hidden(&b)).unwrap_or_default() {
+                if let Some(d) = s.devs.iter_mut().find(|d| d.ieee == ieee) {
+                    d.hidden = m;
                 }
             }
         }
@@ -1421,6 +1433,21 @@ pub fn rename(ieee: &[u8; 8], name: &str) -> Result<(), RenameErr> {
     schedule_save();
     emit_simple("devices");
     Ok(())
+}
+
+/// Which widgets of the device the Widgets page hides (bit mask, 0 = all shown).
+pub fn set_hidden(ieee: &[u8; 8], hidden: u16) -> bool {
+    {
+        let mut s = st();
+        let Some(i) = s.find_ieee(ieee) else { return false };
+        if s.devs[i].hidden == hidden {
+            return true;
+        }
+        s.devs[i].hidden = hidden;
+    }
+    schedule_save();
+    emit_simple("devices");
+    true
 }
 
 // ---------- Pick parent again (battery devices) ----------
