@@ -214,9 +214,10 @@ pub fn init() {
             if let Some(d) = h.get_blob("devs").and_then(|b| store::decode_devs(&b)) {
                 s.devs = d;
             }
-            // Entries saved by older builds for devices whose address a router did not know (all 0xFF)
+            // Entries saved by older builds for devices whose address a router did not know (all 0xFF), or for the
+            // gateway itself (network address 0x0000, added when it heard its own frames)
             let n = s.devs.len();
-            s.devs.retain(|d| eui64::is_valid(&d.ieee));
+            s.devs.retain(|d| eui64::is_valid(&d.ieee) && d.short_addr != 0x0000);
             if s.devs.len() < n {
                 warn!(target: TAG, "Dropped {} saved devices with an invalid address", n - s.devs.len());
                 schedule_save();
@@ -254,8 +255,11 @@ impl St {
         self.devs.iter().position(|d| &d.ieee == ieee)
     }
 
-    /// Add or update a device by IEEE. None if full. `changed` = something needs saving.
+    /// Add or update a device by IEEE. None if full or if the address is the gateway's own (0x0000). `changed` = something needs saving.
     fn upsert(&mut self, ieee: [u8; 8], short_addr: u16, typ: DevType, changed: &mut bool) -> Option<usize> {
+        if short_addr == 0x0000 {
+            return None; // the gateway itself (coordinator), never a device in the list
+        }
         let i = match self.find_ieee(&ieee) {
             Some(i) => i,
             None => {
@@ -1280,7 +1284,9 @@ pub fn on_announce(short_addr: u16, ieee: [u8; 8]) {
     let mut changed = false;
     let mut s = st();
     let Some(i) = s.upsert(ieee, short_addr, DevType::Unknown, &mut changed) else {
-        warn!(target: TAG, "Device list is full ({DEV_MAX})");
+        if short_addr != 0x0000 {
+            warn!(target: TAG, "Device list is full ({DEV_MAX})");
+        }
         return;
     };
     let d = &mut s.devs[i];

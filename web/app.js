@@ -967,7 +967,8 @@ function mapSection() {
 // - guess: nobody claims it as a child (usually a distant router): guess it connects via the router/gateway that hears it best
 // - unknown: no information at all; hang it from the gateway for now and draw it differently
 function mapTree() {
-  const devs = S.devices || [];
+  // Address 0 is the gateway (the tree root); a device listed with it would hang from itself and loop forever
+  const devs = (S.devices || []).filter((d) => d.short_addr != null && d.short_addr !== 0);
   const known = new Set(devs.map((d) => d.short_addr));
   const pairs = mapPairs();
   const link = new Map();
