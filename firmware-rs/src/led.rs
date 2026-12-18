@@ -18,6 +18,9 @@ const GPIO: i32 = 8;
 /// RMT clock: 10 MHz, 1 tick = 0.1 µs
 const RES_HZ: u32 = 10_000_000;
 const TICK_MS: u64 = 40;
+/// Send the colour again this often even when it did not change: a supply dip can make the WS2812 latch a wrong
+/// colour (often stuck on), and without a new frame it would stay that way.
+const REFRESH_MS: u64 = 1000;
 
 static CFG: Mutex<Settings> = Mutex::new(Settings::DEFAULT);
 static IDENTIFY_UNTIL_US: Mutex<i64> = Mutex::new(0);
@@ -112,6 +115,7 @@ pub fn start() {
     crate::util::spawn(c"led", 3072, 2, move || {
         // After a software restart the LED keeps its last colour, so always send the first frame
         let mut last: Option<Rgb> = None;
+        let mut sent_us = 0i64;
         loop {
             let cfg = config();
             let (wifi_ok, setup_ap) = crate::wifi::link();
@@ -125,9 +129,10 @@ pub fn start() {
                 flash: *FLASH.lock().unwrap(),
             };
             let c = led::color(&cfg, &i);
-            if last != Some(c) {
+            if last != Some(c) || now - sent_us >= (REFRESH_MS * 1000) as i64 {
                 strip.show(c);
                 last = Some(c);
+                sent_us = now;
             }
             std::thread::sleep(Duration::from_millis(TICK_MS));
         }
