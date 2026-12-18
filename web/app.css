@@ -511,13 +511,18 @@ dialog.dlg {
 }
 dialog.dlg[open] { display: flex; flex-direction: column; animation: fade 180ms var(--ease); }
 dialog.dlg.dlg-tall { height: min(640px, 88vh); }
+/* Device details: grow with the content so tall screens show everything without scrolling */
+dialog.dlg.dlg-fit { max-height: calc(100dvh - 32px); }
+/* While a dialog is open the page behind must not scroll */
+html:has(dialog.dlg[open]) { overflow: hidden; }
 dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms var(--ease); }
 @keyframes fade { from { opacity: 0; } }
 .dlg-head { padding: 20px 20px 16px; border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: flex-start; }
 .dlg-head .grow { flex: 1; min-width: 0; }
 .dlg-head h2 { font-size: 18px; line-height: 26px; }
 .dlg-head p { margin-top: 4px; color: var(--muted-foreground); }
-.dlg-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px; display: grid; gap: 16px; align-content: start; }
+.dlg-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px; display: grid; gap: 16px; align-content: start; }
+.dlg-body > :empty { display: none; }
 .dlg-foot { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 
 /* ---------- Device pairing ---------- */

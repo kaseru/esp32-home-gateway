@@ -476,6 +476,8 @@ const VI = {
   'Last seen': 'Lần cuối',
   'Network address': 'Địa chỉ mạng',
   'Save name': 'Lưu tên',
+  'Edit': 'Sửa',
+  'Not named, using the model name': 'Chưa đặt tên, đang dùng tên model',
   'Name too long, shorten it a bit.': 'Tên quá dài, bớt vài chữ.',
   'Renamed to “{name}”': 'Đã đổi tên thành “{name}”',
   'Name cleared, using the model name': 'Đã xoá tên, dùng lại tên model',

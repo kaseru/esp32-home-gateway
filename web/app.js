@@ -23,6 +23,7 @@ const ICONS = {
   'triangle-alert': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   'circle-alert': '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
   'eye-off': '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.8 10.8 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
@@ -1605,7 +1606,10 @@ function dialogEl() {
     d.setAttribute('aria-labelledby', 'dlg-title');
     d.addEventListener('close', () => { S.dialog = null; S.wifi = null; S.ota = null; });
     // While firmware is uploading, don't allow accidental closing (Esc, click outside)
-    d.addEventListener('cancel', (e) => { if (S.ota?.sending) e.preventDefault(); });
+    d.addEventListener('cancel', (e) => {
+      if (S.ota?.sending) e.preventDefault();
+      else if (S.dialog === 'device' && S.editName) { e.preventDefault(); setNameEditing(false); }
+    });
     d.addEventListener('click', (e) => { if (e.target === d && !S.ota?.sending) d.close(); });
     document.body.append(d);
   }
@@ -1615,12 +1619,13 @@ function openDialog(name, arg = null) {
   const d = dialogEl();
   S.dialog = name;
   S.dialogArg = arg;
-  d.className = 'dlg' + (name === 'wifi' || name === 'pair' || name === 'device' ? ' dlg-tall' : '');
+  S.editName = false;
+  d.className = 'dlg' + (name === 'wifi' || name === 'pair' ? ' dlg-tall' : name === 'device' ? ' dlg-fit' : '');
   d.innerHTML = dialogHtml(name);
   if (!d.open) d.showModal();
   if (name === 'wifi') { S.wifi = newWifiState(); renderWifiPicker(); scanWifi(); }
   if (name === 'ota') { S.ota = { file: null, info: null, error: '', sending: false, sent: 0, total: 0 }; renderOta(); }
-  if (name !== 'ota') d.querySelector('input')?.focus({ preventScroll: true });
+  if (name !== 'ota' && name !== 'device') d.querySelector('input')?.focus({ preventScroll: true });
 }
 const dlgHead = (title, desc) => `<div class="dlg-head"><div class="grow"><h2 id="dlg-title">${title}</h2>${desc ? `<p>${desc}</p>` : ''}</div>
   <button class="btn btn-ghost btn-icon" data-action="close-dialog" aria-label="${t('Close')}">${ic('x')}</button></div>`;
@@ -1722,6 +1727,31 @@ function refreshDeviceLive() {
   // Not while the user drags the position slider
   if (box && d && document.activeElement?.id !== 'cover-pos') box.innerHTML = deviceLiveHtml(d);
 }
+// Display name: shown as text; the input only appears after pressing Edit
+function nameViewHtml(d) {
+  return `<span class="section-label">${t('Display name')}</span>
+    <div class="card list"><div class="list-item"><span class="grow"><span class="title">${d.name ? esc(d.name) : `<span class="muted">${t('Not named, using the model name')}</span>`}</span></span>
+      <button type="button" class="btn btn-outline btn-sm" data-action="edit-name">${ic('pencil')}${t('Edit')}</button></div></div>`;
+}
+function nameEditHtml(d) {
+  return `<label class="label" for="dev-name">${t('Display name')}</label>
+    <input class="input" id="dev-name" name="name" maxlength="31" autocomplete="off" value="${esc(d.name)}" placeholder="${esc(d.model || t('e.g. Living room plug'))}" aria-describedby="dev-name-hint">
+    <p class="hint" id="dev-name-hint">${t('e.g. Living room plug. Up to 31 bytes (about 15 accented characters).')}</p>
+    <div id="form-error"></div>`;
+}
+const devFootHtml = (editing) => editing
+  ? `<button type="button" class="btn btn-outline" data-action="cancel-name">${t('Cancel')}</button>
+    <button class="btn btn-primary" type="submit" form="device-form">${t('Save name')}</button>`
+  : `<button class="btn btn-outline" data-action="close-dialog">${t('Close')}</button>`;
+function setNameEditing(on) {
+  const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+  const box = $('#dev-name-box'), foot = $('#dev-foot');
+  if (!d || !box || !foot) return;
+  S.editName = on;
+  box.innerHTML = on ? nameEditHtml(d) : nameViewHtml(d);
+  foot.innerHTML = devFootHtml(on);
+  if (on) { const i = $('#dev-name'); i.focus(); i.select(); } else box.querySelector('button')?.focus();
+}
 function endpointRows(d) {
   if (!d.endpoints?.length) return '';
   const chips = (list) => list.map((c) => `<span class="chip-mono" title="${hex4(c)}">${CLUSTERS[c] ? esc(t(CLUSTERS[c])) : hex4(c)}</span>`).join('');
@@ -1790,12 +1820,7 @@ function dialogHtml(name) {
         <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
         ${ruleOwner(d) ? `<div id="dev-actions" class="field">${actionsHtml(d)}</div>` : ''}
         ${readings}
-        <div class="field">
-          <label class="label" for="dev-name">${t('Display name')}</label>
-          <input class="input" id="dev-name" name="name" maxlength="31" autocomplete="off" value="${esc(d.name)}" placeholder="${esc(d.model || t('e.g. Living room plug'))}" aria-describedby="dev-name-hint">
-          <p class="hint" id="dev-name-hint">${t('e.g. Living room plug. Up to 31 bytes (about 15 accented characters).')}</p>
-        </div>
-        <div id="form-error"></div>
+        <div class="field" id="dev-name-box">${nameViewHtml(d)}</div>
         ${d.type === 'end_device' ? `<div id="dev-conn" class="field">${connHtml(d)}</div>` : ''}
         <div class="field">
           <span class="section-label">${t('Technical details')}</span>
@@ -1814,8 +1839,7 @@ function dialogHtml(name) {
           </dl>
         </div>
       </form>
-      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
-        <button class="btn btn-primary" type="submit" form="device-form">${t('Save name')}</button></div>`;
+      <div class="dlg-foot" id="dev-foot">${devFootHtml(false)}</div>`;
   }
   if (name === 'ota') {
     const fw = S.status?.firmware || {};
@@ -2154,6 +2178,8 @@ const actions = {
   'setup-finish'() { S.setupFlow = false; location.hash = '#/devices'; startApp(); },
   'open-pair'() { openDialog('pair'); },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
+  'edit-name'() { setNameEditing(true); },
+  'cancel-name'() { setNameEditing(false); },
   'map-mode'(btn) { S.mapAll = btn.dataset.all === '1'; renderApp(); },
   'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
   cover(btn) { coverCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.act); },
@@ -2289,6 +2315,7 @@ async function onWifiChange() {
 
 async function onDeviceRename() {
   const ieee = S.dialogArg;
+  if (!$('#dev-name')) return; // not editing the name
   const name = $('#dev-name').value.trim();
   if (new TextEncoder().encode(name).length > 31) { setFieldError('dev-name', t('Name too long, shorten it a bit.')); $('#dev-name').focus(); return; }
   const btn = $('#dlg [form=device-form]');
