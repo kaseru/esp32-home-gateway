@@ -860,75 +860,65 @@ function deviceWidgets(d) {
   return list.map((w) => ({ ...w, bit: w.bit ?? WIDGET_BITS[w.kind] }));
 }
 const widgetHidden = (d, w) => ((d.hidden || 0) >> w.bit) & 1;
-// One row of a device card: what the function is on the left, its value or control on the right
-function wrow(lead, title, sub, right = '', cls = '') {
-  return `<div class="wrow ${cls}">${lead}<span class="grow"><span class="title">${title}</span>${sub ? `<span class="sub">${sub}</span>` : ''}</span>${right}</div>`;
-}
-const wicon = (icon, state = '') => `<span class="item-icon ${state}">${ic(icon)}</span>`;
-function widgetHtml(d, w) {
-  const single = deviceWidgets(d).filter((x) => !widgetHidden(d, x)).length === 1;
+// Widgets page: every function is a tile of the same size. Left part (icon, name, state) opens the device; the
+// control or reading sits on the right. Tiles of one device stay next to each other.
+function widgetTile(d, w, i) {
+  const name = esc(devName(d));
+  // Which function of the device this is; the button number of a wireless switch already shows in its circle
+  // (a multi-gang switch names the gang in the state line instead, so the title is not cut on phones)
+  const gang = w.kind === 'onoff' && onoffEps(d).length > 1;
+  const suffix = w.kind !== 'press' && !gang && i > 0;
+  const title = suffix ? `${name} <span class="muted">· ${esc(w.label)}</span>` : name;
+  let icon = w.icon, state = '', sub = '', right = '', cls = '';
   if (w.kind === 'onoff') {
-    const e = w.e, busy = S.pending.has(`${d.ieee}/${e.ep}`);
-    const st = e.on == null ? t('Unknown') : e.on ? t('On') : t('Off');
-    // A plug alone in its card: the state is the title; a multi-gang switch: the button name is
-    const multi = onoffEps(d).length > 1;
-    return `<button type="button" class="wrow wrow-btn w-toggle" role="switch" aria-checked="${e.on === true}" ${e.on == null ? 'data-unknown' : ''}
-      ${busy ? 'aria-busy="true" disabled' : ''} data-action="toggle-onoff" data-ieee="${esc(d.ieee)}" data-ep="${e.ep}"
-      aria-label="${esc(w.label)} – ${esc(devName(d))}${e.on == null ? t(', state unknown') : ''}">
-      ${wicon('power', e.on ? 'is-on' : '')}<span class="grow"><span class="title">${multi ? esc(w.label) : st}</span>${multi ? `<span class="sub">${st}</span>` : ''}</span>
-      <span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span></button>`;
-  }
-  if (w.kind === 'cover') {
-    return wrow(wicon('blinds', d.cover.open_pct > 0 ? 'is-on' : ''), coverText(d), single ? '' : esc(w.label),
-      `<span class="w-btns" role="group" aria-label="${t('Control {name}', { name: esc(devName(d)) })}">${coverBtns(d)}</span>`);
-  }
-  if (w.kind === 'alarm') {
+    const e = w.e;
+    state = e.on ? 'is-on' : '';
+    sub = (gang ? `${esc(w.label)} · ` : '') + (e.on == null ? t('Unknown') : e.on ? t('On') : t('Off'));
+    right = switchBtn(d, e, false);
+    if (e.on) cls = 'is-on';
+  } else if (w.kind === 'cover') {
+    state = d.cover.open_pct > 0 ? 'is-on' : '';
+    sub = coverText(d);
+    right = `<span class="w-btns" role="group" aria-label="${t('Control {name}', { name })}">${coverBtns(d)}</span>`;
+  } else if (w.kind === 'alarm') {
     const a = d.alarm, haz = hazardOn(d);
-    return wrow(wicon(w.icon, haz ? 'is-alarm' : a.active ? 'is-on' : ''), `<span class="${haz ? 'text-destructive' : ''}">${alarmText(d)}</span>`,
-      a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : '', '', haz ? 'is-alarm' : '');
-  }
-  if (w.kind === 'climate') {
+    state = haz ? 'is-alarm' : a.active ? 'is-on' : '';
+    sub = `<span class="${haz ? 'text-destructive' : ''}">${alarmText(d)}</span>${a.changed_s >= 0 ? ` · ${timeAgo(a.changed_s)}` : ''}`;
+    if (haz) cls = 'is-alarm';
+  } else if (w.kind === 'climate') {
     const v = d.sensor || {};
-    const has = v.temperature != null || v.humidity != null;
-    return wrow(wicon('thermometer'), t('Temperature and humidity'), has && v.updated_s >= 0 ? timeAgo(v.updated_s) : t('No readings yet'),
-      has ? `<span class="w-reading">${v.temperature != null ? `<span class="w-big num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="w-small num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>` : '');
-  }
-  if (w.kind === 'power') {
+    sub = v.humidity != null ? `${t('Humidity')} <span class="num">${nf0.format(v.humidity)}%</span>` : v.temperature == null ? t('No readings yet') : '';
+    if (v.updated_s >= 0 && (v.temperature != null || v.humidity != null)) sub += `${sub ? ' · ' : ''}${timeAgo(v.updated_s)}`;
+    if (v.temperature != null) right = `<span class="w-big num">${nf1.format(v.temperature)}°</span>`;
+  } else if (w.kind === 'power') {
     const p = d.power;
-    return wrow(wicon('zap', p?.power > 0 ? 'is-on' : ''), t('Power'), p?.energy != null ? `${t('Consumed')} <span class="num">${nf2.format(p.energy)} kWh</span>` : t('No readings yet'),
-      p?.power != null ? `<span class="w-reading"><span class="w-big num">${fmtW(p.power)}</span></span>` : '');
+    state = p?.power > 0 ? 'is-on' : '';
+    sub = p?.energy != null ? `${t('Consumed')} <span class="num">${nf2.format(p.energy)} kWh</span>` : t('No readings yet');
+    if (p?.power != null) right = `<span class="w-big num">${fmtW(p.power)}</span>`;
+  } else if (w.kind === 'press') {
+    const b = w.button, act = pressAction(d, b);
+    const stale = !act && (d.remote.actions || []).some((x) => x.button === b && x.press === 'single');
+    if (S.flash?.ieee === d.ieee && S.flash.button === b) { state = 'is-on'; cls = 'is-on'; }
+    sub = act ? esc(act.text) : `<span class="muted">${stale ? t('Device no longer available') : t('No action yet')}</span>`;
+    const busy = act && S.pending.has(act.cover ? `${act.target}/cover` : `${act.target}/${act.ep}`);
+    right = `<button type="button" class="btn btn-outline btn-sm" data-action="remote-press" data-ieee="${esc(d.ieee)}" data-button="${b}"
+      aria-label="${act ? `${t('Press')} ${esc(w.label)} – ${name}: ${esc(act.text)}` : `${esc(w.label)} – ${name}: ${t('No action yet')}`}"${!act || busy ? ' disabled' : ''}>${t('Press')}</button>`;
+  } else {
+    const l = d.remote.last;
+    if (S.flash?.ieee === d.ieee) state = 'is-on';
+    sub = l ? `${esc(pressText(l))} · ${timeAgo(l.ago_s)}` : t('No press yet');
   }
-  if (w.kind === 'press') {
-    const r = d.remote, b = w.button, act = pressAction(d, b);
-    const flash = S.flash?.ieee === d.ieee && S.flash.button === b;
-    const lead = `<span class="btn-num num${flash ? ' is-flash' : ''}" aria-hidden="true">${b}</span>`;
-    const last = r.last?.button === b ? `${t(PRESS_DONE[r.last.press] || r.last.press)}, ${timeAgo(r.last.ago_s)}` : '';
-    if (!act) {
-      const stale = (r.actions || []).some((x) => x.button === b && x.press === 'single');
-      return wrow(lead, `<span class="muted">${stale ? t('Device no longer available') : t('No action yet')}</span>`, last || t('Choose what it does in the device details'));
-    }
-    const busy = S.pending.has(act.cover ? `${act.target}/cover` : `${act.target}/${act.ep}`);
-    return `<button type="button" class="wrow wrow-btn w-press${flash ? ' flash' : ''}" data-action="remote-press" data-ieee="${esc(d.ieee)}" data-button="${b}"
-      aria-label="${esc(w.label)} – ${esc(devName(d))}: ${esc(act.text)}" ${busy ? 'aria-busy="true" disabled' : ''}>
-      ${lead}<span class="grow"><span class="title">${esc(act.text)}</span>${last ? `<span class="sub">${last}</span>` : ''}</span>
-      <span class="w-go">${t('Press')}</span></button>`;
-  }
-  const l = d.remote.last, flash = S.flash?.ieee === d.ieee;
-  return wrow(wicon('circle-dot', flash ? 'is-on' : ''), l ? esc(pressText(l)) : t('No press yet'), l ? timeAgo(l.ago_s) : t('Press a button on the switch to see it here'));
+  if (d.offline) sub = `<span class="text-destructive">${t('Offline')}</span>`;
+  else if (lowBattery(d) || d.alarm?.battery_low) sub += ` · <span class="text-warning">${t('battery low')}</span>`;
+  const lead = w.kind === 'press' ? `<span class="btn-num num${state ? ' is-flash' : ''}" aria-hidden="true">${w.button}</span>` : `<span class="item-icon ${state}">${ic(icon)}</span>`;
+  return `<div class="wtile ${cls}${d.offline ? ' is-offline' : ''}">
+    <button type="button" class="wtile-main" data-action="open-device" data-ieee="${esc(d.ieee)}" aria-label="${t('Details of {name}', { name })}">
+      ${lead}<span class="grow"><span class="title">${title}</span><span class="sub">${sub}</span></span>
+    </button>${right ? `<span class="wtile-ctl">${right}</span>` : ''}
+  </div>`;
 }
 function widgetGroup(d) {
-  const shown = deviceWidgets(d).filter((w) => !widgetHidden(d, w));
-  if (!shown.length) return '';
-  const bat = d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>`
-    : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : '';
-  const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>` : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
-  const on = onoffEps(d).some((e) => e.on) || d.alarm?.active || d.cover?.open_pct > 0;
-  return `<section class="card wgroup${d.offline ? ' is-offline' : ''}${hazardOn(d) ? ' is-alarm' : ''}" aria-label="${esc(devName(d))}">
-    <button class="list-btn wgroup-head" data-action="open-device" data-ieee="${esc(d.ieee)}" aria-label="${t('Details of {name}', { name: esc(devName(d)) })}">
-      <span class="grow"><span class="title">${esc(devName(d))}${status}</span><span class="sub">${lastSeen(d)}${bat}</span></span>${ic('chevron-right', 'muted chev')}
-    </button>
-    <div class="wrows">${shown.map((w) => widgetHtml(d, w)).join('')}</div>
-  </section>`;
+  return deviceWidgets(d).filter((w) => !widgetHidden(d, w)).map((w, i) => widgetTile(d, w, i)).join('');
 }
 // Order of the device groups: the one being arranged, else the saved places, then the rest by name
 function widgetDevices() {
@@ -1021,7 +1011,7 @@ function pageWidgets() {
   const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
     ? t('Zigbee failed to start. Try restarting the gateway from Settings.') : t('Zigbee is starting, wait a few seconds…')) : '';
   if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', t('Could not load the device list: {err}', { err: esc(S.devicesError) }))}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}${t('Reload')}</button></div></div>`;
-  if (!S.status || !S.devices) return head + zbNote + `<div class="wgrid" aria-busy="true">${[0, 1, 2].map(() => `<div class="card wgroup"><div class="wgroup-head"><span class="skeleton" style="width:45%;height:16px"></span></div><div class="wrows"><div class="wrow"><span class="skeleton" style="width:36px;height:36px;border-radius:50%"></span><span class="skeleton" style="width:50%;height:14px"></span></div></div></div>`).join('')}</div>`;
+  if (!S.status || !S.devices) return head + zbNote + `<div class="wgrid" aria-busy="true">${[0, 1, 2, 3, 4, 5].map(() => `<div class="wtile"><span class="wtile-main"><span class="skeleton" style="width:36px;height:36px;border-radius:50%"></span><span class="grow" style="display:grid;gap:6px"><span class="skeleton" style="width:60%;height:14px"></span><span class="skeleton" style="width:30%;height:12px"></span></span></span></div>`).join('')}</div>`;
   if (S.arrange && widgetDevices().length) return head + arrangeHtml(widgetDevices());
   const sorted = widgetDevices();
   const groups = sorted.map(widgetGroup).filter(Boolean);
