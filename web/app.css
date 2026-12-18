@@ -654,32 +654,56 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .switch-item[aria-busy="true"] .switch { opacity: 0.6; }
 .cl-list { gap: 4px; }
 
-/* ---------- Widgets page: tiles of one size, one per function ---------- */
-.wgrid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
-.wtile {
-  display: flex; align-items: center; gap: 8px; height: 76px; padding-right: 12px; overflow: hidden;
-  background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg);
-  transition: background-color 150ms var(--ease), border-color 150ms var(--ease);
+/* ---------- Widgets page: one card per device, a row per function ---------- */
+.wgrid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
+/* Side by side, every card is as tall as the tallest one; its rows share the height so no card ends in a blank strip.
+   In a single column on a phone the cards keep their own height to save scrolling. */
+@media (min-width: 700px) { .wgrid { grid-auto-rows: 1fr; } }
+.wgroup { overflow: hidden; display: flex; flex-direction: column; }
+.wgroup.is-alarm { border-color: color-mix(in srgb, var(--destructive) 45%, transparent); }
+.wgroup-head { display: flex; align-items: center; gap: 12px; padding: 12px 12px 4px 16px; }
+.wgroup-head .grow { flex: 1; min-width: 0; }
+.wgroup-head .title { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.wgroup-head .title .badge { margin-left: 6px; vertical-align: 1px; }
+.wgroup-head .sub { display: block; font-size: 12px; line-height: 16px; color: var(--muted-foreground); }
+.wgroup-head .chev { flex-shrink: 0; }
+.wgroup.is-offline .wrows { opacity: 0.6; }
+.wrows { flex: 1; display: flex; flex-direction: column; padding: 4px 0 6px; }
+.wrow {
+  display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px;
+  width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
 }
-.wtile.is-on { border-color: color-mix(in srgb, var(--primary) 35%, transparent); background: var(--primary-soft); }
-.wtile.is-alarm { border-color: color-mix(in srgb, var(--destructive) 45%, transparent); background: var(--destructive-soft); }
-.wtile.is-offline .wtile-main { opacity: 0.65; }
-.wtile-main {
-  flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 12px; padding: 0 0 0 14px;
-  border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--r-lg);
-}
-.wtile-main:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
-.wtile-main .grow { flex: 1; min-width: 0; }
-.wtile-main .title, .wtile-main .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wtile-main .title { font-weight: 600; }
-.wtile-main .sub { margin-top: 2px; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
-.wtile .item-icon, .wtile .btn-num { width: 40px; height: 40px; flex-shrink: 0; }
-.wtile:not(.is-on):not(.is-alarm) .wtile-main:hover { background: var(--accent); }
-.wtile-ctl { display: flex; align-items: center; flex-shrink: 0; }
-.wtile-ctl .switch-item.bare { padding: 0; }
-.w-btns { display: flex; gap: 6px; }
-.w-big { font-size: 22px; font-weight: 600; }
-.btn-num.is-flash { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
+.wrow { flex: 1; }
+.wrow + .wrow { border-top: 1px solid var(--border); }
+/* A card with one function shows it larger, filling the card */
+.wrows > .wrow:only-child .title { font-size: 17px; font-weight: 600; }
+.wrows > .wrow:only-child .item-icon, .wrows > .wrow:only-child .btn-num { width: 44px; height: 44px; }
+.wrow .grow { flex: 1; min-width: 0; }
+.wrow .title { display: block; font-weight: 500; overflow-wrap: anywhere; }
+.wrow .sub { display: block; font-size: 12px; line-height: 16px; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.wrow .item-icon, .wrow .btn-num { width: 36px; height: 36px; }
+.wrow.is-alarm { background: var(--destructive-soft); }
+.wrow-btn { cursor: pointer; transition: background-color 120ms var(--ease); }
+.wrow-btn:not(:disabled):hover { background: var(--accent); }
+.wrow-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: -2px; }
+.wrow-btn:disabled { cursor: progress; }
+.w-btns { display: flex; gap: 6px; flex-shrink: 0; }
+.w-reading { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; line-height: 1.15; }
+.w-big { font-size: 20px; font-weight: 600; }
+.w-small { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted-foreground); }
+.w-small .icon { width: 13px; height: 13px; color: var(--info); }
+/* On/off row: the whole row is the switch */
+.w-toggle[aria-checked="true"] .title { color: var(--primary); }
+.w-toggle[aria-checked="true"] .switch { background: var(--primary); }
+.w-toggle[aria-checked="true"] .switch-thumb { transform: translateX(16px); }
+.w-toggle[data-unknown] .switch { background: transparent; border: 2px dashed var(--input); }
+.w-toggle[data-unknown] .switch-thumb { top: 1px; left: 1px; box-shadow: none; background: var(--input); }
+.w-toggle[aria-busy="true"] .switch { opacity: 0.6; }
+/* Wireless switch button row: tapping it runs the button's single-press action */
+.w-go { flex-shrink: 0; padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--r-md); font-size: 13px; font-weight: 500; }
+.w-press .title { font-weight: 500; }
+.w-press.flash { background: var(--primary-soft); }
+.btn-num.is-flash, .w-press.flash .btn-num { background: var(--primary); border-color: var(--primary); color: var(--primary-foreground); }
 /* Arrange mode: one row per device, drag or arrows */
 .wsort { margin: 0; padding: 0; list-style: none; max-width: 640px; }
 .wsort-item { gap: 10px; padding: 8px 8px 8px 12px; cursor: grab; background: var(--card); }
