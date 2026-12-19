@@ -128,6 +128,9 @@ struct St {
     /// From each router's routing table: (router, next hop toward the gateway). Routers have no parent in Zigbee, so the
     /// next hop of the route they actually use to reach the gateway is shown as their parent on the map.
     routes: Vec<(u16, u16)>,
+    /// What each router said about its routing table in the current / last scan (diagnostics on the map API):
+    /// (router, outcome, entries in its table)
+    rtg_info: Vec<(u16, &'static str, u8)>,
     /// Device parent and signal before the scan: children of routers that did not respond keep their old values
     prev: Vec<([u8; 8], u16, Option<u8>)>,
     frames: VecDeque<FrameLog>,
@@ -151,6 +154,7 @@ static ST: Mutex<St> = Mutex::new(St {
     req_seq: 0,
     failed: Vec::new(),
     routes: Vec::new(),
+    rtg_info: Vec::new(),
     prev: Vec::new(),
     frames: VecDeque::new(),
     ms: Ms { busy: false, addr: 0, phase: 0, step: 0, seq: 0 },
@@ -1233,7 +1237,9 @@ fn rtg_timeout(seq: u32) {
         if seq != s.req_seq || !s.map.scanning {
             return;
         }
-        info!(target: TAG, "Router 0x{:04x} did not return its routing table", s.queue[s.queue_pos]);
+        let r = s.queue[s.queue_pos];
+        info!(target: TAG, "Router 0x{r:04x} did not return its routing table");
+        s.rtg_info.push((r, "no answer", 0));
         s.req_seq += 1;
         rtg_done_zb(&mut s);
     });
@@ -1248,6 +1254,7 @@ fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
     let router = s.queue[s.queue_pos];
     let Some(rsp) = res else {
         info!(target: TAG, "Router 0x{router:04x} has no routing table to give");
+        s.rtg_info.push((router, "refused", 0));
         rtg_done_zb(&mut s);
         return;
     };
@@ -1258,6 +1265,7 @@ fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
         .map(|e| e.next_hop);
     if let Some(h) = hop {
         s.routes.push((router, h));
+        s.rtg_info.push((router, "route", rsp.entries));
         rtg_done_zb(&mut s);
         return;
     }
@@ -1265,6 +1273,7 @@ fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
     if !rsp.list.is_empty() && next < rsp.entries as usize {
         send_rtg_req_zb(&mut s, router, next as u8); // more pages follow
     } else {
+        s.rtg_info.push((router, "no gateway route", rsp.entries));
         rtg_done_zb(&mut s);
     }
 }
@@ -1303,6 +1312,7 @@ fn start_scan_zb() {
     s.map.routers_failed = 0;
     s.failed.clear();
     s.routes.clear();
+    s.rtg_info.clear();
     s.prev = s.devs.iter().filter(|d| d.parent != NO_ADDR).map(|d| (d.ieee, d.parent, d.lqi)).collect();
     s.links.clear();
     s.queue.clear();
@@ -1845,6 +1855,11 @@ pub fn scan_map() -> Result<(), ()> {
 /// Routers that did not return their neighbor table in the last scan.
 pub fn failed_routers() -> Vec<u16> {
     st().failed.clone()
+}
+
+/// Routing table outcome per router: (router, outcome, entries).
+pub fn rtg_info() -> Vec<(u16, &'static str, u8)> {
+    st().rtg_info.clone()
 }
 
 pub fn get_map() -> (Vec<Link>, MapInfo) {

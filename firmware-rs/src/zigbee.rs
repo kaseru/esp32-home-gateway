@@ -378,6 +378,29 @@ pub fn neighbors() -> Vec<Neighbor> {
     out
 }
 
+/// The gateway's own routing table: (destination, next hop, status 0 active … 3 inactive). Zigbee lock held.
+pub fn routes() -> Vec<(u16, u16, u8)> {
+    let mut out = Vec::new();
+    let mut it: z::ezb_nwk_info_iterator_t = std::ptr::null_mut();
+    let mut r = z::ezb_nwk_route_info_t::default();
+    while unsafe { z::ezb_nwk_get_next_route(&mut it, &mut r) } == z::EZB_ERR_NONE as i32 {
+        out.push((r.dest_addr, r.next_hop_addr, r.flags.status() as u8));
+    }
+    out
+}
+
+/// The gateway's route records (source routes): (device, relays from the gateway out to the device). Zigbee lock held.
+pub fn route_records() -> Vec<(u16, Vec<u16>)> {
+    let mut out = Vec::new();
+    let mut it: z::ezb_nwk_info_iterator_t = std::ptr::null_mut();
+    let mut r = z::ezb_nwk_route_record_info_t::default();
+    while unsafe { z::ezb_nwk_get_next_route_record(&mut it, &mut r) } == z::EZB_ERR_NONE as i32 {
+        let n = (r.relay_count as usize).min(r.path.len());
+        out.push((r.dest_address, r.path[..n].to_vec()));
+    }
+    out
+}
+
 // ---------- Sending ZCL commands ----------
 /// Result of sending a unicast request to `addr`; shows the packet on the map when it went out.
 fn sent(addr: u16, err: z::ezb_err_t) -> bool {

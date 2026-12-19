@@ -835,10 +835,16 @@ fn h_map(r: &mut Req) -> R {
         .iter()
         .map(|l| json!({ "from": l.from, "to": l.to, "lqi": l.lqi, "relation": l.relation }))
         .collect();
+    let (routes, records) = zigbee::locked(|| (zigbee::routes(), zigbee::route_records()));
+    let routes: Vec<Value> = routes.iter().map(|&(d, h, s)| json!({ "dst": d, "next_hop": h, "status": s })).collect();
+    let records: Vec<Value> = records.iter().map(|(d, p)| json!({ "dst": d, "path": p })).collect();
     send_json(
         r,
         200,
         &json!({
+            "gw_routes": routes,
+            "gw_paths": records,
+            "router_routes": devices::rtg_info().iter().map(|&(r, o, n)| json!({ "router": r, "result": o, "entries": n })).collect::<Vec<_>>(),
             "scanning": info.scanning,
             "scanned_ago_s": if info.scanned_us != 0 { ago_s(info.scanned_us) } else { -1 },
             "routers_total": info.routers_total,
