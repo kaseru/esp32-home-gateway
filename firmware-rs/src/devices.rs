@@ -20,7 +20,7 @@ use zgw_core::{eui64, gw_lqi, store, zcl};
 use crate::nvs::Nvs;
 use crate::sched;
 use crate::util::now_us;
-use crate::zigbee::{self, Cover, Frame, LqiRsp, OnOff};
+use crate::zigbee::{self, Cover, Frame, LqiRsp, OnOff, RtgRsp};
 
 const TAG: &str = "ZB_DEV";
 const NS: &str = "zbdev";
@@ -125,6 +125,9 @@ struct St {
     req_seq: u32,
     /// Routers that did not return their neighbor table in the last scan
     failed: Vec<u16>,
+    /// From each router's routing table: (router, next hop toward the gateway). Routers have no parent in Zigbee, so the
+    /// next hop of the route they actually use to reach the gateway is shown as their parent on the map.
+    routes: Vec<(u16, u16)>,
     /// Device parent and signal before the scan: children of routers that did not respond keep their old values
     prev: Vec<([u8; 8], u16, Option<u8>)>,
     frames: VecDeque<FrameLog>,
@@ -147,6 +150,7 @@ static ST: Mutex<St> = Mutex::new(St {
     queue_pos: 0,
     req_seq: 0,
     failed: Vec::new(),
+    routes: Vec::new(),
     prev: Vec::new(),
     frames: VecDeque::new(),
     ms: Ms { busy: false, addr: 0, phase: 0, step: 0, seq: 0 },
@@ -1077,9 +1081,34 @@ fn finish_scan_zb(s: &mut St) {
     if kept > 0 {
         info!(target: TAG, "Kept the old links of {kept} devices (parent router did not respond)");
     }
+    // Routers: the next hop of their route to the gateway is their parent (the gateway, or a router that is not
+    // itself routed back through this one)
+    let routes = std::mem::take(&mut s.routes);
+    let mut routed = Vec::new();
+    for &(r, hop) in &routes {
+        let ok = hop == 0x0000
+            || (s.devs.iter().any(|d| d.short_addr == hop && d.dev_type == DevType::Router)
+                && !routes.iter().any(|&(r2, h2)| r2 == hop && h2 == r));
+        if let (true, Some(i)) = (ok, s.find_short(r)) {
+            s.devs[i].parent = hop;
+            routed.push(r);
+        }
+    }
+    // A router with no route entry for the gateway but the gateway in its own neighbor table sends to it directly.
+    // LQI 0 there means it has not heard the gateway lately: not a usable link.
+    for d in s.devs.iter_mut().filter(|d| d.dev_type == DevType::Router && d.parent == NO_ADDR && d.short_addr != NO_ADDR) {
+        if s.links.iter().any(|l| l.from == d.short_addr && l.to == 0x0000 && l.lqi > 0) {
+            d.parent = 0x0000;
+            routed.push(d.short_addr);
+        }
+    }
+    if !routed.is_empty() {
+        info!(target: TAG, "Parent from the routing / neighbor table for {} routers", routed.len());
+    }
     let links = s.links.clone();
     for d in s.devs.iter_mut().filter(|d| d.short_addr != NO_ADDR) {
-        let best = if d.dev_type == DevType::EndDevice && d.parent != NO_ADDR {
+        let by_route = routed.contains(&d.short_addr) && link_lqi(&links, d.short_addr, d.parent).is_some();
+        let best = if (d.dev_type == DevType::EndDevice || by_route) && d.parent != NO_ADDR {
             link_lqi(&links, d.short_addr, d.parent)
         } else {
             // Router: best link to another router or the gateway
@@ -1187,9 +1216,68 @@ fn lqi_rsp_cb(res: Option<LqiRsp>, seq: u32) {
     if !rsp.list.is_empty() && next < rsp.entries as usize {
         send_lqi_req_zb(&mut s, router, next as u8); // more pages follow
     } else {
-        s.queue_pos += 1;
-        next_router_zb(&mut s);
+        send_rtg_req_zb(&mut s, router, 0);
     }
+}
+
+/// Routing table of the current router: look for its route to the gateway. Not every router supports this request;
+/// if it does not answer, move on without counting it as failed (its neighbor table already came in).
+fn rtg_done_zb(s: &mut St) {
+    s.queue_pos += 1;
+    next_router_zb(s);
+}
+
+fn rtg_timeout(seq: u32) {
+    zigbee::locked(|| {
+        let mut s = st();
+        if seq != s.req_seq || !s.map.scanning {
+            return;
+        }
+        info!(target: TAG, "Router 0x{:04x} did not return its routing table", s.queue[s.queue_pos]);
+        s.req_seq += 1;
+        rtg_done_zb(&mut s);
+    });
+}
+
+fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
+    let mut s = st();
+    if seq != s.req_seq || !s.map.scanning {
+        return;
+    }
+    s.req_seq += 1;
+    let router = s.queue[s.queue_pos];
+    let Some(rsp) = res else {
+        info!(target: TAG, "Router 0x{router:04x} has no routing table to give");
+        rtg_done_zb(&mut s);
+        return;
+    };
+    // Route to the gateway: an active one first, else one being re-checked (still the last one used)
+    let hop = [0u8, 3]
+        .iter()
+        .find_map(|&want| rsp.list.iter().find(|e| e.dst == 0x0000 && e.status == want && e.next_hop != router))
+        .map(|e| e.next_hop);
+    if let Some(h) = hop {
+        s.routes.push((router, h));
+        rtg_done_zb(&mut s);
+        return;
+    }
+    let next = rsp.start_index as usize + rsp.list.len();
+    if !rsp.list.is_empty() && next < rsp.entries as usize {
+        send_rtg_req_zb(&mut s, router, next as u8); // more pages follow
+    } else {
+        rtg_done_zb(&mut s);
+    }
+}
+
+fn send_rtg_req_zb(s: &mut St, dst: u16, start: u8) {
+    s.req_seq += 1;
+    let seq = s.req_seq;
+    if !zigbee::rtg_req(dst, start, rtg_rsp_cb, seq) {
+        warn!(target: TAG, "Failed to send Mgmt_Rtg_req to 0x{dst:04x}");
+        rtg_done_zb(s);
+        return;
+    }
+    sched::after(MAP_REQ_TIMEOUT_MS, move || rtg_timeout(seq));
 }
 
 fn send_lqi_req_zb(s: &mut St, dst: u16, start: u8) {
@@ -1214,6 +1302,7 @@ fn start_scan_zb() {
     s.scan_started_us = now_us();
     s.map.routers_failed = 0;
     s.failed.clear();
+    s.routes.clear();
     s.prev = s.devs.iter().filter(|d| d.parent != NO_ADDR).map(|d| (d.ieee, d.parent, d.lqi)).collect();
     s.links.clear();
     s.queue.clear();

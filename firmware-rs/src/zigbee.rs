@@ -724,6 +724,54 @@ pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
     send(addr, unsafe { z::ezb_zdo_nwk_mgmt_lqi_req(&req) }, user, free_ctx::<LqiRsp>)
 }
 
+pub struct RtgEntry {
+    pub dst: u16,
+    /// 0 active, 1 discovery underway, 2 discovery failed, 3 inactive
+    pub status: u8,
+    pub next_hop: u16,
+}
+
+pub struct RtgRsp {
+    pub entries: u8,
+    pub start_index: u8,
+    pub list: Vec<RtgEntry>,
+}
+
+/// Mgmt_Rtg_req: request a router's routing table (from index `start`): for each destination, the next hop.
+pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
+    unsafe extern "C" fn tramp(r: *const z::ezb_zdo_nwk_mgmt_rtg_req_result_t, user: *mut c_void) {
+        let (cb, ctx) = unpack::<RtgRsp>(user, answered!(r));
+        let res = r
+            .as_ref()
+            .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
+            .map(|r| &*r.rsp)
+            .filter(|rsp| rsp.status == 0)
+            .map(|rsp| {
+                let list = if rsp.routing_table_list.is_null() {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(rsp.routing_table_list, rsp.routing_table_list_count as usize)
+                };
+                RtgRsp {
+                    entries: rsp.routing_table_entries,
+                    start_index: rsp.start_index,
+                    list: list
+                        .iter()
+                        .map(|e| RtgEntry { dst: e.dst_addr, status: e.route_status() as u8, next_hop: e.next_hop_addr })
+                        .collect(),
+                }
+            });
+        cb(res, ctx);
+    }
+    let mut req = z::ezb_zdo_nwk_mgmt_rtg_req_t::default();
+    req.dst_nwk_addr = addr;
+    req.field.start_index = start;
+    req.cb = Some(tramp);
+    req.user_ctx = pack(cb, ctx, addr);
+    let user = req.user_ctx;
+    send(addr, unsafe { z::ezb_zdo_nwk_mgmt_rtg_req(&req) }, user, free_ctx::<RtgRsp>)
+}
+
 // ---------- Receiving packets ----------
 /// Received ZCL packet (header stripped).
 pub struct Frame<'a> {
