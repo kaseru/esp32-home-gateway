@@ -562,6 +562,8 @@ const VI = {
   'To pick another device, stop pairing first.': 'Muốn chọn thiết bị khác, dừng ghép trước.',
   'Pick the mains-powered device closest to where the new device will be. Battery devices stay with that parent.': 'Chọn thiết bị cắm điện gần chỗ sẽ đặt thiết bị mới nhất. Thiết bị chạy pin sẽ bám thiết bị cha này.',
   'Pairing is open through {name}, reset the device now': 'Đang mở ghép qua {name}, reset thiết bị ngay bây giờ',
+  '{name} confirmed it is accepting new devices': '{name} đã xác nhận đang nhận thiết bị mới',
+  '{name} did not answer, so it is not accepting new devices. Its link to the gateway is too weak; pick another device or move closer.': '{name} không trả lời nên chưa nhận thiết bị mới. Sóng từ nó về gateway quá yếu, hãy chọn thiết bị khác hoặc đặt gần hơn.',
   'Pairing open for 3 minutes through {name}': 'Đã mở ghép 3 phút qua {name}',
   'Connection': 'Kết nối',
   'Moved it? Ask it to pick the closest parent again.': 'Đã chuyển chỗ? Bảo nó chọn lại thiết bị cha gần nhất.',

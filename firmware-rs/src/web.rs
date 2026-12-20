@@ -177,6 +177,7 @@ fn zigbee_json() -> Value {
         "permit_join_s": z.permit_left_s,
         "permit_total_s": z.permit_total_s,
         "permit_via": z.permit_via,
+        "permit_via_ack": z.permit_via_ack,
         "recent_joins": joins,
         "tx_power_dbm": zigbee::tx_power(),
         "channel_check": channel_check_json(),

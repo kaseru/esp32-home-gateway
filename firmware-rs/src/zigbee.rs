@@ -65,6 +65,8 @@ pub struct Info {
     pub permit_total_s: u16,
     /// Pairing opened only through this device (0x0000 = the gateway itself); None = through the whole network
     pub permit_via: Option<u16>,
+    /// Whether the device in `permit_via` confirmed it opened pairing; None = no answer yet
+    pub permit_via_ack: Option<bool>,
     /// Newest first
     pub joins: Vec<Join>,
 }
@@ -84,6 +86,7 @@ static INFO: Mutex<InfoState> = Mutex::new(InfoState {
         permit_left_s: 0,
         permit_total_s: 180,
         permit_via: None,
+        permit_via_ack: None,
         joins: Vec::new(),
     },
     permit_deadline_us: 0,
@@ -1125,6 +1128,7 @@ pub fn permit_join(seconds: u8, via: Option<u16>) -> Result<(), PermitErr> {
     let mut g = INFO.lock().unwrap();
     g.permit_deadline_us = if seconds > 0 { now_us() + seconds as i64 * 1_000_000 } else { 0 };
     g.info.permit_via = via.filter(|_| seconds > 0);
+    g.info.permit_via_ack = None;
     if seconds > 0 {
         g.info.permit_total_s = seconds as u16;
     }
@@ -1141,9 +1145,24 @@ unsafe fn send_permit(dst: u16, seconds: u8) -> z::ezb_err_t {
     req.dst_nwk_addr = dst;
     req.field.permit_duration = seconds;
     req.field.tc_significance = 1;
-    req.cb = None;
+    req.cb = Some(permit_rsp);
     req.user_ctx = std::ptr::null_mut();
     z::ezb_zdo_nwk_mgmt_permit_joining_req(&req)
+}
+
+/// The router asked to open pairing answered (or the request timed out): tell the web whether pairing is really open
+/// there. A router that does not confirm never got the command, so a new device next to it cannot join through it.
+unsafe extern "C" fn permit_rsp(r: *const z::ezb_zdo_nwk_mgmt_permit_joining_req_result_t, _user: *mut c_void) {
+    let ok = answered!(r) && (*(*r).rsp).status == 0;
+    let mut g = INFO.lock().unwrap();
+    if let Some(v) = g.info.permit_via.filter(|&v| v != 0x0000) {
+        g.info.permit_via_ack = Some(ok);
+        if ok {
+            info!(target: TAG, "0x{v:04x} confirmed pairing is open");
+        } else {
+            warn!(target: TAG, "0x{v:04x} did not confirm opening pairing");
+        }
+    }
 }
 
 /// Ask a device to leave and immediately rejoin: it scans again and takes the best parent it hears now. Zigbee lock

@@ -2322,7 +2322,7 @@ function pairStateHtml() {
   return left
     ? `<div class="countdown" role="status">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28"/><circle class="bar" cx="32" cy="32" r="28" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" data-ring/></svg>${ic('radar', 'icon-24')}</div>
-        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">${S.status?.zigbee?.permit_via != null ? t('Pairing is open through {name}, reset the device now', { name: esc(pairViaName(S.status.zigbee.permit_via)) }) : t('Pairing is open, reset the device now')}</p></div>
+        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">${S.status?.zigbee?.permit_via != null ? t('Pairing is open through {name}, reset the device now', { name: esc(pairViaName(S.status.zigbee.permit_via)) }) : t('Pairing is open, reset the device now')}</p>${pairViaAck()}</div>
       </div>`
     : `<div class="countdown" style="background:var(--muted)">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28" style="stroke:var(--border)"/></svg>${ic('radar', 'icon-24 muted')}</div>
@@ -2332,6 +2332,15 @@ function pairStateHtml() {
 // Which device accepts the new one: whole network (the device picks), the gateway, or one mains-powered device.
 // The device that accepts it becomes its parent, so pick the one closest to where the new device will live.
 const pairViaName = (v) => (v === 0 ? 'Gateway' : nodeName(v));
+// Did the router picked in "Pair through" confirm it opened pairing? If it did not, the command never reached it.
+function pairViaAck() {
+  const z = S.status?.zigbee, via = z?.permit_via;
+  if (via == null || via === 0 || z.permit_via_ack == null) return '';
+  const name = esc(pairViaName(via));
+  return z.permit_via_ack
+    ? `<p class="hint">${t('{name} confirmed it is accepting new devices', { name })}</p>`
+    : `<p class="hint" style="color:var(--destructive)">${t('{name} did not answer, so it is not accepting new devices. Its link to the gateway is too weak; pick another device or move closer.', { name })}</p>`;
+}
 function pairViaHtml() {
   const routers = (S.devices || []).filter((d) => d.type === 'router' && !d.offline && d.short_addr != null);
   if (!routers.length) return '';
