@@ -30,6 +30,8 @@ const MAP_FIRST_MS: u64 = 20_000;
 /// Only 1–2 small packets per router, so scan often to keep signal numbers fresh
 const MAP_PERIOD_MS: u64 = 5 * 60 * 1000;
 const MAP_REQ_TIMEOUT_MS: u64 = 6000;
+/// A router not placed by a scan keeps its earlier parent for this many scans
+const KEEP_PARENT_SCANS: u8 = 3;
 const TICK_MS: u64 = 30_000;
 const SETUP_GAP_US: i64 = 3_000_000;
 /// If a setup step gets no answer, drop the device and retry later
@@ -66,6 +68,15 @@ pub struct Link {
     pub lqi: u8,
     /// 0 parent, 1 child, 2 sibling, 3 other
     pub relation: u8,
+}
+
+/// One routing table entry of a router: to reach `dst` it sends to `next_hop` (status 0 active … 3 inactive)
+#[derive(Clone, Copy)]
+pub struct RtgRow {
+    pub router: u16,
+    pub dst: u16,
+    pub next_hop: u16,
+    pub status: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -131,6 +142,10 @@ struct St {
     /// What each router said about its routing table in the current / last scan (diagnostics on the map API):
     /// (router, outcome, entries in its table)
     rtg_info: Vec<(u16, String, u8)>,
+    /// Every routing table entry the routers gave in the current / last scan
+    rtg_tables: Vec<RtgRow>,
+    /// Routers whose parent was carried over from an earlier scan: (router, scans in a row)
+    kept: Vec<(u16, u8)>,
     /// Device parent and signal before the scan: children of routers that did not respond keep their old values
     prev: Vec<([u8; 8], u16, Option<u8>)>,
     frames: VecDeque<FrameLog>,
@@ -155,6 +170,8 @@ static ST: Mutex<St> = Mutex::new(St {
     failed: Vec::new(),
     routes: Vec::new(),
     rtg_info: Vec::new(),
+    rtg_tables: Vec::new(),
+    kept: Vec::new(),
     prev: Vec::new(),
     frames: VecDeque::new(),
     ms: Ms { busy: false, addr: 0, phase: 0, step: 0, seq: 0 },
@@ -1106,8 +1123,53 @@ fn finish_scan_zb(s: &mut St) {
             routed.push(d.short_addr);
         }
     }
+    // Routers that keep their routing table to themselves (Tuya: no reply or "not supported"): follow the route other
+    // routers use to reach them, starting from the one closest to the gateway. The last router before the device on
+    // that path is its parent.
+    // The gateway's own routing table counts too: it is the closest starting point there is
+    let mut tables = s.rtg_tables.clone();
+    tables.extend(zigbee::routes().into_iter().map(|(dst, next_hop, status)| RtgRow { router: 0x0000, dst, next_hop, status }));
+    let found = parents_from_paths(&s.devs, &tables, &routed);
+    for &(x, p) in &found {
+        if let Some(i) = s.find_short(x) {
+            s.devs[i].parent = p;
+            routed.push(x);
+        }
+    }
+    // Routers this scan could not place (a router on their path did not answer): keep the parent of the previous
+    // scan for up to KEEP_PARENT_SCANS scans, routes in a home rarely change within minutes
+    let mut kept_now = Vec::new();
+    for i in 0..s.devs.len() {
+        let d = &s.devs[i];
+        if d.dev_type != DevType::Router || d.short_addr == NO_ADDR || routed.contains(&d.short_addr) {
+            continue;
+        }
+        let (sa, ieee) = (d.short_addr, d.ieee);
+        let Some(&(_, p, _)) = prev.iter().find(|(e, p, _)| *e == ieee && *p != NO_ADDR && *p != sa) else { continue };
+        let n = s.kept.iter().find(|k| k.0 == sa).map_or(0, |k| k.1) + 1;
+        if n <= KEEP_PARENT_SCANS {
+            s.devs[i].parent = p;
+            kept_now.push((sa, n));
+        }
+    }
+    s.kept = kept_now;
+    // Never leave a loop (A under B under A): a router whose chain does not reach the gateway and that has no parent
+    // from its own tables loses its parent, and the map shows it as guessed
+    for i in 0..s.devs.len() {
+        let d = &s.devs[i];
+        if d.dev_type == DevType::Router && d.parent != NO_ADDR && !routed.contains(&d.short_addr) {
+            if depth(&s.devs, d.short_addr, NO_ADDR).is_none_or(|n| n == 99) && looped(&s.devs, d.short_addr) {
+                s.devs[i].parent = NO_ADDR;
+            }
+        }
+    }
     if !routed.is_empty() {
-        info!(target: TAG, "Parent from the routing / neighbor table for {} routers", routed.len());
+        info!(
+            target: TAG,
+            "Parent from the routing / neighbor tables for {} routers ({} from other routers' routes)",
+            routed.len(),
+            found.len()
+        );
     }
     let links = s.links.clone();
     for d in s.devs.iter_mut().filter(|d| d.short_addr != NO_ADDR) {
@@ -1147,6 +1209,75 @@ fn finish_scan_zb(s: &mut St) {
         }
     }
     rejoin_after_scan(s);
+}
+
+/// Hops from router `a` up to the gateway through the parents known so far: None if the chain goes through `avoid`
+/// (a is behind it), 99 if the chain breaks or loops.
+fn depth(devs: &[Device], a: u16, avoid: u16) -> Option<u8> {
+    let mut x = a;
+    for n in 0..16u8 {
+        if x == 0x0000 {
+            return Some(n);
+        }
+        if x == avoid {
+            return None;
+        }
+        match devs.iter().find(|d| d.short_addr == x).map(|d| d.parent) {
+            Some(p) if p != NO_ADDR => x = p,
+            _ => return Some(99),
+        }
+    }
+    Some(99)
+}
+
+/// Does the parent chain from `a` come back to a device it already passed?
+fn looped(devs: &[Device], a: u16) -> bool {
+    let mut seen = vec![a];
+    let mut x = a;
+    for _ in 0..16 {
+        match devs.iter().find(|d| d.short_addr == x).map(|d| d.parent) {
+            Some(p) if p == 0x0000 || p == NO_ADDR => return false,
+            Some(p) if seen.contains(&p) => return true,
+            Some(p) => {
+                seen.push(p);
+                x = p;
+            }
+            None => return false,
+        }
+    }
+    true
+}
+
+/// For each router without a parent from its own tables: the router that hands packets to it on the route from the
+/// gateway side, found by walking other routers' routing tables. Returns (router, parent).
+fn parents_from_paths(devs: &[Device], tables: &[RtgRow], routed: &[u16]) -> Vec<(u16, u16)> {
+    let hop = |r: u16, dst: u16| tables.iter().find(|e| e.router == r && e.dst == dst && e.status == 0).map(|e| e.next_hop);
+    let mut out = Vec::new();
+    for x in devs.iter().filter(|d| d.dev_type == DevType::Router && d.short_addr != NO_ADDR && !routed.contains(&d.short_addr)) {
+        let x = x.short_addr;
+        // Starting points: the gateway and routers that know a route to x (and are not behind x themselves), nearest
+        // the gateway first. Take the first whose path can be followed all the way to x.
+        let mut starts: Vec<(u8, u16)> = tables
+            .iter()
+            .filter(|e| e.dst == x && e.status == 0 && e.router != x && (e.router == 0x0000 || routed.contains(&e.router)))
+            .filter_map(|e| depth(devs, e.router, x).map(|d| (d, e.router)))
+            .collect();
+        starts.sort();
+        starts.dedup();
+        'start: for (_, mut cur) in starts {
+            for _ in 0..12 {
+                match hop(cur, x) {
+                    Some(n) if n == x => {
+                        out.push((x, cur));
+                        break 'start;
+                    }
+                    Some(n) if n != cur && n != NO_ADDR => cur = n,
+                    _ => break, // the next router does not share its table: path unknown from here
+                }
+            }
+        }
+    }
+    out
 }
 
 fn next_router_zb(s: &mut St) {
@@ -1203,7 +1334,9 @@ fn lqi_rsp_cb(res: Option<LqiRsp>, seq: u32) {
         }
         if eui64::is_valid(&e.ieee) {
             if let Some(i) = s.upsert(e.ieee, e.nwk_addr, map_nwk_type(e.device_type), &mut changed) {
-                if e.relation == 1 {
+                // "Child" only means something for battery devices: for a router it is just who let it join long ago,
+                // not the way it routes now (its parent comes from routing tables when the scan finishes)
+                if e.relation == 1 && e.device_type != 1 {
                     s.devs[i].parent = router;
                 }
             }
@@ -1264,25 +1397,26 @@ fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
         rtg_done_zb(&mut s);
         return;
     }
-    // Route to the gateway: an active one first, else one being re-checked (still the last one used)
-    let hop = [0u8, 3]
-        .iter()
-        .find_map(|&want| rsp.list.iter().find(|e| e.dst == 0x0000 && e.status == want && e.next_hop != router))
-        .map(|e| e.next_hop);
-    if let Some(h) = hop {
-        s.routes.push((router, h));
-        s.rtg_info.push((router, format!("route via 0x{h:04x}"), rsp.entries));
-        rtg_done_zb(&mut s);
-        return;
+    // Keep the whole table: it also tells which way this router sends to other devices
+    for e in &rsp.list {
+        s.rtg_tables.push(RtgRow { router, dst: e.dst, next_hop: e.next_hop, status: e.status });
     }
     let next = rsp.start_index as usize + rsp.list.len();
     if !rsp.list.is_empty() && next < rsp.entries as usize {
         send_rtg_req_zb(&mut s, router, next as u8); // more pages follow
-    } else {
-        let dsts: Vec<String> = rsp.list.iter().map(|e| format!("0x{:04x}>0x{:04x}/{}", e.dst, e.next_hop, e.status)).collect();
-        s.rtg_info.push((router, format!("no gateway route [{}]", dsts.join(" ")), rsp.entries));
-        rtg_done_zb(&mut s);
+        return;
     }
+    // Route to the gateway: an active one first, else one being re-checked (still the last one used)
+    let hop = [0u8, 3].iter().find_map(|&want| {
+        s.rtg_tables.iter().find(|e| e.router == router && e.dst == 0x0000 && e.status == want && e.next_hop != router)
+    });
+    if let Some(h) = hop.map(|e| e.next_hop) {
+        s.routes.push((router, h));
+        s.rtg_info.push((router, format!("route via 0x{h:04x}"), rsp.entries));
+    } else {
+        s.rtg_info.push((router, "no gateway route".into(), rsp.entries));
+    }
+    rtg_done_zb(&mut s);
 }
 
 fn send_rtg_req_zb(s: &mut St, dst: u16, start: u8) {
@@ -1320,6 +1454,7 @@ fn start_scan_zb() {
     s.failed.clear();
     s.routes.clear();
     s.rtg_info.clear();
+    s.rtg_tables.clear();
     s.prev = s.devs.iter().filter(|d| d.parent != NO_ADDR).map(|d| (d.ieee, d.parent, d.lqi)).collect();
     s.links.clear();
     s.queue.clear();
@@ -1867,6 +2002,10 @@ pub fn failed_routers() -> Vec<u16> {
 /// Routing table outcome per router: (router, outcome, entries).
 pub fn rtg_info() -> Vec<(u16, String, u8)> {
     st().rtg_info.clone()
+}
+
+pub fn rtg_tables() -> Vec<RtgRow> {
+    st().rtg_tables.clone()
 }
 
 pub fn get_map() -> (Vec<Link>, MapInfo) {

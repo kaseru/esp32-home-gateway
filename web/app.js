@@ -1270,8 +1270,9 @@ function mapSection() {
 }
 
 // Route tree: each device hangs from its parent (a router or the gateway).
-// - known: parent taken from the neighbor tables, for routers the next hop of their route to the gateway (routing
-//   table), or kept by the firmware from the previous scan when the parent router did not answer
+// - known: parent taken from the neighbor tables; for routers the next hop of their route to the gateway (routing
+//   table), or for routers that hide their table the router that hands them packets on the route from the gateway
+//   (other routers' tables); or kept by the firmware from an earlier scan when a router on the way did not answer
 // - guess: nobody claims it as a child (usually a distant router): guess it connects via the router/gateway that hears it best
 // - unknown: no information at all; hang it from the gateway for now and draw it differently
 function mapTree() {
