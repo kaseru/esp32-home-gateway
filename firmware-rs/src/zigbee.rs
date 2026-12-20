@@ -758,6 +758,8 @@ pub struct RtgEntry {
 }
 
 pub struct RtgRsp {
+    /// ZDP status: 0 success, 0x84 not supported, …
+    pub status: u8,
     pub entries: u8,
     pub start_index: u8,
     pub list: Vec<RtgEntry>,
@@ -771,14 +773,14 @@ pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
             .map(|r| &*r.rsp)
-            .filter(|rsp| rsp.status == 0)
             .map(|rsp| {
-                let list = if rsp.routing_table_list.is_null() {
+                let list = if rsp.status != 0 || rsp.routing_table_list.is_null() {
                     &[][..]
                 } else {
                     std::slice::from_raw_parts(rsp.routing_table_list, rsp.routing_table_list_count as usize)
                 };
                 RtgRsp {
+                    status: rsp.status,
                     entries: rsp.routing_table_entries,
                     start_index: rsp.start_index,
                     list: list

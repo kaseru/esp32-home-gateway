@@ -130,7 +130,7 @@ struct St {
     routes: Vec<(u16, u16)>,
     /// What each router said about its routing table in the current / last scan (diagnostics on the map API):
     /// (router, outcome, entries in its table)
-    rtg_info: Vec<(u16, &'static str, u8)>,
+    rtg_info: Vec<(u16, String, u8)>,
     /// Device parent and signal before the scan: children of routers that did not respond keep their old values
     prev: Vec<([u8; 8], u16, Option<u8>)>,
     frames: VecDeque<FrameLog>,
@@ -1239,7 +1239,7 @@ fn rtg_timeout(seq: u32) {
         }
         let r = s.queue[s.queue_pos];
         info!(target: TAG, "Router 0x{r:04x} did not return its routing table");
-        s.rtg_info.push((r, "no answer", 0));
+        s.rtg_info.push((r, "no answer".into(), 0));
         s.req_seq += 1;
         rtg_done_zb(&mut s);
     });
@@ -1253,11 +1253,17 @@ fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
     s.req_seq += 1;
     let router = s.queue[s.queue_pos];
     let Some(rsp) = res else {
-        info!(target: TAG, "Router 0x{router:04x} has no routing table to give");
-        s.rtg_info.push((router, "refused", 0));
+        info!(target: TAG, "Router 0x{router:04x} did not reply to the routing table request");
+        s.rtg_info.push((router, "no reply".into(), 0));
         rtg_done_zb(&mut s);
         return;
     };
+    if rsp.status != 0 {
+        info!(target: TAG, "Router 0x{router:04x} refused its routing table (status 0x{:02x})", rsp.status);
+        s.rtg_info.push((router, format!("refused, status 0x{:02x}", rsp.status), 0));
+        rtg_done_zb(&mut s);
+        return;
+    }
     // Route to the gateway: an active one first, else one being re-checked (still the last one used)
     let hop = [0u8, 3]
         .iter()
@@ -1265,7 +1271,7 @@ fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
         .map(|e| e.next_hop);
     if let Some(h) = hop {
         s.routes.push((router, h));
-        s.rtg_info.push((router, "route", rsp.entries));
+        s.rtg_info.push((router, format!("route via 0x{h:04x}"), rsp.entries));
         rtg_done_zb(&mut s);
         return;
     }
@@ -1273,7 +1279,8 @@ fn rtg_rsp_cb(res: Option<RtgRsp>, seq: u32) {
     if !rsp.list.is_empty() && next < rsp.entries as usize {
         send_rtg_req_zb(&mut s, router, next as u8); // more pages follow
     } else {
-        s.rtg_info.push((router, "no gateway route", rsp.entries));
+        let dsts: Vec<String> = rsp.list.iter().map(|e| format!("0x{:04x}>0x{:04x}/{}", e.dst, e.next_hop, e.status)).collect();
+        s.rtg_info.push((router, format!("no gateway route [{}]", dsts.join(" ")), rsp.entries));
         rtg_done_zb(&mut s);
     }
 }
@@ -1858,7 +1865,7 @@ pub fn failed_routers() -> Vec<u16> {
 }
 
 /// Routing table outcome per router: (router, outcome, entries).
-pub fn rtg_info() -> Vec<(u16, &'static str, u8)> {
+pub fn rtg_info() -> Vec<(u16, String, u8)> {
     st().rtg_info.clone()
 }
 

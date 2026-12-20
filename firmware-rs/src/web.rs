@@ -845,7 +845,7 @@ fn h_map(r: &mut Req) -> R {
         &json!({
             "gw_routes": routes,
             "gw_paths": records,
-            "router_routes": devices::rtg_info().iter().map(|&(r, o, n)| json!({ "router": r, "result": o, "entries": n })).collect::<Vec<_>>(),
+            "router_routes": devices::rtg_info().iter().map(|(r, o, n)| json!({ "router": r, "result": o, "entries": n })).collect::<Vec<_>>(),
             "scanning": info.scanning,
             "scanned_ago_s": if info.scanned_us != 0 { ago_s(info.scanned_us) } else { -1 },
             "routers_total": info.routers_total,
