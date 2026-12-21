@@ -9,9 +9,12 @@ Scenarios (--scenario):
   login    set up, browser not logged in (password: 12345678)
   fresh    logged in, no devices yet
   joined   logged in, 3 devices (1 not interviewed), pairing open
-  mesh     logged in, 12-device network: routers, battery devices, weak signal, signal map
+  mesh     logged in, 12-device network: routers, battery devices, weak signal, signal map, 3 Wi-Fi boards
   wififail logged in, WiFi cannot connect
 Add ?scenario=<name> to any URL to switch scenario while running.
+
+Wi-Fi devices (docs/WIFI_DEVICE_PROTOCOL.md): "Add Wi-Fi device" lists 2 fake boards asking to join a few seconds
+after the window opens; accepting one adds it to the device list.
 
 External API (docs/API.md) for other controllers: every scenario has one key, printed at start:
   curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/api/v1/things
@@ -66,6 +69,10 @@ def set_scenario(name):
             },
             permit_until=time.time() + 151 if name == "joined" else 0,
             permit_via=None,
+            wpair_until=0,  # "Add Wi-Fi device" window end (time.time())
+            wpair_t=0,      # when it opened: fake boards start asking a few seconds later
+            wcands=[_wcand("34:85:18:7a:c2:10", "C3-RELAY2", ["switch", "switch", "contact"], "192.168.1.84"),
+                    _wcand("34:85:18:7a:9e:44", "C3-SENSOR", ["water", "climate"], "192.168.1.91")],
             move=None,  # safe channel move: {"phase", "from", "to", "t", "devices": [{"ieee", "state"}], "note"}
             joins=[
                 {"short_addr": 0x6A1F, "ieee": "a4:c1:38:9e:12:4b:7f:01", "t": time.time() - 40},
@@ -91,7 +98,22 @@ def thing_id(ieee, ep):
     return f"{ieee.replace(':', '')}-{ep}"
 
 
+def wifi_things(d):
+    out = []
+    for e in d["wifi"]["eps"]:
+        k = e["kind"]
+        st = ({"on": e["on"]} if k == "switch" else
+              {"temperature": e["temperature"], "humidity": e["humidity"]} if k == "climate" else
+              {"active": e["active"], "tamper": e["tamper"], "battery_low": e["battery_low"]})
+        out.append({"id": thing_id(d["ieee"], e["ep"]), "ieee": d["ieee"], "ep": e["ep"], "name": d["name"] or d["model"] or "Wi-Fi device",
+                    "model": d["model"], "kind": k, "commands": COMMANDS.get(k, []), "online": not d["offline"],
+                    "battery": None, "state": st})
+    return out
+
+
 def device_things(d):
+    if d.get("wifi"):
+        return wifi_things(d)
     eps = d.get("endpoints") or []
     out = {}
 
@@ -143,13 +165,19 @@ def all_things():
 def onoff_later(dev, ep, state):
     """Device answers an on/off command (no answer when offline: error after 3 s, like the firmware)."""
     def answer():
-        push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
-        time.sleep(3 if dev["offline"] else 0.4)
+        zb = not dev.get("wifi")
+        if zb:
+            push_event({"type": "traffic", "src": 0, "dst": dev["short_addr"]})
+        time.sleep(3 if dev["offline"] else 0.4 if zb else 0.15)
         ok = not dev["offline"]
-        push_event({"type": "delivery", "dst": dev["short_addr"], "ok": ok})
+        if zb:
+            push_event({"type": "delivery", "dst": dev["short_addr"], "ok": ok})
         if ok:
-            push_event({"type": "traffic", "src": dev["short_addr"], "dst": 0})
+            if zb:
+                push_event({"type": "traffic", "src": dev["short_addr"], "dst": 0})
             ep["on"] = (not ep["on"]) if state == "toggle" else state == "on"
+            if not zb:
+                wifi_switch_ep(dev, ep["ep"])["on"] = ep["on"]
             if dev.get("power"):
                 dev["power"]["power"] = 61.0 if ep["on"] else 0
         push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": ep["ep"], "ok": ok,
@@ -233,6 +261,38 @@ def _gang_eps(states):
              "on": st} for i, st in enumerate(states)]
 
 
+# Wi-Fi board, same shape as /api/devices in the firmware (web.rs wdev_json): relays as On/Off endpoints
+def _wifi_ieee(mac):
+    b = mac.split(":")
+    return ":".join(b[:3] + ["ff", "fe"] + b[3:])
+
+
+def _wep(ep, kind, **st):
+    e = {"ep": ep, "kind": kind, "hazard": kind in HAZARDS, "on": None, "active": None, "tamper": False,
+         "battery_low": False, "temperature": None, "humidity": None}
+    e.update(st)
+    return e
+
+
+def _wifi(mac, name, model, eps, ip, seen=8, offline=False):
+    return {"ieee": _wifi_ieee(mac), "short_addr": None, "name": name, "hidden": 0, "position": None, "manufacturer": "",
+            "model": model, "type": "wifi", "power_source": 1, "interviewed": True, "interview_tries": 0,
+            "last_seen_s": seen, "lqi": None, "rssi": None, "parent": None, "sensor": None,
+            "endpoints": [{"ep": e["ep"], "in": [6], "out": [], "on": e["on"]} for e in eps if e["kind"] == "switch"],
+            "offline": offline, "power": None, "remote": None, "alarm": None, "cover": None, "rejoin": None,
+            "wifi": {"mac": mac, "ip": None if offline else ip, "fw": "0.1.0", "eps": eps}}
+
+
+def _wcand(mac, model, kinds, ip):
+    return {"mac": mac, "ieee": _wifi_ieee(mac), "model": model, "fw": "0.1.0", "ip": ip, "ago_s": 1, "paired": False,
+            "eps": [{"ep": i + 1, "kind": k} for i, k in enumerate(kinds)]}
+
+
+def wifi_switch_ep(dev, ep):
+    # The Wi-Fi endpoint list and the On/Off endpoint copy must stay in step
+    return next(e for e in dev["wifi"]["eps"] if e["ep"] == ep)
+
+
 def mesh_devices(name):
     """Sample data: a ~15-device Tuya network, 3 routers, with weak-signal and not-yet-interviewed devices."""
     if name == "joined":
@@ -288,6 +348,14 @@ def mesh_devices(name):
         # Device with an unknown route (its parent is a router that did not answer the last scan)
         _dev(0x220D, "a4:c1:38:11:22:33:44:11", "Storage room smoke sensor", "_TZ3000_ntcy3xu1", "TS0205", "end_device", 3, None, None, None, 900,
              alarm=_alarm("smoke")),
+        # Wi-Fi boards
+        _wifi("34:85:18:6b:01:2c", "Garden gate", "C3-RELAY2",
+              [_wep(1, "switch", on=True), _wep(2, "switch", on=False), _wep(3, "contact", active=True)], "192.168.1.73"),
+        _wifi("34:85:18:6b:44:90", "Pump room", "C3-PUMP",
+              [_wep(1, "switch", on=False), _wep(2, "water", active=False), _wep(3, "climate", temperature=27.3, humidity=68.0)],
+              "192.168.1.77", seen=21),
+        _wifi("34:85:18:6b:7f:05", "Garage door", "C3-RELAY1", [_wep(1, "switch", on=False), _wep(2, "contact", active=False)],
+              "192.168.1.80", seen=412, offline=True),
     ]
 
 
@@ -389,6 +457,9 @@ def status():
                                                   {"channel": 25, "dbm": None}, {"channel": 11, "dbm": -88.1}]},
                    "channel_move": move_json(s)},
         "led": s["led"],
+        "wifi_devices": {"devices": sum(1 for d in s["devices"] if d.get("wifi")),
+                         "devices_offline": sum(1 for d in s["devices"] if d.get("wifi") and d["offline"]),
+                         "pair_left_s": max(0, int(round(s["wpair_until"] - time.time())))},
     }
 
 
@@ -401,8 +472,10 @@ def system():
     z = v["zigbee"]
     for k in ("recent_joins", "channel_check", "channel_move", "permit_via", "permit_total_s"):
         z.pop(k, None)
-    z["devices"] = len(STATE["devices"])
-    z["devices_offline"] = sum(1 for d in STATE["devices"] if d.get("offline"))
+    zb = [d for d in STATE["devices"] if not d.get("wifi")]
+    z["devices"] = len(zb)
+    z["devices_offline"] = sum(1 for d in zb if d.get("offline"))
+    v["wifi_devices"].pop("pair_left_s", None)
     return v
 
 
@@ -488,6 +561,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, status())
         if url.path == "/api/devices":
             return self._json(200, {"devices": STATE["devices"]})
+        if url.path == "/api/wdev":
+            now = time.time()
+            left = max(0, int(round(STATE["wpair_until"] - now)))
+            paired = {d["ieee"] for d in STATE["devices"]}
+            cands = [dict(c, paired=c["ieee"] in paired) for c in STATE["wcands"]] if left and now - STATE["wpair_t"] > 4 else []
+            return self._json(200, {"pair_left_s": left, "pair_total_s": 120, "candidates": cands})
         if url.path == "/api/keys":
             now = time.time()
             return self._json(200, {"max": 4, "keys": [{"id": k["id"], "label": k["label"], "created_ago_s": int(now - k["created"]),
@@ -671,6 +750,34 @@ class Handler(SimpleHTTPRequestHandler):
             STATE["move"] = {"phase": "notify", "from": 15, "to": ch, "t": time.time(), "note": None,
                              "devices": [{"ieee": i, "state": "waiting"} for i in sleepers()]}
             return self._json(202, {"channel_move": move_json(STATE)})
+        if url.path == "/api/wdev/pair":
+            sec = body.get("seconds")
+            if not isinstance(sec, int) or not 0 <= sec <= 120:
+                return self._json(400, {"error": "Pairing time must be 0 to 120 seconds"})
+            STATE["wpair_until"] = time.time() + sec if sec else 0
+            STATE["wpair_t"] = time.time()
+            if sec:
+                threading.Timer(4.5, lambda: push_event({"type": "wdev_pair"})).start()
+            push_event({"type": "wdev_pair"})
+            return self._json(200, {"pair_left_s": sec})
+        if url.path == "/api/wdev/accept":
+            c = next((c for c in STATE["wcands"] if c["mac"] == body.get("mac")), None)
+            if not c or STATE["wpair_until"] < time.time():
+                return self._json(404, {"error": "The device stopped asking to join, put it in pairing mode again"})
+            STATE["wcands"].remove(c)
+            STATE["devices"] = [d for d in STATE["devices"] if d["ieee"] != c["ieee"]]
+            eps = [_wep(e["ep"], e["kind"], **({"on": False} if e["kind"] == "switch" else {})) for e in c["eps"]]
+            STATE["devices"].append(_wifi(c["mac"], "", c["model"], eps, c["ip"], seen=0))
+            push_event({"type": "devices"})
+            push_event({"type": "wdev_pair"})
+            return self._json(200)
+        if url.path == "/api/wdev/remove":
+            n = len(STATE["devices"])
+            STATE["devices"] = [d for d in STATE["devices"] if not (d.get("wifi") and d["ieee"] == body.get("ieee"))]
+            if len(STATE["devices"]) == n:
+                return self._json(404, {"error": "Device not found"})
+            push_event({"type": "devices"})
+            return self._json(200)
         if url.path == "/api/devices/rejoin":
             for d in STATE["devices"]:
                 if d["ieee"] == body.get("ieee"):
@@ -723,7 +830,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(404, {"error": "Device not found"})
             if not ep or 0x0006 not in ep["in"] or body.get("state") not in ("on", "off", "toggle"):
                 return self._json(400, {"error": "This endpoint cannot be switched on/off"})
-
+            if dev.get("wifi") and dev["offline"]:
+                return self._json(503, {"error": "The device is offline"})
             onoff_later(dev, ep, body["state"])
             return self._json(202)
         if url.path == "/api/devices/cover":
@@ -796,6 +904,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(400, {"error": "This thing only reports, it takes no commands" if not t["commands"] else
                                     "Unknown command for this thing", "commands": t["commands"]})
         dev = next(d for d in STATE["devices"] if d["ieee"] == t["ieee"])
+        if dev.get("wifi") and dev["offline"]:
+            return self._json(503, {"error": "The device is offline"})
         if t["kind"] == "switch":
             onoff_later(dev, next(e for e in dev["endpoints"] if e["ep"] == t["ep"]), cmd)
         else:

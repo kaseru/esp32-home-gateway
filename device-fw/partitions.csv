@@ -1,0 +1,5 @@
+# Partition table for 4 MB flash: one app, no OTA (the board is flashed over USB).
+# Name,   Type, SubType, Offset,  Size
+nvs,      data, nvs,     0x9000,  24K,
+phy_init, data, phy,     0xf000,  4K,
+factory,  app,  factory, 0x10000, 0x3F0000,

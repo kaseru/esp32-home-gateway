@@ -1,0 +1,29 @@
+[package]
+name = "zgw_device"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Wi-Fi device for the Zigbee gateway: relays and inputs on any ESP32 (C3, C6, S3), paired on the gateway web"
+publish = false
+
+[[bin]]
+name = "zgw_device"
+harness = false
+
+[profile.release]
+opt-level = "s"
+debug = true
+codegen-units = 1
+lto = "fat"
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+log = "0.4"
+esp-idf-svc = { version = "0.54", features = ["experimental"] }
+zgw-core = { path = "../crates/zgw-core" }
+
+[build-dependencies]
+embuild = "0.33"

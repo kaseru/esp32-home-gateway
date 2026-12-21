@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod channel;
+pub mod devcfg;
 pub mod device;
 pub mod dns;
 pub mod eui64;
@@ -11,6 +12,7 @@ pub mod ias;
 pub mod led;
 pub mod remote;
 pub mod store;
+pub mod wdev;
 pub mod zcl;
 
 /// LQI measured by the gateway itself: the ESP32-C6 uses a very low scale (≈ RSSI + 97, only ~30 even at close range), so it

@@ -1,7 +1,7 @@
 # Gateway API for other controllers
 
-This API lets another device on the home network, such as a wall panel or another smart home hub, list the Zigbee
-devices on the gateway, read their state, receive changes live and send commands. It cannot change WiFi, the password,
+This API lets another device on the home network, such as a wall panel or another smart home hub, list the Zigbee and
+Wi-Fi devices on the gateway, read their state, receive changes live and send commands. It cannot change WiFi, the password,
 pairing or the firmware.
 
 Base URL: `http://zgw.local/api/v1` (or the gateway IP). Plain HTTP and JSON (UTF-8).
@@ -24,6 +24,10 @@ send the `X-Requested-With` header. Key-based calls do not need that header.
 A **thing** is one controllable or readable part of a device. For example, a 3-gang wall switch has 3 things, while a
 door sensor and a plug have 1 each. Each thing has a stable `id` of the form `<IEEE address, 16 hex digits>-<endpoint>`,
 such as `a4c1381122334402-2`. Renaming the device on the web does not change it.
+
+Wi-Fi devices (ESP32 boards paired on the web, see [WIFI_DEVICE_PROTOCOL.md](WIFI_DEVICE_PROTOCOL.md)) appear as things
+the same way. Their IEEE address is made from the board's WiFi MAC with `ff:fe` in the middle, so the board
+`a0:b1:c2:d3:e4:f5` gives ids like `a0b1c2fffed3e4f5-1`. They use the same kinds, states and commands as Zigbee things.
 
 ### `GET /api/v1/things`
 
@@ -98,7 +102,8 @@ Read only, for showing the gateway's health on a dashboard. Ask it when the user
  "wifi": {"state": "connected", "ssid": "Home", "ip": "192.168.1.23", "rssi": -52, "bssid": "…", "channel": 6,
           "roams": 0, "connected_s": 93700, "hostname": "zgw"},
  "zigbee": {"state": "running", "channel": 25, "pan_id": 12922, "ext_pan_id": "…", "short_addr": 0,
-            "permit_join_s": 0, "tx_power_dbm": 20, "devices": 3, "devices_offline": 0}}
+            "permit_join_s": 0, "tx_power_dbm": 20, "devices": 3, "devices_offline": 0},
+ "wifi_devices": {"devices": 2, "devices_offline": 0}}
 ```
 
 | Field | Meaning |
@@ -109,6 +114,7 @@ Read only, for showing the gateway's health on a dashboard. Ask it when the user
 | `wifi.rssi`, `connected_s` | Signal (dBm) and seconds since the WiFi connected (`-1` = not connected) |
 | `zigbee.permit_join_s` | Seconds left while pairing is open, `0` = closed |
 | `zigbee.devices`, `devices_offline` | Paired devices, and how many stopped answering |
+| `wifi_devices.devices`, `devices_offline` | Paired Wi-Fi devices, and how many have not been heard from for 90 s |
 
 Fields may be added later; ignore the ones you do not know.
 

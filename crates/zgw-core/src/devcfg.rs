@@ -1,0 +1,189 @@
+//! Pin setup of a Wi-Fi device board (device-fw), written as text on the board's setup page so one firmware fits every
+//! board: which GPIO drives each relay, which one reads each input. One line per endpoint, endpoints numbered from 1
+//! in line order:
+//!
+//! ```text
+//! switch 8 low btn=9      relay on GPIO 8, on when the pin is low; push button on GPIO 9 toggles it
+//! contact 4               door contact on GPIO 4 (reed switch to GND: open door = pin high = active)
+//! water 5 low             water probe module on GPIO 5, wet = pin low
+//! model Garden gate       model name shown on the gateway (optional)
+//! gateway 192.168.1.57    gateway address, when broadcast does not reach it (optional)
+//! ```
+//!
+//! Inputs use the internal pull-up. Buttons connect the pin to GND. Lines starting with `#` are comments.
+
+use crate::ias;
+use crate::wdev::{EpInfo, EpKind, MAX_EPS};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Io {
+    /// Relay output; `on_low`: the relay is on when the pin is low; `button`: push button that toggles it
+    Relay { pin: u8, on_low: bool, button: Option<u8> },
+    /// Digital input; `active_low`: active when the pin reads low
+    Input { pin: u8, active_low: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpCfg {
+    pub ep: u8,
+    pub kind: EpKind,
+    pub io: Io,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Cfg {
+    pub eps: Vec<EpCfg>,
+    pub model: Option<String>,
+    pub gateway: Option<[u8; 4]>,
+}
+
+impl Cfg {
+    pub fn ep_infos(&self) -> Vec<EpInfo> {
+        self.eps.iter().map(|e| EpInfo { ep: e.ep, kind: e.kind }).collect()
+    }
+
+    /// Every GPIO used, for the duplicate check
+    fn pins(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        for e in &self.eps {
+            match e.io {
+                Io::Relay { pin, button, .. } => {
+                    v.push(pin);
+                    v.extend(button);
+                }
+                Io::Input { pin, .. } => v.push(pin),
+            }
+        }
+        v
+    }
+}
+
+/// Setup of a board nobody configured yet: ESP32-C3 SuperMini, the blue LED (GPIO 8, lit when low) as the "relay" and
+/// the BOOT button (GPIO 9) to toggle it, so a bare board already works end to end.
+pub const DEFAULT: &str = "switch 8 low btn=9\n";
+
+/// Highest GPIO number accepted (ESP32-S3 has up to 48)
+pub const PIN_MAX: u8 = 48;
+
+/// Active level of an input when the line does not say: a door contact (reed switch to GND, closed when the door is
+/// closed) and a PIR motion output read high when active; water probes and smoke modules usually pull low.
+fn default_active_low(k: ias::Kind) -> bool {
+    !matches!(k, ias::Kind::Contact | ias::Kind::Motion | ias::Kind::Vibration)
+}
+
+fn pin(s: &str) -> Result<u8, String> {
+    s.parse::<u8>().ok().filter(|&p| p <= PIN_MAX).ok_or_else(|| format!("“{s}” is not a GPIO number (0–{PIN_MAX})"))
+}
+
+/// Parse the setup text. Errors name the line, for the setup page.
+pub fn parse(text: &str) -> Result<Cfg, String> {
+    let mut c = Cfg::default();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let err = |m: String| format!("Line {}: {m}", i + 1);
+        let mut words = line.split_whitespace();
+        let first = words.next().unwrap_or("");
+        match first {
+            "model" => {
+                let m = line[5..].trim();
+                if m.is_empty() || m.len() > 31 {
+                    return Err(err("model name must be 1–31 bytes".into()));
+                }
+                c.model = Some(m.to_string());
+                continue;
+            }
+            "gateway" => {
+                let ip: Vec<u8> = words.next().unwrap_or("").split('.').filter_map(|x| x.parse().ok()).collect();
+                let ip: [u8; 4] = ip.try_into().map_err(|_| err("gateway must be an IPv4 address like 192.168.1.57".into()))?;
+                c.gateway = Some(ip);
+                continue;
+            }
+            _ => {}
+        }
+        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, contact, water, motion, smoke, gas, co, vibration, other)")))?;
+        if c.eps.len() >= MAX_EPS {
+            return Err(err(format!("at most {MAX_EPS} endpoints")));
+        }
+        let p = pin(words.next().ok_or_else(|| err("missing GPIO number".into()))?).map_err(err)?;
+        let (mut low, mut high, mut button) = (false, false, None);
+        for w in words {
+            match w {
+                "low" => low = true,
+                "high" => high = true,
+                _ => match w.strip_prefix("btn=") {
+                    Some(b) => button = Some(pin(b).map_err(err)?),
+                    None => return Err(err(format!("unknown option “{w}” (low, high, btn=<GPIO>)"))),
+                },
+            }
+        }
+        if low && high {
+            return Err(err("pick low or high, not both".into()));
+        }
+        let io = match kind {
+            EpKind::Switch => Io::Relay { pin: p, on_low: low, button },
+            EpKind::Alarm(k) => {
+                if button.is_some() {
+                    return Err(err("btn= is for relays only".into()));
+                }
+                Io::Input { pin: p, active_low: if low || high { low } else { default_active_low(k) } }
+            }
+            EpKind::Climate => return Err(err("temperature sensors are not supported by this firmware yet".into())),
+        };
+        c.eps.push(EpCfg { ep: c.eps.len() as u8 + 1, kind, io });
+    }
+    let mut pins = c.pins();
+    pins.sort_unstable();
+    if let Some(w) = pins.windows(2).find(|w| w[0] == w[1]) {
+        return Err(format!("GPIO {} is used twice", w[0]));
+    }
+    Ok(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_board() {
+        let c = parse(DEFAULT).unwrap();
+        assert_eq!(c.eps, vec![EpCfg { ep: 1, kind: EpKind::Switch, io: Io::Relay { pin: 8, on_low: true, button: Some(9) } }]);
+        assert_eq!(c.ep_infos(), vec![EpInfo { ep: 1, kind: EpKind::Switch }]);
+    }
+
+    #[test]
+    fn full_example() {
+        let c = parse("# garden\nswitch 4 btn=9\nswitch 5\ncontact 6\nwater 7 high  # module pulls high when wet\nmodel Garden gate\ngateway 192.168.1.57\n").unwrap();
+        assert_eq!(c.eps.len(), 4);
+        assert_eq!(c.eps[1], EpCfg { ep: 2, kind: EpKind::Switch, io: Io::Relay { pin: 5, on_low: false, button: None } });
+        assert_eq!(c.eps[2].io, Io::Input { pin: 6, active_low: false });
+        assert_eq!(c.eps[3], EpCfg { ep: 4, kind: EpKind::Alarm(ias::Kind::Water), io: Io::Input { pin: 7, active_low: false } });
+        assert_eq!(c.model.as_deref(), Some("Garden gate"));
+        assert_eq!(c.gateway, Some([192, 168, 1, 57]));
+        // Defaults per kind
+        assert_eq!(parse("water 3").unwrap().eps[0].io, Io::Input { pin: 3, active_low: true });
+        assert_eq!(parse("motion 3").unwrap().eps[0].io, Io::Input { pin: 3, active_low: false });
+    }
+
+    #[test]
+    fn errors_name_the_line() {
+        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, contact, water, motion, smoke, gas, co, vibration, other)");
+        assert!(parse("switch").unwrap_err().contains("missing GPIO"));
+        assert!(parse("switch 99").unwrap_err().contains("not a GPIO"));
+        assert!(parse("switch 4 btn=x").unwrap_err().contains("not a GPIO"));
+        assert!(parse("switch 4 fast").unwrap_err().contains("unknown option"));
+        assert!(parse("contact 4 btn=5").unwrap_err().contains("relays only"));
+        assert!(parse("contact 4 low high").unwrap_err().contains("not both"));
+        assert!(parse("climate 4").unwrap_err().contains("not supported"));
+        assert!(parse("gateway zgw.local").unwrap_err().contains("IPv4"));
+        assert_eq!(parse("switch 4 btn=5\ncontact 5").unwrap_err(), "GPIO 5 is used twice");
+        assert!(parse(&"contact 1\n".repeat(9).lines().enumerate().map(|(i, _)| format!("contact {i}\n")).collect::<String>()).unwrap_err().contains("at most 8"));
+    }
+
+    #[test]
+    fn empty_is_allowed() {
+        assert_eq!(parse("# nothing yet\n\n").unwrap(), Cfg::default());
+    }
+}

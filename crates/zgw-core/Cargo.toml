@@ -3,7 +3,8 @@ name = "zgw-core"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
-description = "Pure logic of the Zigbee gateway (no C calls): ZCL decoding, devices, flash storage format, setup DNS"
+description = "Pure logic of the Zigbee gateway and its Wi-Fi devices (no C calls): ZCL decoding, devices, flash storage format, setup DNS, Wi-Fi device protocol"
 publish = false
 
 [dependencies]
+serde_json = "1"

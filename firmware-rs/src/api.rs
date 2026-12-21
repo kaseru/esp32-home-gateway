@@ -1,10 +1,12 @@
 //! API for other controllers (wall panels, other smart home gateways): list things, send commands, live events.
+//! Things come from Zigbee devices and from paired Wi-Fi boards (wdev), with the same kinds and commands.
 //! Described for client authors in docs/API.md.
 //!
 //! - Auth: `Authorization: Bearer <key>` (or `?key=<key>` in the URL) with a key created in Settings → API keys.
 //!   A logged-in browser is accepted too, for trying the API out; it still needs the X-Requested-With header on POST.
 //! - `GET /api/v1/things`, `GET /api/v1/things/<id>`, `POST /api/v1/things/<id>/command`.
-//! - `GET /api/v1/system`: firmware, chip resources (RAM, CPU, temperature), WiFi and Zigbee network, read only.
+//! - `GET /api/v1/system`: firmware, chip resources (RAM, CPU, temperature), WiFi, Zigbee network and Wi-Fi device
+//!   counts, read only.
 //! - `GET /api/v1/events` (WebSocket): a snapshot, then state / added / removed / command_result / button messages.
 //!   The gateway pings every 30 s and drops a client silent for 90 s.
 //! - Key management (`/api/keys`) is for the logged-in browser only.
@@ -17,13 +19,14 @@ use log::{info, warn};
 use serde_json::{json, Map, Value};
 use zgw_core::api::{self as core_api, Kind, Thing};
 use zgw_core::device::{Device, CL_ELEC, CL_METER, NO_ADDR};
+use zgw_core::wdev::EpInfo;
 use zgw_core::{eui64, ias};
 
 use crate::httpd::{self, Req, WS_CLOSE, WS_PING, WS_PONG, WS_TEXT};
 use crate::util::now_us;
 use crate::web::{authed, err, jstr, read_body, send_json};
 use crate::zigbee::{self, Cover, OnOff};
-use crate::{auth, devices, sched};
+use crate::{auth, devices, sched, wdev};
 
 const TAG: &str = "API";
 const PING_MS: u64 = 30_000;
@@ -127,8 +130,47 @@ fn device_things(d: &Device) -> Vec<Value> {
     ts.iter().map(|t| thing_json(d, t, Some(t.ep) == first)).collect()
 }
 
+/// One endpoint of a Wi-Fi board, in the same shape as a Zigbee thing.
+fn wdev_thing_json(v: &wdev::View, e: &EpInfo) -> Value {
+    let x = v.state(e.ep);
+    let mut st = Map::new();
+    match e.kind.api() {
+        Kind::Switch => {
+            st.insert("on".into(), x.on.into());
+        }
+        Kind::Alarm(_) => {
+            st.insert("active".into(), x.active.into());
+            st.insert("tamper".into(), x.tamper.unwrap_or(false).into());
+            st.insert("battery_low".into(), x.battery_low.unwrap_or(false).into());
+        }
+        Kind::Climate => {
+            let r2 = |x: Option<f32>| x.map(|x| (x as f64 * 100.0).round() / 100.0);
+            st.insert("temperature".into(), r2(x.temperature).into());
+            st.insert("humidity".into(), r2(x.humidity).into());
+        }
+        Kind::Cover | Kind::Button => {}
+    }
+    json!({
+        "id": core_api::thing_id(&v.ieee, e.ep),
+        "ieee": eui64::format(&v.ieee),
+        "ep": e.ep,
+        "name": v.name(),
+        "model": v.board.model,
+        "kind": e.kind.as_str(),
+        "commands": e.kind.api().commands(),
+        "online": v.online,
+        "battery": null,
+        "state": Value::Object(st),
+    })
+}
+
 fn all_things() -> Vec<Value> {
-    devices::snapshot().iter().filter(|d| d.short_addr != NO_ADDR).flat_map(device_things).collect()
+    let mut out: Vec<Value> =
+        devices::snapshot().iter().filter(|d| d.short_addr != NO_ADDR).flat_map(device_things).collect();
+    for v in wdev::snapshot() {
+        out.extend(v.board.eps.iter().map(|e| wdev_thing_json(&v, e)));
+    }
+    out
 }
 
 // ---------- System ----------
@@ -154,6 +196,9 @@ fn h_system(r: &mut Req) -> R {
             z.insert("devices".into(), n.into());
             z.insert("devices_offline".into(), off.into());
         }
+        if let Some(w) = o.get_mut("wifi_devices").and_then(Value::as_object_mut) {
+            w.remove("pair_left_s");
+        }
     }
     send_json(r, 200, &v)
 }
@@ -173,11 +218,39 @@ fn path_id(r: &Req) -> (String, bool) {
     }
 }
 
-fn find(id: &str) -> Option<(Device, Thing)> {
+enum Found {
+    Zigbee(Device, Thing),
+    Wifi(wdev::View, EpInfo),
+}
+
+impl Found {
+    fn kind(&self) -> Kind {
+        match self {
+            Found::Zigbee(_, t) => t.kind,
+            Found::Wifi(_, e) => e.kind.api(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self {
+            Found::Zigbee(d, t) => {
+                let first = core_api::things(d).iter().find(|t| t.kind == Kind::Switch).map(|t| t.ep);
+                thing_json(d, t, Some(t.ep) == first)
+            }
+            Found::Wifi(v, e) => wdev_thing_json(v, e),
+        }
+    }
+}
+
+fn find(id: &str) -> Option<Found> {
     let (ieee, ep) = core_api::parse_thing_id(id)?;
+    if let Some(v) = wdev::snapshot().into_iter().find(|v| v.ieee == ieee) {
+        let e = *v.board.eps.iter().find(|e| e.ep == ep)?;
+        return Some(Found::Wifi(v, e));
+    }
     let d = devices::snapshot().into_iter().find(|d| d.ieee == ieee && d.short_addr != NO_ADDR)?;
     let t = core_api::things(&d).into_iter().find(|t| t.ep == ep)?;
-    Some((d, t))
+    Some(Found::Zigbee(d, t))
 }
 
 fn h_thing(r: &mut Req) -> R {
@@ -187,10 +260,7 @@ fn h_thing(r: &mut Req) -> R {
         return err(r, 405, "Use POST to send a command");
     }
     match find(&id) {
-        Some((d, t)) => {
-            let first = core_api::things(&d).iter().find(|t| t.kind == Kind::Switch).map(|t| t.ep);
-            send_json(r, 200, &thing_json(&d, &t, Some(t.ep) == first))
-        }
+        Some(f) => send_json(r, 200, &f.json()),
         None => err(r, 404, "Thing not found"),
     }
 }
@@ -208,14 +278,32 @@ fn h_command(r: &mut Req) -> R {
     if !is_cmd {
         return err(r, 404, "Unknown URL, use /api/v1/things/<id>/command");
     }
-    let Some((d, t)) = find(&id) else { return err(r, 404, "Thing not found") };
-    let Some(cmd) = jstr(&v, "cmd").filter(|c| t.kind.commands().contains(c)) else {
-        let allowed = t.kind.commands();
+    let Some(found) = find(&id) else { return err(r, 404, "Thing not found") };
+    let kind = found.kind();
+    let Some(cmd) = jstr(&v, "cmd").filter(|c| kind.commands().contains(c)) else {
+        let allowed = kind.commands();
         return send_json(
             r,
             400,
             &json!({ "error": if allowed.is_empty() { "This thing only reports, it takes no commands" } else { "Unknown command for this thing" }, "commands": allowed }),
         );
+    };
+    let who = match &c {
+        Caller::Key(k) => k.as_str(),
+        Caller::Browser => "web",
+    };
+    let (d, t) = match found {
+        Found::Wifi(v, e) => {
+            info!(target: TAG, "Command {cmd} to {id} (key {who})");
+            let sc = zgw_core::wdev::SwitchCmd::parse(cmd).unwrap_or(zgw_core::wdev::SwitchCmd::Toggle);
+            return match wdev::onoff(&v.ieee, e.ep, sc) {
+                Ok(()) => send_json(r, 202, &json!({ "id": id, "cmd": cmd })),
+                Err(wdev::CmdErr::NotFound) => err(r, 404, "Thing not found"),
+                Err(wdev::CmdErr::NotSupported) => err(r, 400, "This thing cannot do that command"),
+                Err(wdev::CmdErr::Offline) => err(r, 503, "The device is offline"),
+            };
+        }
+        Found::Zigbee(d, t) => (d, t),
     };
     if !zigbee::running() {
         return err(r, 503, "Zigbee is not ready");
@@ -242,10 +330,6 @@ fn h_command(r: &mut Req) -> R {
             devices::cover(&d.ieee, t.ep, c)
         }
         _ => unreachable!("checked against commands()"),
-    };
-    let who = match &c {
-        Caller::Key(k) => k.as_str(),
-        Caller::Browser => "web",
     };
     info!(target: TAG, "Command {cmd} to {id} (key {who})");
     match res {

@@ -312,7 +312,15 @@ pub fn status_value() -> Value {
         m.insert("nvs_used".into(), used.into());
         m.insert("nvs_total".into(), total.into());
     }
-    json!({ "firmware": fw, "system": sys_o, "wifi": wifi_json(), "zigbee": zigbee_json(), "led": led_json() })
+    let (wn, woff) = crate::wdev::counts();
+    json!({
+        "firmware": fw,
+        "system": sys_o,
+        "wifi": wifi_json(),
+        "zigbee": zigbee_json(),
+        "led": led_json(),
+        "wifi_devices": { "devices": wn, "devices_offline": woff, "pair_left_s": crate::wdev::pairing().0 },
+    })
 }
 
 fn h_wifi_scan(r: &mut Req) -> R {
@@ -630,11 +638,69 @@ fn rule_json<'a>(rules: impl Iterator<Item = &'a Rule>) -> Vec<Value> {
         .collect()
 }
 
+/// A Wi-Fi board in the same shape as a Zigbee device, so the device list and widgets handle both. Its relays are
+/// listed as On/Off endpoints; `wifi.eps` has every endpoint with its kind and state.
+fn wdev_json(v: &crate::wdev::View) -> Value {
+    use zgw_core::wdev::EpKind;
+    let b = &v.board;
+    let r2 = |x: Option<f32>| x.map(|x| (x as f64 * 100.0).round() / 100.0);
+    let eps: Vec<Value> = b
+        .eps
+        .iter()
+        .map(|e| {
+            let st = v.state(e.ep);
+            json!({
+                "ep": e.ep,
+                "kind": e.kind.as_str(),
+                "hazard": matches!(e.kind, EpKind::Alarm(k) if k.is_hazard()),
+                "on": st.on,
+                "active": st.active,
+                "tamper": st.tamper.unwrap_or(false),
+                "battery_low": st.battery_low.unwrap_or(false),
+                "temperature": r2(st.temperature),
+                "humidity": r2(st.humidity),
+            })
+        })
+        .collect();
+    let switches: Vec<Value> = b
+        .eps
+        .iter()
+        .filter(|e| e.kind == EpKind::Switch)
+        .map(|e| json!({ "ep": e.ep, "in": [zgw_core::device::CL_ONOFF], "out": [], "on": v.state(e.ep).on }))
+        .collect();
+    json!({
+        "ieee": eui64::format(&v.ieee),
+        "short_addr": null,
+        "name": b.name,
+        "hidden": b.hidden,
+        "position": b.wpos,
+        "manufacturer": "",
+        "model": b.model,
+        "type": "wifi",
+        "power_source": 1,
+        "interviewed": true,
+        "interview_tries": 0,
+        "last_seen_s": if v.seen_us != 0 { ago_s(v.seen_us) } else { -1 },
+        "lqi": null,
+        "rssi": null,
+        "parent": null,
+        "sensor": null,
+        "endpoints": switches,
+        "offline": !v.online,
+        "power": null,
+        "remote": null,
+        "alarm": null,
+        "cover": null,
+        "rejoin": null,
+        "wifi": { "mac": zgw_core::wdev::mac_str(&b.mac), "ip": v.ip, "fw": b.fw, "eps": eps },
+    })
+}
+
 fn h_devices(r: &mut Req) -> R {
     require_auth!(r);
     let rules = devices::rules();
     let rejoins = devices::rejoins();
-    let devs: Vec<Value> = devices::snapshot()
+    let mut devs: Vec<Value> = devices::snapshot()
         .iter()
         .filter(|d| d.short_addr != zgw_core::device::NO_ADDR) // left the network / changed address
         .map(|d| {
@@ -645,6 +711,7 @@ fn h_devices(r: &mut Req) -> R {
             v
         })
         .collect();
+    devs.extend(crate::wdev::snapshot().iter().map(wdev_json));
     send_json(r, 200, &json!({ "devices": devs }))
 }
 
@@ -679,6 +746,11 @@ fn h_device_name(r: &mut Req) -> R {
     if name.len() >= 32 {
         return err(r, 400, "Name too long (max 31 bytes)");
     }
+    match crate::wdev::rename(&ieee, name.trim_matches(' ')) {
+        Some(true) => return ok(r, 200),
+        Some(false) => return err(r, 400, "Invalid name"),
+        None => {}
+    }
     match devices::rename(&ieee, name.trim_matches(' ')) {
         Ok(()) => ok(r, 200),
         Err(devices::RenameErr::NotFound) => err(r, 404, "Device not found"),
@@ -695,12 +767,17 @@ fn h_device_widgets(r: &mut Req) -> R {
         let order: Option<Vec<[u8; 8]>> = list.iter().map(|x| x.as_str().and_then(eui64::parse)).collect();
         let Some(order) = order.filter(|o| o.len() <= zgw_core::device::DEV_MAX) else { return err(r, 400, "Invalid order") };
         devices::set_widget_order(&order);
+        crate::wdev::set_widget_order(&order);
         return ok(r, 200);
     }
     let ieee = jstr(&v, "ieee").and_then(eui64::parse);
     let hidden = v.get("hidden").and_then(Value::as_u64).and_then(|m| u16::try_from(m).ok());
     let (Some(ieee), Some(hidden)) = (ieee, hidden) else { return err(r, 400, "Missing device or widgets") };
-    if devices::set_hidden(&ieee, hidden) { ok(r, 200) } else { err(r, 404, "Device not found") }
+    if crate::wdev::set_hidden(&ieee, hidden) || devices::set_hidden(&ieee, hidden) {
+        ok(r, 200)
+    } else {
+        err(r, 404, "Device not found")
+    }
 }
 
 /// Progress / outcome of "pick parent again": parents as network addresses (0 = gateway, null = unknown).
@@ -754,6 +831,9 @@ fn h_device_onoff(r: &mut Req) -> R {
     let (Some(ieee), Some(ep), Some(cmd)) = (ieee, ep, cmd) else {
         return err(r, 400, "Missing device, endpoint or command (on, off, toggle)");
     };
+    if crate::wdev::is_board(&ieee) {
+        return wdev_onoff(r, &ieee, ep as u8, cmd);
+    }
     if !zigbee::running() {
         return err(r, 503, "Zigbee is not ready");
     }
@@ -767,6 +847,77 @@ fn h_device_onoff(r: &mut Req) -> R {
         Err(devices::CmdErr::Busy) => err(r, 503, "Zigbee is busy, try again in a few seconds"),
         Err(devices::CmdErr::Failed) => err(r, 500, "Zigbee could not send the command"),
     }
+}
+
+/// Relay of a Wi-Fi board; same answers as for Zigbee (result comes as an onoff_result event).
+pub(crate) fn wdev_onoff(r: &mut Req, ieee: &[u8; 8], ep: u8, cmd: OnOff) -> R {
+    use zgw_core::wdev::SwitchCmd;
+    let c = match cmd {
+        OnOff::On => SwitchCmd::On,
+        OnOff::Off => SwitchCmd::Off,
+        OnOff::Toggle => SwitchCmd::Toggle,
+    };
+    match crate::wdev::onoff(ieee, ep, c) {
+        Ok(()) => ok(r, 202),
+        Err(crate::wdev::CmdErr::NotFound) => err(r, 404, "Device not found"),
+        Err(crate::wdev::CmdErr::NotSupported) => err(r, 400, "This endpoint cannot be switched on/off"),
+        Err(crate::wdev::CmdErr::Offline) => err(r, 503, "The device is offline"),
+    }
+}
+
+// ---------- Wi-Fi devices: pairing and removal ----------
+/// Pairing window and the boards asking to join.
+fn h_wdev(r: &mut Req) -> R {
+    require_auth!(r);
+    let (left, cands) = crate::wdev::pairing();
+    let list: Vec<Value> = cands
+        .iter()
+        .map(|c| {
+            json!({
+                "mac": zgw_core::wdev::mac_str(&c.hello.dev),
+                "ieee": eui64::format(&zgw_core::wdev::ieee_of(&c.hello.dev)),
+                "model": c.hello.model,
+                "fw": c.hello.fw,
+                "ip": c.ip,
+                "ago_s": ago_s(c.seen_us),
+                "paired": c.paired,
+                "eps": c.hello.eps.iter().map(|e| json!({ "ep": e.ep, "kind": e.kind.as_str() })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    send_json(r, 200, &json!({ "pair_left_s": left, "pair_total_s": zgw_core::wdev::PAIR_WINDOW_S, "candidates": list }))
+}
+
+/// {seconds: 0–120}: open or close the "Add Wi-Fi device" window.
+fn h_wdev_pair(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let Some(sec) = v.get("seconds").and_then(Value::as_u64).filter(|s| *s <= zgw_core::wdev::PAIR_WINDOW_S as u64) else {
+        return err(r, 400, "Pairing time must be 0 to 120 seconds");
+    };
+    crate::wdev::set_pairing(sec as u32);
+    send_json(r, 200, &json!({ "pair_left_s": crate::wdev::pairing().0 }))
+}
+
+/// {mac}: pair a board from the list.
+fn h_wdev_accept(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let mac = jstr(&v, "mac").and_then(|m| zgw_core::wdev::unhex::<6>(&m.replace(':', "")));
+    let Some(mac) = mac else { return err(r, 400, "Missing device") };
+    match crate::wdev::accept(&mac) {
+        Ok(()) => ok(r, 200),
+        Err(crate::wdev::AcceptErr::NotFound) => err(r, 404, "The device stopped asking to join, put it in pairing mode again"),
+        Err(crate::wdev::AcceptErr::Full) => err(r, 409, "At most 16 Wi-Fi devices, remove one first"),
+    }
+}
+
+/// {ieee}: unpair a Wi-Fi board (it forgets its key and asks to join again).
+fn h_wdev_remove(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let Some(ieee) = jstr(&v, "ieee").and_then(eui64::parse) else { return err(r, 400, "Missing device") };
+    if crate::wdev::remove(&ieee) { ok(r, 200) } else { err(r, 404, "Device not found") }
 }
 
 /// What a press of a remote button does: {remote, button, press, target: {ieee, ep, cmd}} or target null to clear.
@@ -1054,6 +1205,10 @@ pub fn start() {
         (c"/api/zigbee/map", GET, h_map, false),
         (c"/api/zigbee/frames", GET, h_frames, false),
         (c"/api/zigbee/map/scan", POST, h_map_scan, false),
+        (c"/api/wdev", GET, h_wdev, false),
+        (c"/api/wdev/pair", POST, h_wdev_pair, false),
+        (c"/api/wdev/accept", POST, h_wdev_accept, false),
+        (c"/api/wdev/remove", POST, h_wdev_remove, false),
         (c"/ws", GET, h_ws, true),
     ];
     for &(uri, m, h, ws) in routes {

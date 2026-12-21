@@ -131,7 +131,7 @@ pub fn start() -> Result<(), sys::EspError> {
         server_port: 80,
         ctrl_port: 32768,
         max_open_sockets: 8,
-        max_uri_handlers: 36,
+        max_uri_handlers: 42,
         max_resp_headers: 8,
         backlog_conn: 5,
         lru_purge_enable: true,

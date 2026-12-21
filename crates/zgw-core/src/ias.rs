@@ -34,6 +34,13 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 8] =
+        [Self::Contact, Self::Water, Self::Smoke, Self::Motion, Self::Gas, Self::Co, Self::Vibration, Self::Other];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Contact => "contact",

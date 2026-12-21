@@ -86,6 +86,8 @@ const S = {
   ota: null,              // {file, info, error, sending, sent, total} while the firmware update dialog is open
   keys: null,            // API keys for other controllers (Settings), loaded when the page opens
   pending: new Map(),     // on/off commands waiting for the device to answer: "ieee/ep" -> {prev, want}
+  wpair: null,            // "Add Wi-Fi device" dialog: {cands, error, busy: mac being accepted} (window end in wpairUntil)
+  wpairUntil: 0,          // time (ms) when the Wi-Fi pairing window closes
   tabs: loadTabs(),       // open tab of each page: {devices, settings}, kept across reloads
 };
 
@@ -158,11 +160,13 @@ function devName(d) {
   if (!d) return t('Unknown device');
   if (d.name) return d.name;
   if (d.model) return d.model;
+  if (d.wifi) return t('Wi-Fi device');
   return t('Device {addr}', { addr: hex4(d.short_addr) });
 }
 const devByShort = (sa) => (sa === 0 ? null : (S.devices || []).find((d) => d.short_addr === sa));
 const nodeName = (sa) => (sa === 0 ? 'Gateway' : devName(devByShort(sa)) || hex4(sa));
 function devIcon(d) {
+  if (d.wifi) return 'wifi';
   if (d.remote) return 'circle-dot';
   if (d.alarm) return alarmInfo(d)[0];
   if (d.cover) return 'blinds';
@@ -191,6 +195,7 @@ const CLUSTERS = {
 const onoffEps = (d) => (d.endpoints || []).filter((e) => e.in.includes(0x0006) && !e.in.includes(0x0102));
 const hasMeter = (d) => (d.endpoints || []).some((e) => e.in.includes(0x0b04) || e.in.includes(0x0702));
 function devKind(d) {
+  if (d.wifi) return wifiKind(d);
   if (d.remote) return d.remote.buttons ? t('{n}-button wireless switch', { n: d.remote.buttons }) : t('Wireless switch');
   if (d.alarm) return t(alarmInfo(d)[1]);
   if (d.cover) return t('Roller shutter or curtain');
@@ -200,7 +205,7 @@ function devKind(d) {
   return n > 1 ? t('{n}-gang switch', { n }) : t('Plug or 1-gang switch');
 }
 const fmtW = (w) => `${(w && Math.abs(w) < 10 ? nf1 : nf0).format(w)} W`;
-const epLabel = (d, e) => (onoffEps(d).length > 1 ? t('Button {n}', { n: onoffEps(d).indexOf(e) + 1 }) : t('On/off'));
+const epLabel = (d, e) => (onoffEps(d).length > 1 ? t(d.wifi ? 'Relay {n}' : 'Button {n}', { n: onoffEps(d).indexOf(e) + 1 }) : t('On/off'));
 // Toggle switch for one endpoint; in the device list, multi-button devices also show a label ("Button 1"…)
 function switchBtn(d, e, withLabel) {
   const key = `${d.ieee}/${e.ep}`;
@@ -229,7 +234,9 @@ const ALARM = {
   other: ['shield', 'Alarm sensor', 'Alarm', 'Normal'],
 };
 const alarmInfo = (d) => ALARM[d.alarm?.kind] || ALARM.other;
-const hazardOn = (d) => !!(d.alarm?.hazard && d.alarm.active);
+const hazardOn = (d) => (d.wifi ? wifiInputs(d).some((e) => e.hazard && e.active) : !!(d.alarm?.hazard && d.alarm.active));
+// State of the device's alarm for the red banner: a Wi-Fi board names the input that triggered
+const hazardText = (d) => (d.wifi ? wifiInputs(d).filter((e) => e.hazard && e.active).map((e) => t(ALARM[e.kind][2])).join(', ') : alarmText(d));
 const alarmText = (d) => (d.alarm.known ? t(alarmInfo(d)[d.alarm.active ? 2 : 3]) : t('State unknown'));
 function alarmBadge(d) {
   const a = d.alarm;
@@ -253,6 +260,33 @@ function onZoneEvent(ev) {
   }
   redrawRemote();
 }
+/* Wi-Fi devices: self-made boards on the home WiFi. Relays come as On/Off endpoints like a Zigbee plug; inputs and
+   sensors are in wifi.eps with their kind (contact, water… or climate). */
+const zbDevs = () => (S.devices || []).filter((d) => !d.wifi);
+const wifiInputs = (d) => (d.wifi?.eps || []).filter((e) => ALARM[e.kind]);
+const wifiClimates = (d) => (d.wifi?.eps || []).filter((e) => e.kind === 'climate');
+function wifiKind(d) {
+  const n = onoffEps(d).length, i = wifiInputs(d).length, c = wifiClimates(d).length;
+  const parts = [n ? tn(n, '{n} relay', '{n} relays') : '', i ? tn(i, '{n} input', '{n} inputs') : '', c ? tn(c, '{n} sensor', '{n} sensors') : ''].filter(Boolean);
+  return parts.length ? parts.join(', ') : t('No functions reported yet');
+}
+// Name of one input or sensor of a board: its kind, numbered when the board has several of that kind
+function wifiEpLabel(d, e) {
+  const same = (d.wifi.eps || []).filter((x) => (ALARM[x.kind] ? !!ALARM[e.kind] : x.kind === e.kind));
+  const base = e.kind === 'climate' ? t('Temperature and humidity') : t(ALARM[e.kind][1]);
+  return same.length > 1 ? `${base} ${same.indexOf(e) + 1}` : base;
+}
+const wifiAlarmText = (e) => (e.active == null ? t('State unknown') : t(ALARM[e.kind][e.active ? 2 : 3]));
+function wifiAlarmBadge(e) {
+  const cls = e.active == null ? '' : e.active ? (e.hazard ? 'badge-error' : 'badge-primary') : 'badge-success';
+  return `<span class="badge alarm-badge ${cls}">${wifiAlarmText(e)}</span>`;
+}
+function wifiClimateReading(e) {
+  if (e.temperature == null && e.humidity == null) return '';
+  return `<span class="reading" aria-label="${t('Readings')}">${e.temperature != null ? `<span class="reading-main num">${nf1.format(e.temperature)}°</span>` : ''}${e.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(e.humidity)}%</span>` : ''}</span>`;
+}
+const wifiBadge = () => `<span class="badge plain">${ic('wifi')}Wi-Fi</span>`;
+
 /* Roller shutters, curtains (window covering): open, close and stop only. The motor's position is not shown,
    it is only a guess from run time that depends on each shutter's length. */
 function coverBtns(d, size = 'btn-sm') {
@@ -286,7 +320,7 @@ function lastPress(d) {
 }
 // What a button can drive: every on/off endpoint and every roller shutter of the other devices
 function actionTargets(self) {
-  return (S.devices || []).filter((x) => x.ieee !== self.ieee).flatMap((x) => [
+  return zbDevs().filter((x) => x.ieee !== self.ieee).flatMap((x) => [
     ...onoffEps(x).map((e) => ({ d: x, ep: e.ep, cmds: ['toggle', 'on', 'off'], label: onoffEps(x).length > 1 ? `${devName(x)} · ${epLabel(x, e)}` : devName(x) })),
     ...(x.cover ? [{ d: x, ep: x.cover.ep, cmds: ['open', 'close', 'stop'], label: devName(x) }] : []),
   ]).sort((a, b) => a.label.localeCompare(b.label, LOCALE()));
@@ -773,6 +807,7 @@ function deviceSub(d) {
   return d.interview_tries >= 5 ? t('Could not read the manufacturer, the device does not respond') : t('Asking for manufacturer and model…');
 }
 function deviceRow(d) {
+  if (d.wifi) return wifiRow(d);
   const eps = onoffEps(d);
   const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>`
     : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
@@ -802,10 +837,33 @@ function deviceRow(d) {
     <div class="dev-switches" role="group" aria-label="${t('On/off {name}', { name: esc(devName(d)) })}">${eps.map((e) => switchBtn(d, e, multi)).join('')}</div>
   </div>`;
 }
+function wifiRow(d) {
+  const eps = onoffEps(d);
+  const status = d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
+  const on = eps.some((e) => e.on) || wifiInputs(d).some((e) => e.active);
+  const main = `<span class="item-icon${hazardOn(d) ? ' is-alarm' : on ? ' is-on' : ''}">${ic('wifi')}</span>
+    <span class="grow">
+      <span class="title">${esc(devName(d))}${status}</span>
+      <span class="sub">${esc(wifiKind(d))}${d.name && d.model ? ` · ${esc(d.model)}` : ''}</span>
+      <span class="sub">${lastSeen(d)}${d.wifi.ip ? ` · <span class="num">${esc(d.wifi.ip)}</span>` : ''}</span>
+    </span>
+    <span class="wifi-extra">${wifiClimates(d).map(wifiClimateReading).join('')}${wifiInputs(d).map(wifiAlarmBadge).join('')}${wifiBadge()}</span>`;
+  if (!eps.length) return `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}${ic('chevron-right', 'muted chev')}</button>`;
+  const multi = eps.length > 1;
+  return `<div class="list-item dev-row${multi ? ' multi' : ''}">
+    <button class="list-btn dev-open" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}</button>
+    <div class="dev-switches" role="group" aria-label="${t('On/off {name}', { name: esc(devName(d)) })}">${eps.map((e) => switchBtn(d, e, multi)).join('')}</div>
+  </div>`;
+}
+const wpairLeft = () => Math.max(0, Math.ceil((S.wpairUntil - Date.now()) / 1000));
+function wpairButton() {
+  const left = wpairLeft();
+  return `<button class="btn btn-outline" data-action="open-wpair">${ic('wifi')}${left ? `<span>${t('Looking')} · <span class="num" data-wcountdown>${fmtClock(left)}</span></span>` : t('Add Wi-Fi device')}</button>`;
+}
 function pageDevices() {
   const z = S.status?.zigbee;
-  const headText = `<div><h1>${t('Devices')}</h1><p>${t('Zigbee devices paired with the gateway')}</p></div>`;
-  const head = `<div class="page-head">${headText}${z && z.state === 'running' ? pairButton() : ''}</div>`;
+  const headText = `<div><h1>${t('Devices')}</h1><p>${t('Zigbee and Wi-Fi devices paired with the gateway')}</p></div>`;
+  const head = `<div class="page-head">${headText}${z && z.state === 'running' ? `<div class="head-btns">${wpairButton()}${pairButton()}</div>` : ''}</div>`;
   if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
   const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
     ? t('Zigbee failed to start. Try restarting the gateway from Settings.') : t('Zigbee is starting, wait a few seconds…')) : '';
@@ -818,13 +876,13 @@ function pageDevices() {
       <div class="empty-icon">${ic('radar', 'icon-24')}</div>
       <h2>${t('No devices yet')}</h2>
       <p>${t('Press “Pair device”, then reset the Zigbee device into pairing mode (usually hold the button for 5 seconds until the light blinks fast). Devices that join will appear here.')}</p>
-      ${pairButton()}
+      <div class="head-btns">${wpairButton()}${pairButton()}</div>
     </div>`;
     return (permitLeft() ? head : `<div class="page-head">${headText}</div>`) + zbNote + devicesTabs(z, empty, 0);
   }
   const weak = devs.filter((d) => d.lqi != null && d.lqi < 60).length;
   const sorted = [...devs].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
-  const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: alarmText(d) }))).join('');
+  const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: hazardText(d) }))).join('');
   const list = `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. The Signal map tab shows how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. The Signal map tab shows how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
     <section class="card" aria-labelledby="dev-title">
       <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title">${tn(devs.length, '{n} device', '{n} devices')}</h2>
@@ -844,6 +902,17 @@ function devicesTabs(z, list, n) {
 // Bit of each widget in the device's `hidden` mask, stored by the gateway (on/off endpoints use bits 0–7 by position)
 const WIDGET_BITS = { cover: 8, alarm: 9, climate: 10, power: 11, remote: 12 };
 function deviceWidgets(d) {
+  // Wi-Fi board: one widget per endpoint, bit = its position on the board
+  if (d.wifi) {
+    return (d.wifi.eps || []).slice(0, 16).map((x, i) => {
+      if (x.kind === 'switch') {
+        const e = (d.endpoints || []).find((y) => y.ep === x.ep);
+        return e && { kind: 'onoff', bit: i, e, icon: 'power', label: epLabel(d, e) };
+      }
+      if (x.kind === 'climate') return { kind: 'wclimate', bit: i, x, icon: 'thermometer', label: wifiEpLabel(d, x) };
+      return ALARM[x.kind] && { kind: 'walarm', bit: i, x, icon: ALARM[x.kind][0], label: wifiEpLabel(d, x) };
+    }).filter(Boolean);
+  }
   const list = onoffEps(d).slice(0, 8).map((e, i) => ({ kind: 'onoff', bit: i, e, icon: 'power', label: epLabel(d, e) }));
   if (d.cover) list.push({ kind: 'cover', icon: 'blinds', label: t('Roller shutter') });
   if (d.alarm) list.push({ kind: 'alarm', icon: alarmInfo(d)[0], label: t(alarmInfo(d)[1]) });
@@ -873,6 +942,16 @@ function widgetHtml(d, w) {
       aria-label="${esc(w.label)} – ${esc(devName(d))}${e.on == null ? t(', state unknown') : ''}">
       ${wicon('power', e.on ? 'is-on' : '')}<span class="grow"><span class="title">${multi ? esc(w.label) : st}</span>${multi ? `<span class="sub">${st}</span>` : ''}</span>
       <span class="switch" aria-hidden="true"><span class="switch-thumb"></span></span></button>`;
+  }
+  if (w.kind === 'walarm') {
+    const x = w.x, haz = x.hazard && x.active;
+    return wrow(wicon(w.icon, haz ? 'is-alarm' : x.active ? 'is-on' : ''), `<span class="${haz ? 'text-destructive' : ''}">${wifiAlarmText(x)}</span>`,
+      single ? '' : esc(w.label), '', haz ? 'is-alarm' : '');
+  }
+  if (w.kind === 'wclimate') {
+    const x = w.x, has = x.temperature != null || x.humidity != null;
+    return wrow(wicon('thermometer'), esc(w.label), has ? '' : t('No readings yet'),
+      has ? `<span class="w-reading">${x.temperature != null ? `<span class="w-big num">${nf1.format(x.temperature)}°</span>` : ''}${x.humidity != null ? `<span class="w-small num">${ic('droplet')}${nf0.format(x.humidity)}%</span>` : ''}</span>` : '');
   }
   if (w.kind === 'cover') {
     return wrow(wicon('blinds'), single ? t('Roller shutter') : esc(w.label), '',
@@ -918,7 +997,7 @@ function widgetGroup(d) {
   const bat = d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>`
     : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : '';
   const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>` : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
-  const on = onoffEps(d).some((e) => e.on) || d.alarm?.active;
+  const on = onoffEps(d).some((e) => e.on) || d.alarm?.active || wifiInputs(d).some((e) => e.active);
   return `<section class="card wgroup${d.offline ? ' is-offline' : ''}${hazardOn(d) ? ' is-alarm' : ''}" aria-label="${esc(devName(d))}">
     <button class="list-btn wgroup-head" data-action="open-device" data-ieee="${esc(d.ieee)}" aria-label="${t('Details of {name}', { name: esc(devName(d)) })}">
       <span class="grow"><span class="title">${esc(devName(d))}${status}</span><span class="sub">${lastSeen(d)}${bat}</span></span>${ic('chevron-right', 'muted chev')}
@@ -1022,13 +1101,13 @@ function pageWidgets() {
   const sorted = widgetDevices();
   const groups = sorted.map(widgetGroup).filter(Boolean);
   const nHidden = sorted.reduce((n, d) => n + deviceWidgets(d).filter((w) => widgetHidden(d, w)).length, 0);
-  const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: alarmText(d) }))).join('');
+  const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: hazardText(d) }))).join('');
   if (!groups.length) {
     const none = !S.devices.length;
     return head + zbNote + `<div class="empty">
       <div class="empty-icon">${ic('layout-grid', 'icon-24')}</div>
       <h2>${none ? t('No devices yet') : nHidden ? t('All widgets are hidden') : t('No widgets yet')}</h2>
-      <p>${none ? t('Pair a Zigbee device on the Devices page; its switches and readings show up here.')
+      <p>${none ? t('Pair a Zigbee or Wi-Fi device on the Devices page; its switches and readings show up here.')
         : nHidden ? t('Open a device on the Devices page and turn its widgets back on.')
         : t('Switches, shutters, sensors and plugs show up here once the gateway knows what they do.')}</p>
       <a class="btn btn-primary" href="#/devices">${ic('cable')}${t('Go to Devices')}</a>
@@ -1089,7 +1168,7 @@ function netDetailSection(z) {
         <div class="row"><dt>PAN ID</dt><dd><span class="chip-mono">${hex4(z.pan_id)}</span></dd></div>
         <div class="row"><dt>Extended PAN ID</dt><dd><span class="chip-mono">${esc(z.ext_pan_id)}</span></dd></div>
         <div class="row"><dt>${t('Gateway address')}</dt><dd><span class="chip-mono">${hex4(z.short_addr)}</span></dd></div>
-        <div class="row"><dt>${t('Device count')}</dt><dd class="num">${S.devices ? S.devices.length : '—'}</dd></div>
+        <div class="row"><dt>${t('Device count')}</dt><dd class="num">${S.devices ? zbDevs().length : '—'}</dd></div>
       </dl>
     </section>`;
 }
@@ -1197,7 +1276,7 @@ const failedRouter = (d) => d.type === 'router' && (S.map?.failed || []).include
 // What to look at first: offline devices, then weak links, weakest first
 function mapIssues(pairs, tree) {
   const out = [];
-  for (const d of S.devices || []) {
+  for (const d of zbDevs()) {
     const { parent, lqi, kind } = devLink(d, pairs, tree);
     if (!d.offline && failedRouter(d)) out.push({ d, rank: 500, text: t('Did not send its neighbor table; devices behind it use the previous scan'), badge: `<span class="badge badge-warning">${t('No response')}</span>` });
     if (!d.offline && kind === 'unknown') out.push({ d, rank: 501, text: t('Unknown which router it connects through. Rescan in a few minutes'), badge: `<span class="badge">${t('Unknown')}</span>` });
@@ -1207,7 +1286,7 @@ function mapIssues(pairs, tree) {
   return out.sort((x, y) => x.rank - y.rank);
 }
 function mapStats(pairs, tree) {
-  const devs = S.devices || [];
+  const devs = zbDevs();
   const routers = devs.filter((d) => d.type === 'router').length;
   const direct = devs.filter((d) => tree.kindOf(d) === 'known' && tree.parentOf(d) === 0).length;
   const weak = devs.filter((d) => { const l = devLink(d, pairs, tree).lqi; return d.offline || (l != null && l < 60); }).length;
@@ -1224,7 +1303,7 @@ function mapSection() {
   let body, tools = btn;
   if (S.mapError && !m) body = `<div style="padding:16px 20px">${alertBox('error', t('Could not load the map: {err}', { err: esc(S.mapError) }))}</div>`;
   else if (!m || !S.devices) body = '<div style="padding:20px"><span class="skeleton" style="display:block;height:360px"></span></div>';
-  else if (!S.devices.length) body = `<p class="muted" style="padding:16px 20px">${t('No devices in the network yet. Once you pair devices, the map appears here.')}</p>`;
+  else if (!zbDevs().length) body = `<p class="muted" style="padding:16px 20px">${t('No devices in the network yet. Once you pair devices, the map appears here.')}</p>`;
   else {
     const pairs = mapPairs();
     const tree = mapTree();
@@ -1237,7 +1316,7 @@ function mapSection() {
     }
     tools = view + tools;
     const bad = issues.filter((x) => x.rank < 60), mid = issues.filter((x) => x.rank >= 60 && x.rank < 500), info = issues.filter((x) => x.rank >= 500);
-    const kinds = new Set((S.devices || []).map((d) => tree.kindOf(d)));
+    const kinds = new Set(zbDevs().map((d) => tree.kindOf(d)));
     const issueRow = (x) => `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(x.d.ieee)}">
         <span class="grow"><span class="title">${esc(devName(x.d))}</span><span class="sub">${x.text}</span></span>${x.badge}</button>`;
     const group = (title, list, max) => list.length ? `<span class="section-label">${title}</span><div class="list">${list.slice(0, max).map(issueRow).join('')}</div>${list.length > max ? `<p class="muted map-side-more">${tn(list.length - max, '{n} more device', '{n} more devices')}</p>` : ''}` : '';
@@ -1430,7 +1509,7 @@ function drawMap() {
   const boxW = Math.max(box.clientWidth, 240);
   const scale = Math.min(1, boxW / MAP_MIN_W);
   mapFs = Math.max(12, Math.round((10 / scale) * 10) / 10);
-  const devs = S.devices || [];
+  const devs = zbDevs();
   const w = scale < 1 ? MAP_MIN_W : boxW;
   // renderApp rebuilds the whole page every few seconds (status poll). If nothing the drawing depends on changed,
   // put the previous drawing back instead of redrawing, so it does not flicker and keeps hover highlight and traffic.
@@ -1945,6 +2024,7 @@ const dlgHead = (title, desc) => `<div class="dlg-head"><div class="grow"><h2 id
   <button class="btn btn-ghost btn-icon" data-action="close-dialog" aria-label="${t('Close')}">${ic('x')}</button></div>`;
 // Live part of the device dialog: switches, power readings (redrawn in place, without touching the name field)
 function deviceLiveHtml(d) {
+  if (d.wifi) return wifiLiveHtml(d);
   const eps = onoffEps(d);
   const p = d.power;
   const tile = (icon, label, value) => `<div class="metric"><span class="metric-label">${ic(icon)}${label}</span><span class="metric-value num">${value}</span></div>`;
@@ -1993,6 +2073,31 @@ function deviceLiveHtml(d) {
   } else if (hasMeter(d)) {
     html += `<p class="muted">${t('No power readings yet. The gateway has subscribed; the plug will report within a few minutes.')}</p>`;
   }
+  return html;
+}
+function wifiLiveHtml(d) {
+  let html = '';
+  if (d.offline) html += alertBox('error', t('The board has not been heard for over 90 seconds. Check that it has power and is in range of the WiFi.'));
+  const eps = onoffEps(d);
+  if (eps.length) {
+    html += `<div class="field"><span class="section-label">${eps.length > 1 ? t('Relays') : t('On/off')}</span>
+      <div class="card list">${eps.map((e) => {
+        const st = e.on == null ? t('State unknown') : e.on ? t('On') : t('Off');
+        const multi = eps.length > 1;
+        return `<div class="list-item"><span class="grow"><span class="title">${multi ? esc(epLabel(d, e)) : st}</span>
+        <span class="sub">${multi ? `${st} · ` : ''}endpoint ${e.ep}</span></span>${switchBtn(d, e, false)}</div>`;
+      }).join('')}</div></div>`;
+  }
+  const ins = [...wifiInputs(d), ...wifiClimates(d)];
+  if (ins.length) {
+    html += `<div class="field"><span class="section-label">${t('Inputs and sensors')}</span><div class="card list">${ins.map((x) => {
+      const haz = x.hazard && x.active;
+      const right = x.kind === 'climate' ? wifiClimateReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
+      return `<div class="list-item"><span class="item-icon${haz ? ' is-alarm' : x.active ? ' is-on' : ''}">${ic(x.kind === 'climate' ? 'thermometer' : ALARM[x.kind][0])}</span>
+        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}</div>`;
+    }).join('')}</div></div>`;
+  }
+  if (!eps.length && !ins.length) html += `<p class="muted">${t('The board has not said what it can do yet.')}</p>`;
   return html;
 }
 const viaHtml = (d) => (d.parent == null ? `<span class="muted">${t('Unknown, wait for the next map scan')}</span>` : d.parent === 0 ? t('Directly to the gateway') : t('Via {name}', { name: esc(nodeName(d.parent)) }));
@@ -2046,17 +2151,17 @@ function nameEditHtml(d) {
     <p class="hint" id="dev-name-hint">${t('e.g. Living room plug. Up to 31 bytes (about 15 accented characters).')}</p>
     <div id="form-error"></div>`;
 }
-const devFootHtml = (editing) => editing
+const devFootHtml = (editing, d) => editing
   ? `<button type="button" class="btn btn-outline" data-action="cancel-name">${t('Cancel')}</button>
     <button class="btn btn-primary" type="submit" form="device-form">${t('Save name')}</button>`
-  : `<button class="btn btn-outline" data-action="close-dialog">${t('Close')}</button>`;
+  : `${d?.wifi ? `<button class="btn btn-ghost foot-start text-destructive" data-action="open-wdev-remove">${ic('trash')}${t('Remove')}</button>` : ''}<button class="btn btn-outline" data-action="close-dialog">${t('Close')}</button>`;
 function setNameEditing(on) {
   const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
   const box = $('#dev-name-box'), foot = $('#dev-foot');
   if (!d || !box || !foot) return;
   S.editName = on;
   box.innerHTML = on ? nameEditHtml(d) : nameViewHtml(d);
-  foot.innerHTML = devFootHtml(on);
+  foot.innerHTML = devFootHtml(on, d);
   if (on) { const i = $('#dev-name'); i.focus(); i.select(); } else box.querySelector('button')?.focus();
 }
 function endpointRows(d) {
@@ -2108,6 +2213,7 @@ function dialogHtml(name) {
   if (name === 'device') {
     const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
     if (!d) return `${dlgHead(t('Device not found'), t('The device may have left the network.'))}<div class="dlg-foot"><button class="btn btn-primary" data-action="close-dialog">${t('Close')}</button></div>`;
+    if (d.wifi) return wifiDialogHtml(d);
     const l = lqiLevel(d.lqi);
     const via = viaHtml(d);
     const v = d.sensor;
@@ -2148,6 +2254,29 @@ function dialogHtml(name) {
         </div>
       </form>
       <div class="dlg-foot" id="dev-foot">${devFootHtml(false)}</div>`;
+  }
+  if (name === 'wpair') {
+    return `${dlgHead(t('Add Wi-Fi device'), t('Boards on your WiFi that run the gateway’s device firmware ask to join here'))}
+      <div class="dlg-body">
+        <div id="wpair-state">${wpairStateHtml()}</div>
+        <div class="field"><span class="section-label">${t('Asking to join')}</span><div id="wpair-list">${wpairListHtml()}</div></div>
+        <div class="field">
+          <span class="section-label">${t('How to add a board')}</span>
+          <ol class="howto">
+            <li>${t('Set up the board’s WiFi first: a new board opens its own WiFi “zgw-dev-…”; join it with a phone and pick your home WiFi.')}</li>
+            <li>${t('Press “Look for devices”. A board that is not paired asks to join every 2 seconds.')}</li>
+            <li>${t('Check the address matches the label or the board’s setup page, then press Accept.')}</li>
+          </ol>
+          <p class="hint">${t('A board already paired with another gateway: hold its button for 10 seconds to make it forget the old pairing.')}</p>
+        </div>
+      </div>
+      <div class="dlg-foot" id="wpair-foot">${wpairFootHtml()}</div>`;
+  }
+  if (name === 'wdev-remove') {
+    const d = (S.devices || []).find((x) => x.ieee === S.dialogArg);
+    return `${dlgHead(t('Remove {name}?', { name: esc(d ? devName(d) : t('this device')) }), t('The board forgets this gateway and asks to join again. Its widgets and name are deleted.'))}
+      <div class="dlg-foot"><button class="btn btn-outline" data-action="close-dialog">${t('Cancel')}</button>
+        <button class="btn btn-destructive" data-action="wdev-remove">${ic('trash')}${t('Remove')}</button></div>`;
   }
   if (name === 'ota') {
     const fw = S.status?.firmware || {};
@@ -2313,6 +2442,101 @@ function onOtaSubmit() {
     setTimeout(() => waitBack(prev), 5000);
   };
   xhr.send(o.file);
+}
+
+function wifiDialogHtml(d) {
+  const w = d.wifi;
+  const kinds = (w.eps || []).map((e) => `<span class="chip-mono">${e.ep}: ${esc(e.kind === 'switch' ? t('relay') : e.kind === 'climate' ? t('Temperature and humidity') : t(ALARM[e.kind]?.[1] || e.kind))}</span>`).join('');
+  return `${dlgHead(esc(devName(d)), esc([t('Wi-Fi device'), d.model].filter(Boolean).join(' · ')))}
+    <form class="dlg-body" id="device-form" novalidate>
+      <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
+      ${deviceWidgets(d).length ? `<div class="field" id="dev-widgets">${widgetVisHtml(d)}</div>` : ''}
+      <div class="field" id="dev-name-box">${nameViewHtml(d)}</div>
+      <div class="field">
+        <span class="section-label">${t('Technical details')}</span>
+        <dl class="rows card" style="margin:0">
+          <div class="row"><dt>${t('Connection')}</dt><dd>${wifiBadge()}${d.offline ? `<span class="badge badge-error">${t('Offline')}</span>` : ''}</dd></div>
+          <div class="row"><dt>${t('IP address')}</dt><dd>${w.ip ? `<span class="chip-mono">${esc(w.ip)}</span>` : `<span class="muted">${t('Unknown')}</span>`}</dd></div>
+          <div class="row"><dt>${t('Last seen')}</dt><dd>${lastSeen(d)}</dd></div>
+          <div class="row"><dt>Model</dt><dd>${d.model ? `<span class="chip-mono">${esc(d.model)}</span>` : `<span class="muted">${t('Unknown')}</span>`}</dd></div>
+          <div class="row"><dt>${t('Firmware')}</dt><dd>${w.fw ? `<span class="chip-mono">${esc(w.fw)}</span>` : `<span class="muted">${t('Unknown')}</span>`}</dd></div>
+          <div class="row"><dt>MAC</dt><dd><span class="chip-mono">${esc(w.mac)}</span></dd></div>
+          <div class="row"><dt>IEEE</dt><dd><span class="chip-mono">${esc(d.ieee)}</span></dd></div>
+          <div class="row"><dt>${t('Endpoints')}</dt><dd class="cl-list">${kinds || `<span class="muted">${t('None')}</span>`}</dd></div>
+        </dl>
+      </div>
+    </form>
+    <div class="dlg-foot" id="dev-foot">${devFootHtml(false, d)}</div>`;
+}
+/* ---------- Add Wi-Fi device ---------- */
+const WKIND = (k) => (k === 'switch' ? t('relay') : k === 'climate' ? t('Temperature and humidity') : ALARM[k] ? t(ALARM[k][1]) : k);
+function wpairStateHtml() {
+  const left = wpairLeft(), total = S.wpair?.total || 120;
+  const C = 2 * Math.PI * 28;
+  return left
+    ? `<div class="countdown" role="status">
+        <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28"/><circle class="bar" cx="32" cy="32" r="28" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${(C * (1 - left / total)).toFixed(1)}" data-wring/></svg>${ic('wifi', 'icon-24')}</div>
+        <div><div class="countdown-time" data-wcountdown>${fmtClock(left)}</div><p class="muted">${t('Looking for boards on your WiFi')}</p></div>
+      </div>`
+    : `<div class="countdown" style="background:var(--muted)">
+        <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28" style="stroke:var(--border)"/></svg>${ic('wifi', 'icon-24 muted')}</div>
+        <div><div class="countdown-time muted">${t('Not looking')}</div><p class="muted">${t('Press “Look for devices” to see boards asking to join')}</p></div>
+      </div>`;
+}
+function wpairListHtml() {
+  const w = S.wpair;
+  if (w?.error) return alertBox('error', t('Could not load the list: {err}', { err: esc(w.error) }));
+  if (!w?.cands) return `<span class="skeleton" style="display:block;height:56px"></span>`;
+  if (!w.cands.length) {
+    return `<p class="muted">${wpairLeft() ? spinnerLabel(t('No board yet. Power on the board, it asks to join within a few seconds.')) : t('Boards asking to join show up here while the gateway is looking.')}</p>`;
+  }
+  return `<div class="card list">${w.cands.map((c) => {
+    const busy = w.busy === c.mac;
+    const what = c.eps.length ? c.eps.map((e) => WKIND(e.kind)).join(', ') : t('No functions reported');
+    return `<div class="list-item"><span class="item-icon">${ic('wifi')}</span>
+      <span class="grow"><span class="title">${esc(c.model || t('Wi-Fi device'))}${c.paired ? ` <span class="badge">${t('Paired before')}</span>` : ''}</span>
+        <span class="sub"><span class="mono">${esc(c.mac)}</span> · <span class="num">${esc(c.ip)}</span></span>
+        <span class="sub">${esc(what)}</span></span>
+      <button type="button" class="btn btn-primary btn-sm" data-action="wdev-accept" data-mac="${esc(c.mac)}" ${w.busy ? 'disabled' : ''} ${busy ? 'aria-busy="true"' : ''}>${busy ? spinnerLabel(t('Adding…')) : `${ic('check')}${t('Accept')}`}</button>
+    </div>`;
+  }).join('')}</div>`;
+}
+function wpairFootHtml() {
+  return wpairLeft()
+    ? `<button class="btn btn-outline" data-action="wpair-stop">${t('Stop looking')}</button><button class="btn btn-primary" data-action="close-dialog">${t('Done')}</button>`
+    : `<button class="btn btn-outline" data-action="close-dialog">${t('Close')}</button><button class="btn btn-primary" data-action="wpair-start">${ic('wifi')}${t('Look for devices')}</button>`;
+}
+function refreshWpair() {
+  if (S.dialog !== 'wpair') return;
+  const st = $('#wpair-state'), list = $('#wpair-list'), foot = $('#wpair-foot');
+  if (st) st.innerHTML = wpairStateHtml();
+  if (list && !list.contains(document.activeElement)) list.innerHTML = wpairListHtml();
+  if (foot && !foot.contains(document.activeElement)) foot.innerHTML = wpairFootHtml();
+}
+let wpairLoading = false;
+async function loadWpair() {
+  if (wpairLoading) return;
+  wpairLoading = true;
+  try {
+    const r = await api('GET', '/api/wdev');
+    S.wpair = { ...(S.wpair || {}), cands: r.candidates || [], total: r.pair_total_s, error: '' };
+    S.wpairUntil = r.pair_left_s ? Date.now() + r.pair_left_s * 1000 : 0;
+  } catch (e) { S.wpair = { ...(S.wpair || {}), error: e.message }; }
+  wpairLoading = false;
+  refreshWpair();
+  if (S.route === 'devices' && !S.dialog) renderApp();
+}
+async function setWpair(seconds, btn) {
+  setBusy(btn, true, seconds ? t('Opening…') : t('Stopping…'));
+  try {
+    const r = await api('POST', '/api/wdev/pair', { seconds });
+    S.wpairUntil = r.pair_left_s ? Date.now() + r.pair_left_s * 1000 : 0;
+    if (!seconds && S.wpair) S.wpair.cands = [];
+  } catch (e) {
+    toast(t('Could not start looking: {err}', { err: e.message }), 'err');
+  }
+  refreshWpair();
+  loadWpair();
 }
 
 function pairStateHtml() {
@@ -2494,6 +2718,41 @@ const actions = {
   async 'setup-keep-wifi'() { S.setup = { step: 4 }; S.wifi = null; renderSetup(); },
   'setup-finish'() { S.setupFlow = false; location.hash = '#/devices'; startApp(); },
   'open-pair'() { openDialog('pair'); },
+  'open-wpair'() { S.wpair = { ...(S.wpair || {}), error: '' }; openDialog('wpair'); loadWpair(); },
+  'wpair-start'(btn) { setWpair(120, btn); },
+  'wpair-stop'(btn) { setWpair(0, btn); },
+  async 'wdev-accept'(btn) {
+    const mac = btn.dataset.mac;
+    S.wpair.busy = mac;
+    refreshWpair();
+    try {
+      await api('POST', '/api/wdev/accept', { mac });
+      const c = S.wpair.cands.find((x) => x.mac === mac);
+      toast(t('{name} added', { name: c?.model || t('Wi-Fi device') }));
+      S.wpair.cands = S.wpair.cands.filter((x) => x.mac !== mac);
+      loadDevices();
+    } catch (e) {
+      toast(t('Could not add the board: {err}', { err: e.message }), 'err');
+    }
+    S.wpair.busy = null;
+    refreshWpair();
+    $('#wpair-foot [data-action]')?.focus();
+  },
+  'open-wdev-remove'() { openDialog('wdev-remove', S.dialogArg); },
+  async 'wdev-remove'(btn) {
+    const ieee = S.dialogArg;
+    const d = (S.devices || []).find((x) => x.ieee === ieee);
+    setBusy(btn, true, t('Removing…'));
+    try {
+      await api('POST', '/api/wdev/remove', { ieee });
+      $('#dlg').close();
+      toast(t('{name} removed', { name: d ? devName(d) : t('Wi-Fi device') }));
+      loadDevices();
+    } catch (e) {
+      setBusy(btn, false);
+      toast(t('Could not remove: {err}', { err: e.message }), 'err');
+    }
+  },
   'open-device'(btn) { openDialog('device', btn.dataset.ieee); },
   'page-tab'(btn) { openTab(btn.dataset.page, btn.dataset.tab); },
   'edit-name'() { setNameEditing(true); },
@@ -2738,6 +2997,14 @@ window.addEventListener('hashchange', () => {
 
 /* ---------- Pairing countdown ---------- */
 setInterval(() => {
+  if (!S.wpairUntil) return;
+  const left = wpairLeft();
+  if (!left) { S.wpairUntil = 0; if (S.session?.authenticated) { if (S.route === 'devices' && !S.dialog) renderApp(); refreshWpair(); } return; }
+  document.querySelectorAll('[data-wcountdown]').forEach((el) => { el.textContent = fmtClock(left); });
+  const ring = $('[data-wring]');
+  if (ring) { const C = 2 * Math.PI * 28; ring.setAttribute('stroke-dashoffset', (C * (1 - left / (S.wpair?.total || 120))).toFixed(1)); }
+}, 1000);
+setInterval(() => {
   if (!S.permitUntil) return;
   const left = permitLeft();
   if (!left) { S.permitUntil = 0; if (S.session?.authenticated) { renderApp(); refreshPairDialog(); } return; }
@@ -2767,6 +3034,8 @@ function connectWs() {
       renderApp(); refreshPairDialog();
     } else if (ev.type === 'devices') {
       loadDevices();
+    } else if (ev.type === 'wdev_pair') {
+      if (S.dialog === 'wpair' || S.wpairUntil) loadWpair(); else S.wpair = null;
     } else if (ev.type === 'rejoin') {
       const d = (S.devices || []).find((x) => x.ieee === ev.ieee);
       const name = d ? devName(d) : t('The device');
@@ -2860,7 +3129,9 @@ async function poll() {
     S.status = st;
     S.statusFailed = false;
     S.permitUntil = st.zigbee?.permit_join_s ? Date.now() + st.zigbee.permit_join_s * 1000 : 0;
-    if (!S.setupFlow && S.dialog !== 'device') { renderApp(); if (!firstLoad) refreshPairDialog(); }
+    const wl = st.wifi_devices?.pair_left_s || 0;
+    if (Math.abs((S.wpairUntil ? S.wpairUntil - Date.now() : 0) - wl * 1000) > 2500) S.wpairUntil = wl ? Date.now() + wl * 1000 : 0;
+    if (!S.setupFlow && S.dialog !== 'device') { renderApp(); if (!firstLoad) { refreshPairDialog(); refreshWpair(); } }
     loadDevices();
     if (S.route === 'devices' && (!S.map || firstLoad)) loadMap();
   } catch (e) {

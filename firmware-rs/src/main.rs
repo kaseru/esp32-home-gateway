@@ -18,6 +18,7 @@ mod ota;
 mod sched;
 mod util;
 mod web;
+mod wdev;
 mod wifi;
 mod zigbee;
 
@@ -62,6 +63,7 @@ fn main() {
     hw_mon::start();
     wifi::start(p.modem);
     web::start();
+    wdev::start(); // after the web server: its events go to the web
     console::start();
 
     // While Zigbee runs, phones cannot join the setup WiFi, so start it only after WiFi setup is done

@@ -1,0 +1,13 @@
+# Most ESP32-C3 / C6 / S3 boards have at least 4 MB of flash. The partition table comes from partitions.csv
+# (tools/build.sh), esp-idf-sys ignores CONFIG_PARTITION_TABLE_CUSTOM.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Rust std needs more stack than C
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
+CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT=4096
+CONFIG_ESP_TIMER_TASK_STACK_SIZE=4096
+
+# Setup page: form posts with the pin text
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
