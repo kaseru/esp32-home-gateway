@@ -485,15 +485,12 @@ const VI = {
   'could not switch on/off': 'chưa bật/tắt được',
 
   /* ----- Pairing dialog ----- */
-  'The gateway lets new devices join the network during the countdown': 'Gateway cho phép thiết bị mới vào mạng trong thời gian đếm ngược',
   'How to put a device into pairing mode': 'Cách đưa thiết bị vào chế độ ghép',
   '<strong>Plugs, switches:</strong> hold the button for 5–10 seconds until the light blinks fast.': '<strong>Ổ cắm, công tắc:</strong> giữ nút 5–10 giây đến khi đèn nháy nhanh.',
   '<strong>Battery sensors:</strong> hold the reset button (often needs a pin) for about 5 seconds.': '<strong>Cảm biến chạy pin:</strong> giữ nút reset (thường cần que chọc) khoảng 5 giây.',
   '<strong>Bulbs:</strong> switch the light on and off 5–6 times in a row until it blinks.': '<strong>Bóng đèn:</strong> bật tắt công tắc 5–6 lần liên tục đến khi đèn nháy.',
   'Devices paired with a Tuya gateway leave the Tuya app after the reset.': 'Thiết bị đang ghép với gateway Tuya sẽ rời app Tuya sau khi reset.',
   'Devices joined in the last 10 minutes': 'Thiết bị vào mạng trong 10 phút qua',
-  'Joined': 'Đã vào mạng',
-  'No devices yet. Devices that join will show up here right away.': 'Chưa có thiết bị nào. Thiết bị vào mạng sẽ hiện ngay tại đây.',
   'Pairing is open, reset the device now': 'Đang mở ghép, reset thiết bị ngay bây giờ',
   'Closed': 'Đã đóng',
   'Press “Open pairing for 3 min” to add devices': 'Bấm “Mở ghép 3 phút” để thêm thiết bị',
@@ -553,18 +550,7 @@ const VI = {
   'The new version failed to boot, so the gateway rolled back to the previous one': 'Bản mới không khởi động được nên gateway đã quay về bản cũ',
   'Updated to version {v}': 'Đã cập nhật lên bản {v}',
 
-  // Pair through a chosen device / pick parent again
-  'Pair through': 'Ghép qua',
-  'Any device': 'Thiết bị bất kỳ',
-  'The new device picks the strongest signal it hears': 'Thiết bị mới tự chọn nơi có sóng mạnh nhất',
-  'Only the gateway accepts it': 'Chỉ gateway nhận thiết bị mới',
-  'Mains-powered device': 'Thiết bị cắm điện',
-  'To pick another device, stop pairing first.': 'Muốn chọn thiết bị khác, dừng ghép trước.',
-  'Pick the mains-powered device closest to where the new device will be. Battery devices stay with that parent.': 'Chọn thiết bị cắm điện gần chỗ sẽ đặt thiết bị mới nhất. Thiết bị chạy pin sẽ bám thiết bị cha này.',
-  'Pairing is open through {name}, reset the device now': 'Đang mở ghép qua {name}, reset thiết bị ngay bây giờ',
-  '{name} confirmed it is accepting new devices': '{name} đã xác nhận đang nhận thiết bị mới',
-  '{name} did not answer, so it is not accepting new devices. Its link to the gateway is too weak; pick another device or move closer.': '{name} không trả lời nên chưa nhận thiết bị mới. Sóng từ nó về gateway quá yếu, hãy chọn thiết bị khác hoặc đặt gần hơn.',
-  'Pairing open for 3 minutes through {name}': 'Đã mở ghép 3 phút qua {name}',
+  // Pick parent again
   'Connection': 'Kết nối',
   'Moved it? Ask it to pick the closest parent again.': 'Đã chuyển chỗ? Bảo nó chọn lại thiết bị cha gần nhất.',
   'Pick parent again': 'Chọn lại thiết bị cha',

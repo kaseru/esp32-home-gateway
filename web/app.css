@@ -520,12 +520,7 @@ button.list-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 
 .wifi-opt .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .wifi-check { visibility: hidden; color: var(--primary); }
 .wifi-opt .muted { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
-.wifi-opt .opt-sub { display: block; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--muted-foreground); }
 .wifi-opt:focus-visible { outline-offset: -2px; }
-.wifi-opt:disabled { cursor: default; }
-.wifi-opt:disabled:hover { background: transparent; }
-.wifi-opt:disabled[aria-checked="true"]:hover { background: var(--primary-soft); }
-.wifi-opt:disabled:not([aria-checked="true"]) { color: var(--muted-foreground); }
 
 /* ---------- Dialog ---------- */
 dialog.dlg {
@@ -535,13 +530,14 @@ dialog.dlg {
 }
 dialog.dlg[open] { display: flex; flex-direction: column; animation: fade 180ms var(--ease); }
 dialog.dlg.dlg-tall { height: min(640px, 88vh); }
-/* Device details: grow with the content so tall screens show everything without scrolling */
+/* Device details, pairing: grow with the content so tall screens show everything without scrolling */
 dialog.dlg.dlg-fit { max-height: calc(100dvh - 32px); }
 /* While a dialog is open the page behind must not scroll */
 html:has(dialog.dlg[open]) { overflow: hidden; }
 dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms var(--ease); }
 @keyframes fade { from { opacity: 0; } }
 .dlg-head { padding: 20px 20px 16px; border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: flex-start; }
+.dlg-head:not(:has(p)) { align-items: center; padding-block: 12px; }
 .dlg-head .grow { flex: 1; min-width: 0; }
 .dlg-head h2 { font-size: 18px; line-height: 26px; }
 .dlg-head p { margin-top: 4px; color: var(--muted-foreground); }
@@ -552,12 +548,14 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 /* ---------- Device pairing ---------- */
 .countdown { display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: var(--r-lg); background: var(--primary-soft); }
 .countdown-ring { position: relative; width: 64px; height: 64px; flex-shrink: 0; }
-.countdown-ring svg { width: 64px; height: 64px; transform: rotate(-90deg); }
-.countdown-ring circle { fill: none; stroke-width: 5; }
+.countdown-ring svg:not(.icon) { width: 64px; height: 64px; transform: rotate(-90deg); }
+.countdown-ring svg:not(.icon) circle { fill: none; stroke-width: 5; }
 .countdown-ring .track { stroke: color-mix(in srgb, var(--primary) 18%, transparent); }
 .countdown-ring .bar { stroke: var(--primary); stroke-linecap: round; transition: stroke-dashoffset 900ms linear; }
 .countdown-ring .icon { position: absolute; inset: 0; margin: auto; color: var(--primary); }
 .countdown-time { font-size: 24px; line-height: 32px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Every join as a small badge, so many joins do not push the dialog into scrolling */
+.pair-joins { display: flex; flex-wrap: wrap; gap: 6px; }
 .howto { margin: 0; padding-left: 20px; display: grid; gap: 6px; color: var(--muted-foreground); }
 .howto strong { color: var(--foreground); font-weight: 500; }
 .section-label { font-size: 14px; font-weight: 600; }

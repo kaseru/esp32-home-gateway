@@ -72,7 +72,6 @@ const S = {
   rebooting: false,
   route: 'widgets',
   permitUntil: 0,         // time (ms) when pairing closes, computed in the browser
-  pairVia: null,          // device chosen to pair through (null = any, 0 = gateway, else router short address)
   setup: { step: 1 },
   wifi: null,             // state of the open WiFi picker (first-time setup or dialog)
   dialog: null,           // name of the open dialog
@@ -2013,7 +2012,7 @@ function openDialog(name, arg = null) {
   S.dialog = name;
   S.dialogArg = arg;
   S.editName = false;
-  d.className = 'dlg' + (name === 'wifi' || name === 'pair' ? ' dlg-tall' : name === 'device' ? ' dlg-fit' : '');
+  d.className = 'dlg' + (name === 'wifi' ? ' dlg-tall' : name === 'device' || name === 'pair' ? ' dlg-fit' : '');
   d.innerHTML = dialogHtml(name);
   if (!d.open) d.showModal();
   if (name === 'wifi') { S.wifi = newWifiState(); renderWifiPicker(); scanWifi(); }
@@ -2173,10 +2172,13 @@ function dialogHtml(name) {
   if (name === 'pair') {
     const joins = S.status?.zigbee?.recent_joins || [];
     const fresh = joins.filter((j) => j.ago_s < 600);
-    return `${dlgHead(t('Pair device'), t('The gateway lets new devices join the network during the countdown'))}
+    return `${dlgHead(t('Pair device'))}
       <div class="dlg-body">
         <div id="pair-state">${pairStateHtml()}</div>
-        <div id="pair-via">${pairViaHtml()}</div>
+        ${fresh.length ? `<div class="field">
+          <span class="section-label">${t('Devices joined in the last 10 minutes')}</span>
+          <div class="pair-joins">${fresh.map((j) => `<span class="badge badge-success"><span class="mono">${hex4(j.short_addr)}</span>${timeAgo(j.ago_s)}</span>`).join('')}</div>
+        </div>` : ''}
         <div class="field">
           <span class="section-label">${t('How to put a device into pairing mode')}</span>
           <ol class="howto">
@@ -2185,10 +2187,6 @@ function dialogHtml(name) {
             <li>${t('<strong>Bulbs:</strong> switch the light on and off 5–6 times in a row until it blinks.')}</li>
           </ol>
           <p class="hint">${t('Devices paired with a Tuya gateway leave the Tuya app after the reset.')}</p>
-        </div>
-        <div class="field">
-          <span class="section-label">${t('Devices joined in the last 10 minutes')}</span>
-          <div id="pair-joins">${fresh.length ? `<div class="card list">${fresh.map((j) => `<div class="list-item"><span class="item-icon">${ic('cable')}</span><div class="grow"><div class="title">${t('Device {addr}', { addr: `<span class="mono">${hex4(j.short_addr)}</span>` })}</div><div class="sub">${timeAgo(j.ago_s)}</div></div><span class="badge badge-success">${t('Joined')}</span></div>`).join('')}</div>` : `<p class="muted">${t('No devices yet. Devices that join will show up here right away.')}</p>`}</div>
         </div>
       </div>
       <div class="dlg-foot">${pairFootHtml()}</div>`;
@@ -2547,41 +2545,12 @@ function pairStateHtml() {
   return left
     ? `<div class="countdown" role="status">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28"/><circle class="bar" cx="32" cy="32" r="28" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" data-ring/></svg>${ic('radar', 'icon-24')}</div>
-        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">${S.status?.zigbee?.permit_via != null ? t('Pairing is open through {name}, reset the device now', { name: esc(pairViaName(S.status.zigbee.permit_via)) }) : t('Pairing is open, reset the device now')}</p>${pairViaAck()}</div>
+        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">${t('Pairing is open, reset the device now')}</p></div>
       </div>`
     : `<div class="countdown" style="background:var(--muted)">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28" style="stroke:var(--border)"/></svg>${ic('radar', 'icon-24 muted')}</div>
         <div><div class="countdown-time muted">${t('Closed')}</div><p class="muted">${t('Press “Open pairing for 3 min” to add devices')}</p></div>
       </div>`;
-}
-// Which device accepts the new one: whole network (the device picks), the gateway, or one mains-powered device.
-// The device that accepts it becomes its parent, so pick the one closest to where the new device will live.
-const pairViaName = (v) => (v === 0 ? 'Gateway' : nodeName(v));
-// Did the router picked in "Pair through" confirm it opened pairing? If it did not, the command never reached it.
-function pairViaAck() {
-  const z = S.status?.zigbee, via = z?.permit_via;
-  if (via == null || via === 0 || z.permit_via_ack == null) return '';
-  const name = esc(pairViaName(via));
-  return z.permit_via_ack
-    ? `<p class="hint">${t('{name} confirmed it is accepting new devices', { name })}</p>`
-    : `<p class="hint" style="color:var(--destructive)">${t('{name} did not answer, so it is not accepting new devices. Its link to the gateway is too weak; pick another device or move closer.', { name })}</p>`;
-}
-function pairViaHtml() {
-  const routers = (S.devices || []).filter((d) => d.type === 'router' && !d.offline && d.short_addr != null);
-  if (!routers.length) return '';
-  const open = permitLeft() > 0;
-  const active = open ? (S.status?.zigbee?.permit_via ?? null) : S.pairVia;
-  const opt = (val, icon, title, sub) => `<button type="button" class="wifi-opt" role="radio" aria-checked="${active === val}"${open ? ' disabled' : ''} data-action="pick-pair-via" data-via="${val ?? ''}">
-      ${ic(icon, 'icon-20')}<span class="grow">${title}<span class="opt-sub">${sub}</span></span>${ic('check', 'wifi-check')}</button>`;
-  return `<div class="field">
-      <span class="section-label" id="pair-via-label">${t('Pair through')}</span>
-      <div class="wifi-list" role="radiogroup" aria-labelledby="pair-via-label">
-        ${opt(null, 'network', t('Any device'), t('The new device picks the strongest signal it hears'))}
-        ${opt(0, 'router', 'Gateway', t('Only the gateway accepts it'))}
-        ${routers.map((d) => opt(d.short_addr, 'plug', esc(devName(d)), devKind(d) || esc(d.model) || t('Mains-powered device'))).join('')}
-      </div>
-      <p class="hint">${open ? t('To pick another device, stop pairing first.') : t('Pick the mains-powered device closest to where the new device will be. Battery devices stay with that parent.')}</p>
-    </div>`;
 }
 function pairFootHtml() {
   return permitLeft()
@@ -2601,11 +2570,9 @@ function refreshPairDialog() {
 async function setPermit(seconds, btn) {
   setBusy(btn, true, seconds ? t('Opening…') : t('Stopping…'));
   try {
-    const via = seconds ? (S.pairVia ?? null) : null;
-    const r = await api('POST', '/api/zigbee/permit', { seconds, via });
-    if (S.status?.zigbee) S.status.zigbee.permit_via = r.permit_via ?? null;
+    const r = await api('POST', '/api/zigbee/permit', { seconds });
     applyPermit(r.permit_join_s, r.permit_total_s);
-    toast(!seconds ? t('Pairing stopped') : via != null ? t('Pairing open for 3 minutes through {name}', { name: pairViaName(via) }) : t('Pairing open for 3 minutes'));
+    toast(!seconds ? t('Pairing stopped') : t('Pairing open for 3 minutes'));
   } catch (e) {
     setBusy(btn, false);
     toast(seconds ? t('Could not open pairing: {err}', { err: e.message }) : t('Could not stop pairing: {err}', { err: e.message }), 'err');
@@ -2628,11 +2595,6 @@ const actions = {
   },
   'set-lang'(btn) { setLang(btn.dataset.lang); },
   'scan-wifi': () => scanWifi(),
-  'pick-pair-via'(btn) {
-    S.pairVia = btn.dataset.via === '' ? null : Number(btn.dataset.via);
-    $('#pair-via').innerHTML = pairViaHtml();
-    $(`[data-action="pick-pair-via"][data-via="${btn.dataset.via}"]`)?.focus();
-  },
   'open-rejoin'(btn) { openDialog('rejoin', btn.dataset.ieee); },
   'open-move-channel'(btn) { openDialog('move-channel', Number(btn.dataset.ch)); },
   async 'move-channel'(btn) {
@@ -3024,7 +2986,7 @@ function connectWs() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.onmessage = (m) => {
     let ev; try { ev = JSON.parse(m.data); } catch { return; }
-    if (ev.type === 'permit_join') { if (S.status?.zigbee && 'via' in ev) S.status.zigbee.permit_via = ev.via; applyPermit(ev.seconds, ev.total); }
+    if (ev.type === 'permit_join') applyPermit(ev.seconds, ev.total);
     else if (ev.type === 'device_joined') {
       const z = S.status?.zigbee;
       if (z) {
