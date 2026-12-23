@@ -1974,17 +1974,35 @@ function hwTile(icon, label, value, bar, level, sub) {
     <span class="hint">${sub}</span>
   </div>`;
 }
+function tempTile(temp) {
+  const level = temp == null ? '' : temp >= 75 ? 'is-error' : temp >= 60 ? 'is-warning' : '';
+  const text = temp == null ? t('Not available') : temp >= 75 ? t('Too hot, move the board somewhere ventilated') : temp >= 60 ? t('A bit warm') : t('Normal');
+  return hwTile('thermometer', t('Chip temperature'), temp == null ? '—' : `${nf1.format(temp)} °C`, temp == null ? null : (temp / 80) * 100, level, text);
+}
+// Hardware of a Wi-Fi board, from its last heartbeat (every 30 s); boards with older firmware do not send it
+function wifiHwHtml(d) {
+  const h = d.wifi.hw;
+  if (!h || d.offline) return '';
+  const ram = h.heap_total && h.heap_free != null ? pct(h.heap_total - h.heap_free, h.heap_total) : null;
+  const brown = h.reset_reason === 'Brownout';
+  return `<div class="field"><span class="section-label">${t('Board hardware')}</span>
+    <div class="hw-stats in-dlg">
+      ${tempTile(h.temp_c)}
+      ${h.rssi == null ? '' : hwTile('wifi', t('WiFi signal'), `${h.rssi} dBm`, Math.min(100, Math.max(0, (h.rssi + 100) * 2)), h.rssi < -75 ? 'is-warning' : '', signal(h.rssi).text)}
+      ${ram == null ? '' : hwTile('memory-stick', 'RAM', `${ram} %`, ram, ram >= 85 ? 'is-warning' : '', t('{free} free / {total}', { free: fmtKB(h.heap_free), total: fmtKB(h.heap_total) }))}
+      ${h.uptime_s == null ? '' : hwTile('power', t('Uptime'), fmtUptime(h.uptime_s), null, '', h.reset_reason ? t('Last boot: {why}', { why: esc(tServer(h.reset_reason)) }) : '')}
+    </div>
+    ${brown ? alertBox('warning', t('The board last restarted because its supply voltage dropped. Use a stronger 5 V supply or a shorter cable.')) : ''}
+  </div>`;
+}
 function hwStats(sys) {
   const ramUsed = sys.heap_total ? pct(sys.heap_total - sys.heap_free, sys.heap_total) : null;
   const cpu = sys.cpu_pct;
-  const temp = sys.temp_c;
-  const tLevel = temp == null ? '' : temp >= 75 ? 'is-error' : temp >= 60 ? 'is-warning' : '';
-  const tText = temp == null ? t('Not available') : temp >= 75 ? t('Too hot, move the board somewhere ventilated') : temp >= 60 ? t('A bit warm') : t('Normal');
   const app = sys.app_size && sys.app_partition_size ? pct(sys.app_size, sys.app_partition_size) : null;
   return `<div class="hw-stats">
     ${hwTile('cpu', 'CPU', cpu == null ? '—' : `${nf1.format(cpu)} %`, cpu, cpu >= 80 ? 'is-warning' : '', cpu == null ? t('Measuring…') : t('5-second average'))}
     ${ramUsed == null ? '' : hwTile('memory-stick', 'RAM', `${ramUsed} %`, ramUsed, ramUsed >= 85 ? 'is-warning' : '', t('{free} free / {total}', { free: fmtKB(sys.heap_free), total: fmtKB(sys.heap_total) }))}
-    ${hwTile('thermometer', t('Chip temperature'), temp == null ? '—' : `${nf1.format(temp)} °C`, temp == null ? null : (temp / 80) * 100, tLevel, tText)}
+    ${tempTile(sys.temp_c)}
     ${app == null ? '' : hwTile('hard-drive', t('Firmware partition'), `${app} %`, app, app >= 90 ? 'is-warning' : '', `${fmtMB(sys.app_size)} / ${fmtMB(sys.app_partition_size)}`)}
   </div>`;
 }
@@ -2103,7 +2121,7 @@ function wifiLiveHtml(d) {
     }).join('')}</div></div>`;
   }
   if (!eps.length && !ins.length) html += `<p class="muted">${t('The board has not said what it can do yet.')}</p>`;
-  return html;
+  return html + wifiHwHtml(d);
 }
 const viaHtml = (d) => (d.parent == null ? `<span class="muted">${t('Unknown, wait for the next map scan')}</span>` : d.parent === 0 ? t('Directly to the gateway') : t('Via {name}', { name: esc(nodeName(d.parent)) }));
 // "Connection" section of a battery device: its parent, and the progress / outcome of "pick parent again"

@@ -68,6 +68,16 @@ endpoint every 30 s as a heartbeat. Only the fields that apply to the endpoint's
 {"t":"state","dev":"a0b1c2d3e4f5","s":305419896,"n":2,"st":[{"ep":1,"on":true},{"ep":2,"active":false}]}
 ```
 
+`hw` (optional, best in the 30 s heartbeat) is the status of the board itself, shown in its details on the web. Every
+field is optional: `temp` chip temperature (°C), `rssi` WiFi signal (dBm), `up` seconds since boot, `heap` and
+`heap_total` free and total RAM (bytes), `reset` why it last started (e.g. `Power on`, `Brownout`, up to 31 bytes). The
+whole datagram must stay within 512 bytes.
+
+```json
+{"t":"state","dev":"a0b1c2d3e4f5","s":305419896,"n":3,"st":[{"ep":1,"on":true}],
+ "hw":{"temp":48.5,"rssi":-61,"up":3600,"heap":150000,"heap_total":290000,"reset":"Power on"}}
+```
+
 **result**: answer to a command, by its id `c`. `error` (optional, up to 63 bytes) is shown on the web when `ok` is
 false.
 

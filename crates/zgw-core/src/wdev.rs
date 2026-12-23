@@ -332,6 +332,52 @@ impl EpState {
     }
 }
 
+/// Hardware status of the board itself, sent with the heartbeat; fields the board did not send stay None.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Hw {
+    /// Chip temperature, °C
+    pub temp: Option<f32>,
+    /// WiFi signal, dBm
+    pub rssi: Option<i8>,
+    /// Seconds since boot
+    pub up: Option<u32>,
+    /// Free and total RAM, bytes
+    pub heap: Option<u32>,
+    pub heap_total: Option<u32>,
+    /// Why the board last started, in the words of `reset_reason_str`
+    pub reset: Option<String>,
+}
+
+impl Hw {
+    fn to_json(&self) -> Value {
+        let mut m = Map::new();
+        let mut put = |k: &str, v: Option<Value>| {
+            if let Some(v) = v {
+                m.insert(k.into(), v);
+            }
+        };
+        put("temp", self.temp.map(|x| Value::from((x as f64 * 10.0).round() / 10.0)));
+        put("rssi", self.rssi.map(Value::from));
+        put("up", self.up.map(Value::from));
+        put("heap", self.heap.map(Value::from));
+        put("heap_total", self.heap_total.map(Value::from));
+        put("reset", self.reset.as_deref().map(Value::from));
+        Value::Object(m)
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        v.as_object()?;
+        Some(Self {
+            temp: v.get("temp").and_then(Value::as_f64).filter(|x| (-60.0..=200.0).contains(x)).map(|x| x as f32),
+            rssi: v.get("rssi").and_then(Value::as_i64).and_then(|x| i8::try_from(x).ok()).filter(|x| *x < 0),
+            up: ju32(v, "up"),
+            heap: ju32(v, "heap"),
+            heap_total: ju32(v, "heap_total"),
+            reset: v.get("reset").and_then(Value::as_str).map(|s| trunc(s, 31)),
+        })
+    }
+}
+
 // ---------- Messages ----------
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchCmd {
@@ -385,7 +431,7 @@ pub struct Hello {
 pub enum Msg {
     // Board → gateway
     Hello(Hello),
-    State { dev: [u8; 6], s: u32, n: u32, st: Vec<EpState> },
+    State { dev: [u8; 6], s: u32, n: u32, st: Vec<EpState>, hw: Option<Hw> },
     Result { dev: [u8; 6], s: u32, n: u32, c: u32, ok: bool, error: Option<String> },
     // Gateway → board
     Welcome { s: u32, n: u32, key: Option<[u8; KEY_LEN]> },
@@ -448,6 +494,7 @@ impl Msg {
                 s: s()?,
                 n: n()?,
                 st: v.get("st")?.as_array()?.iter().filter_map(EpState::from_json).take(MAX_EPS).collect(),
+                hw: v.get("hw").and_then(Hw::from_json),
             },
             "result" => Msg::Result {
                 dev: jdev(&v)?,
@@ -486,9 +533,14 @@ impl Msg {
                 "t": "hello", "dev": hex(&h.dev), "s": h.s, "n": h.n, "model": h.model, "fw": h.fw,
                 "eps": h.eps.iter().map(|e| json!({ "ep": e.ep, "kind": e.kind.as_str() })).collect::<Vec<_>>(),
             }),
-            Msg::State { dev, s, n, st } => json!({
-                "t": "state", "dev": hex(dev), "s": s, "n": n, "st": st.iter().map(|x| x.to_json()).collect::<Vec<_>>(),
-            }),
+            Msg::State { dev, s, n, st, hw } => {
+                let st: Vec<Value> = st.iter().map(|x| x.to_json()).collect();
+                let mut v = json!({ "t": "state", "dev": hex(dev), "s": s, "n": n, "st": st });
+                if let Some(h) = hw {
+                    v["hw"] = h.to_json();
+                }
+                v
+            }
             Msg::Result { dev, s, n, c, ok, error } => {
                 let mut v = json!({ "t": "result", "dev": hex(dev), "s": s, "n": n, "c": c, "ok": ok });
                 if let Some(e) = error {
@@ -656,9 +708,10 @@ impl BoardLink {
         seal(&Msg::Hello(h).to_json(), self.key.as_ref())
     }
 
-    pub fn state(&mut self, st: &[EpState]) -> (u32, String) {
+    /// State of some endpoints, with the board's hardware status in heartbeats.
+    pub fn state(&mut self, st: &[EpState], hw: Option<Hw>) -> (u32, String) {
         let n = self.next_n();
-        (n, seal(&Msg::State { dev: self.dev, s: self.s, n, st: st.to_vec() }.to_json(), self.key.as_ref()))
+        (n, seal(&Msg::State { dev: self.dev, s: self.s, n, st: st.to_vec(), hw }.to_json(), self.key.as_ref()))
     }
 
     pub fn result(&mut self, c: u32, ok: bool, error: Option<&str>) -> String {
@@ -819,7 +872,7 @@ mod tests {
     fn doc_example_tag() {
         let key: [u8; 32] = std::array::from_fn(|i| i as u8);
         let body = r#"{"dev":"a0b1c2d3e4f5","n":2,"s":305419896,"st":[{"ep":1,"on":true}],"t":"state"}"#;
-        let m = Msg::State { dev: [0xa0, 0xb1, 0xc2, 0xd3, 0xe4, 0xf5], s: 305419896, n: 2, st: vec![EpState { on: Some(true), ..EpState::new(1) }] };
+        let m = Msg::State { dev: [0xa0, 0xb1, 0xc2, 0xd3, 0xe4, 0xf5], s: 305419896, n: 2, st: vec![EpState { on: Some(true), ..EpState::new(1) }], hw: None };
         assert_eq!(m.to_json(), body);
         assert_eq!(seal(body, Some(&key)), format!("{body}\n{}", hex(&tag(&key, body))));
         assert_eq!(hex(&tag(&key, body)), h("ed5503e6ff3c3e243388ac1768116a94"));
@@ -859,6 +912,7 @@ mod tests {
                     EpState { on: Some(false), ..EpState::new(1) },
                     EpState { temperature: Some(21.5), humidity: Some(55.0), ..EpState::new(3) },
                 ],
+                hw: Some(Hw { temp: Some(48.5), rssi: Some(-61), up: Some(3600), heap: Some(150_000), ..Default::default() }),
             },
             Msg::Result { dev: [1, 2, 3, 4, 5, 6], s: 7, n: 3, c: 9, ok: false, error: Some("Relay stuck".into()) },
             Msg::Welcome { s: 7, n: 1, key: Some([0xab; 32]) },
@@ -894,7 +948,7 @@ mod tests {
     }
 
     fn state(s: u32, n: u32, key: &[u8; 32]) -> String {
-        seal(&Msg::State { dev: MAC, s, n, st: vec![EpState { on: Some(true), ..EpState::new(1) }] }.to_json(), Some(key))
+        seal(&Msg::State { dev: MAC, s, n, st: vec![EpState { on: Some(true), ..EpState::new(1) }], hw: None }.to_json(), Some(key))
     }
 
     #[test]
@@ -919,7 +973,7 @@ mod tests {
         let forged = state(7, 2, &KEY).replace("true", "false");
         assert_eq!(classify(&macs, &keys, &mut links, forged.as_bytes(), 2), Incoming::Dropped("wrong key"));
         // No tag
-        let bare = Msg::State { dev: MAC, s: 7, n: 2, st: vec![] }.to_json();
+        let bare = Msg::State { dev: MAC, s: 7, n: 2, st: vec![], hw: None }.to_json();
         assert_eq!(classify(&macs, &keys, &mut links, bare.as_bytes(), 2), Incoming::Dropped("no tag"));
         // Replay
         assert!(matches!(classify(&macs, &keys, &mut links, state(7, 2, &KEY).as_bytes(), 3), Incoming::Authentic(..)));
@@ -984,7 +1038,7 @@ mod tests {
         // Replayed welcome is dropped
         assert_eq!(b.receive(welcome.as_bytes()), None);
         // State goes through the gateway check
-        let (sn, d) = b.state(&[EpState { on: Some(true), ..EpState::new(1) }]);
+        let (sn, d) = b.state(&[EpState { on: Some(true), ..EpState::new(1) }], None);
         assert!(matches!(classify(&macs, &keys, &mut links, d.as_bytes(), 2), Incoming::Authentic(0, Msg::State { n, .. }) if n == sn));
         // Command from the gateway
         let n = links[0].next_n();
@@ -1012,6 +1066,24 @@ mod tests {
         assert!(!SwitchCmd::Off.apply(true));
         assert!(SwitchCmd::Toggle.apply(false));
         assert!(!SwitchCmd::Toggle.apply(true));
+    }
+
+    #[test]
+    fn hw_status() {
+        let parse = |hw: &str| match Msg::parse(&format!(r#"{{"t":"state","dev":"010203040506","s":1,"n":2,"st":[],"hw":{hw}}}"#)) {
+            Some(Msg::State { hw, .. }) => hw,
+            m => panic!("{m:?}"),
+        };
+        assert_eq!(parse("5"), None);
+        // Nonsense values are left out, the rest is kept
+        let h = parse(r#"{"temp":999,"rssi":-400,"up":-1,"heap":1000,"reset":"Brownout","new":1}"#).unwrap();
+        assert_eq!(h, Hw { heap: Some(1000), reset: Some("Brownout".into()), ..Default::default() });
+        // The biggest heartbeat of the board firmware fits in a datagram
+        let st: Vec<EpState> = (1..=MAX_EPS as u8).map(|e| EpState { active: Some(false), ..EpState::new(e) }).collect();
+        let hw = Hw { temp: Some(-10.5), rssi: Some(-100), up: Some(u32::MAX), heap: Some(9_999_999), heap_total: Some(9_999_999), reset: Some("x".repeat(31)) };
+        let mut b = BoardLink::new([0xff; 6], Some([1; KEY_LEN]), u32::MAX);
+        b.tx = u32::MAX - 1;
+        assert!(b.state(&st, Some(hw)).1.len() <= MAX_DATAGRAM);
     }
 
     #[test]

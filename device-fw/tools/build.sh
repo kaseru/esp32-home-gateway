@@ -14,6 +14,7 @@ esac
 MCU=esp32$CHIP cargo build --release --target $TARGET
 T=target/$TARGET/release
 mkdir -p build
+cp $T/bootloader.bin build/bootloader-$CHIP.bin
 esptool.py --chip esp32$CHIP elf2image --flash_mode dio --flash_freq 80m --flash_size 4MB \
   -o build/app-$CHIP.bin $T/zgw_device >/dev/null
 python "$IDF_PATH/components/partition_table/gen_esp32part.py" -q partitions.csv build/partition-table.bin

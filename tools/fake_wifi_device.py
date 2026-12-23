@@ -64,6 +64,7 @@ class Board:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             self.sock.bind(("0.0.0.0", 0))
+        self.t0 = time.time()
         self.start_session()
         self.hellos = 0
         self.pending = None  # (n, datagram, resends_left, next_at) of a state waiting for its ack
@@ -125,12 +126,19 @@ class Board:
         self.send({"t": "hello", "dev": self.mac, "s": self.s, "n": self.next_n(), "model": self.model, "fw": self.fw, "eps": self.eps})
         self.next_hello = time.time() + HELLO_S
 
+    def hw(self):
+        return {"temp": round(random.uniform(45, 50), 1), "rssi": random.randint(-65, -55), "up": int(time.time() - self.t0),
+                "heap": 150000, "heap_total": 290000, "reset": "Power on"}
+
     def send_state(self, eps=None):
         if not self.connected:
             return
         st = [self.state[e] for e in (eps or self.state)]
         n = self.next_n()
-        d = self.send({"t": "state", "dev": self.mac, "s": self.s, "n": n, "st": st})
+        m = {"t": "state", "dev": self.mac, "s": self.s, "n": n, "st": st}
+        if eps is None:
+            m["hw"] = self.hw()
+        d = self.send(m)
         self.pending = (n, d, RESENDS, time.time() + RESEND_S)
 
     def on_packet(self, data, src):

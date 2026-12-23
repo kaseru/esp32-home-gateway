@@ -668,6 +668,16 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
         .filter(|e| e.kind == EpKind::Switch)
         .map(|e| json!({ "ep": e.ep, "in": [zgw_core::device::CL_ONOFF], "out": [], "on": v.state(e.ep).on }))
         .collect();
+    let hw = v.hw.as_ref().map(|h| {
+        json!({
+            "temp_c": h.temp.map(|t| r1(t as f64)),
+            "rssi": h.rssi,
+            "uptime_s": h.up,
+            "heap_free": h.heap,
+            "heap_total": h.heap_total,
+            "reset_reason": h.reset,
+        })
+    });
     json!({
         "ieee": eui64::format(&v.ieee),
         "short_addr": null,
@@ -692,7 +702,7 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
         "alarm": null,
         "cover": null,
         "rejoin": null,
-        "wifi": { "mac": zgw_core::wdev::mac_str(&b.mac), "ip": v.ip, "fw": b.fw, "eps": eps },
+        "wifi": { "mac": zgw_core::wdev::mac_str(&b.mac), "ip": v.ip, "fw": b.fw, "eps": eps, "hw": hw },
     })
 }
 

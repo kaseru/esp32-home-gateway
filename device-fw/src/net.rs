@@ -2,7 +2,7 @@
 //!
 //! - Not connected: hello every 2 s, to the gateway's last address or by broadcast.
 //! - Connected: state on every local change (sent again up to 3 times, 300 ms apart, until acknowledged) and of every
-//!   endpoint every 30 s; commands are carried out once and answered with a result then a state.
+//!   endpoint, with the hardware status, every 30 s; commands are carried out once and answered with a result then a state.
 //! - Three messages in a row without an answer: the gateway is gone, start a new session with a hello.
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
@@ -12,6 +12,7 @@ use log::{info, warn};
 use zgw_core::devcfg::Cfg;
 use zgw_core::wdev::*;
 
+use crate::hw::Sensor;
 use crate::io::Ios;
 use crate::now_ms;
 use crate::store::Store;
@@ -31,6 +32,7 @@ struct Pending {
 pub struct Net {
     sock: UdpSocket,
     link: BoardLink,
+    hw: Sensor,
     model: String,
     eps: Vec<EpInfo>,
     fixed: Option<SocketAddr>,
@@ -61,6 +63,7 @@ impl Net {
         Self {
             sock,
             link: BoardLink::new(crate::sta_mac(), key, session()),
+            hw: Sensor::new(),
             model: cfg.model.clone().unwrap_or_else(|| format!("{}-DEV", crate::chip())),
             eps: cfg.ep_infos(),
             fixed,
@@ -102,12 +105,12 @@ impl Net {
         self.next_hello = 0;
     }
 
-    fn send_state(&mut self, ios: &Ios, eps: &[u8], now: u64) {
+    fn send_state(&mut self, ios: &Ios, eps: &[u8], hw: Option<Hw>, now: u64) {
         let st: Vec<EpState> = eps.iter().filter_map(|&e| ios.state(e)).collect();
-        if st.is_empty() {
+        if st.is_empty() && hw.is_none() {
             return;
         }
-        let (n, data) = self.link.state(&st);
+        let (n, data) = self.link.state(&st, hw);
         self.send(&data);
         self.pending = Some(Pending { n, data, left: RESENDS, at: now + RESEND_MS });
     }
@@ -155,10 +158,11 @@ impl Net {
                 self.next_beat = now + HEARTBEAT_MS;
                 self.queued.clear();
                 let all: Vec<u8> = self.eps.iter().map(|e| e.ep).collect();
-                self.send_state(ios, &all, now);
+                let hw = self.hw.read();
+                self.send_state(ios, &all, Some(hw), now);
             } else if !self.queued.is_empty() {
                 let eps = std::mem::take(&mut self.queued);
-                self.send_state(ios, &eps, now);
+                self.send_state(ios, &eps, None, now);
             }
         }
         if now >= self.next_persist {

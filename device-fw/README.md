@@ -13,7 +13,8 @@ tools/build.sh c3          # or c6, s3  ->  build/zgw_device-c3.bin
 tools/flash.sh c3          # over USB, PORT=/dev/ttyACM0 by default; ERASE=1 also wipes saved settings
 ```
 
-The image is a single file flashed at `0x0`, so the ESP web flasher or `esptool.py write_flash 0x0 …` work too.
+`tools/flash.sh` keeps the saved WiFi, pins and gateway key. For a new board, the single file `zgw_device-<chip>.bin`
+flashed at `0x0` (ESP web flasher, `esptool.py write_flash 0x0 …`) works too, but it wipes those settings.
 
 ## First start
 
@@ -43,5 +44,8 @@ gateway 192.168.1.2    optional: gateway address, when broadcast does not reach 
 
 The default, `switch 8 low btn=9`, suits a bare ESP32-C3 SuperMini: the blue LED on GPIO 8 acts as the relay and the
 BOOT button toggles it.
+
+The board also reports its chip temperature, WiFi signal, free RAM, uptime and last boot reason every 30 s; they show in
+the device's details on the gateway web.
 
 Relay states are kept in flash and restored after a power cut.

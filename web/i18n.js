@@ -821,6 +821,10 @@ const VI = {
   // Wi-Fi devices
   'Wi-Fi device': 'Thiết bị Wi-Fi',
   'Wi-Fi devices': 'Thiết bị Wi-Fi',
+  'Board hardware': 'Phần cứng của mạch',
+  'WiFi signal': 'Sóng WiFi',
+  'Last boot: {why}': 'Khởi động do: {why}',
+  'The board last restarted because its supply voltage dropped. Use a stronger 5 V supply or a shorter cable.': 'Lần gần nhất mạch khởi động lại do sụt nguồn. Hãy dùng nguồn 5V khoẻ hơn hoặc dây ngắn hơn.',
   'Zigbee devices': 'Thiết bị Zigbee',
   'Zigbee and Wi-Fi devices paired with the gateway': 'Thiết bị Zigbee và Wi-Fi đã ghép với gateway',
   'Pair a Zigbee or Wi-Fi device on the Devices page; its switches and readings show up here.': 'Ghép thiết bị Zigbee hoặc Wi-Fi ở trang Thiết bị; công tắc và số đo của nó sẽ hiện ở đây.',

@@ -34,6 +34,8 @@ const NAME_MAX: usize = zgw_core::device::NAME_MAX;
 struct Live {
     addr: Option<SocketAddr>,
     states: Vec<EpState>,
+    /// Hardware status from the last heartbeat that had one
+    hw: Option<Hw>,
     /// Online as last reported to the web
     was_online: bool,
     /// Accepted at this time: hellos without a valid tag still get the key for a while
@@ -228,8 +230,12 @@ fn on_datagram(d: &[u8], from: SocketAddr) {
                         let n = s.links[i].next_n();
                         out.push((from, Msg::Welcome { s: h.s, n, key: None }.to_json(), Some(key)));
                     }
-                    Msg::State { s: sess, n: their, st, .. } => {
+                    Msg::State { s: sess, n: their, st, hw, .. } => {
                         let live = &mut s.live[i];
+                        if hw.is_some() && live.hw != hw {
+                            live.hw = hw;
+                            devices = true;
+                        }
                         for x in &st {
                             if !s.boards[i].eps.iter().any(|e| e.ep == x.ep) {
                                 continue;
@@ -420,6 +426,7 @@ pub struct View {
     pub ip: Option<String>,
     pub seen_us: i64,
     pub states: Vec<EpState>,
+    pub hw: Option<Hw>,
 }
 
 impl View {
@@ -452,6 +459,7 @@ pub fn snapshot() -> Vec<View> {
             ip: s.live[i].addr.map(|a| a.ip().to_string()),
             seen_us: s.links[i].seen_us,
             states: s.live[i].states.clone(),
+            hw: s.live[i].hw.clone(),
         })
         .collect()
 }
