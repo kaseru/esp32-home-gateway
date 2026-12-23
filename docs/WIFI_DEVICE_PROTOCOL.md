@@ -150,5 +150,6 @@ hellos it can be added again.
 - Check the tag on the received bytes, drop replays (`n` not higher than the last accepted).
 - Carry out a command once per `c`, answer every copy.
 - Send state on local changes and every 30 s; resend until acked.
-- Turn WiFi power saving off, or commands can take a second or more to arrive.
+- Use light WiFi power saving (`WIFI_PS_MIN_MODEM`): commands take about 0.1 s longer, but the chip runs far cooler
+  (an ESP32-C3 went from 53 °C to 34 °C). Deeper saving (`WIFI_PS_MAX_MODEM`) can delay commands by a second or more.
 - Restore relay states after a power cut if that suits the load.

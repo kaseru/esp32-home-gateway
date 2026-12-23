@@ -100,8 +100,8 @@ fn main() {
     wifi.set_configuration(&Configuration::Client(client)).expect("WiFi config");
     wifi.start().expect("WiFi start");
     limit_tx_power();
-    // No power save: with modem sleep a command can take over a second to arrive
-    unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_NONE) };
+    // Light power save: the radio sleeps between router beacons (about 0.1 s), which keeps the chip much cooler
+    unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM) };
     let _ = wifi.connect();
     info!(target: TAG, "Connecting to WiFi “{ssid}”");
 
