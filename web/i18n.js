@@ -1,4 +1,4 @@
-/* Zigbee Gateway – UI translations (English / Vietnamese).
+/* Home Gateway – UI translations (English / Vietnamese).
    English is the source language: app.js writes every UI string in English and wraps it in t('…').
    VI maps each English string to Vietnamese; a missing entry falls back to the English text.
    Placeholders like {n} are filled from the params object. Loaded before app.js. */
@@ -110,7 +110,7 @@ const VI = {
   'No partition available for the update': 'Không tìm thấy phân vùng để cập nhật',
   'Not an ESP32 firmware file (app .bin)': 'Không phải file firmware ESP32 (.bin của app)',
   'Firmware is for a different chip': 'Firmware dành cho chip khác',
-  'File is not Zigbee Gateway firmware': 'File không phải firmware Zigbee Gateway',
+  'File is not Home Gateway firmware': 'File không phải firmware Home Gateway',
   'Update not started': 'Chưa bắt đầu cập nhật',
   'Corrupted firmware file (checksum mismatch)': 'File firmware hỏng (sai checksum)',
   'Connection lost while receiving firmware': 'Mất kết nối khi đang nhận firmware',

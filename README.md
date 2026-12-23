@@ -1,7 +1,8 @@
-# Zigbee Gateway on ESP32-C6
+# Home Gateway on ESP32
 
-A standalone Zigbee gateway running on an ESP32-C6 board: forms its own network, pairs and controls devices (mostly
-Tuya), with a web UI served directly from the board. Detailed plan: [plans/ZIGBEE_GATEWAY_PLAN.md](plans/ZIGBEE_GATEWAY_PLAN.md).
+A standalone smart home gateway running on an ESP32 board (main target: ESP32-C6): forms its own Zigbee network, pairs
+and controls Zigbee devices (mostly Tuya) and self-made Wi-Fi boards ([device-fw](device-fw/README.md)), with a web UI
+served directly from the board. Detailed plan: [plans/ZIGBEE_GATEWAY_PLAN.md](plans/ZIGBEE_GATEWAY_PLAN.md).
 
 ## Versions in use
 
@@ -46,7 +47,7 @@ Read logs and run console commands (resets the board, reads the log for N second
 After the first cable flash, later updates can be flashed over WiFi, no cable needed:
 
 ```bash
-firmware-rs/tools/build.sh && python3 tools/ota_upload.py   # sends to zgw.local by default, add --host <IP> if needed
+firmware-rs/tools/build.sh && python3 tools/ota_upload.py   # sends to hgw.local by default, add --host <IP> if needed
 ```
 
 Or on the web: **Settings → System → Firmware update**, choose `firmware-rs/build/zigbee_gateway.bin`. The script takes
@@ -67,7 +68,7 @@ Zigbee network.
    address). Zigbee is paused meanwhile, because the setup access point and Zigbee cannot run at the same time on this chip.
 2. Connect your phone to `ZGW-xxxx`; the setup page opens automatically (if not, open `http://192.168.4.1`).
 3. Set the admin password (8–64 characters), choose the home WiFi (2.4 GHz WiFi only), enter the WiFi password.
-4. Switch the phone back to the home WiFi and open `http://zgw.local` (or the IP shown in the last step). 2 minutes
+4. Switch the phone back to the home WiFi and open `http://hgw.local` (or the IP shown in the last step). 2 minutes
    later `ZGW-xxxx` turns off and Zigbee starts.
 
 If the home WiFi is lost for more than 5 minutes, the gateway restarts back into step 1. Forgot the web password: type
@@ -152,7 +153,7 @@ signal, data as hex. Use it to see what a new device sends before writing a deco
 
 - `firmware-rs/`: firmware (Rust on ESP-IDF).
   - `src/zigbee.rs`: Zigbee Coordinator (forms the network, keeps it across restarts); `src/chan.rs`: channel moves.
-  - `src/wifi.rs`: home WiFi, setup WiFi, mDNS `zgw.local`; `src/captive_dns.rs`: DNS so the setup page opens automatically.
+  - `src/wifi.rs`: home WiFi, setup WiFi, mDNS `hgw.local`; `src/captive_dns.rs`: DNS so the setup page opens automatically.
   - `src/web.rs`, `src/httpd.rs`: HTTP API, WebSocket, serves the web pages; `src/auth.rs`: web password, login sessions, API keys.
   - `src/api.rs`: API for other controllers (`/api/v1`, see `docs/API.md`).
   - `src/devices.rs`: device list (stored in flash) and signal map (Mgmt_Lqi).

@@ -3,7 +3,7 @@
 docs/WIFI_DEVICE_PROTOCOL.md. Reference implementation for board firmware, and a test tool.
 
 Run:   python3 tools/fake_wifi_device.py                      # finds the gateway by broadcast
-       python3 tools/fake_wifi_device.py --host zgw.local --eps switch,switch,contact
+       python3 tools/fake_wifi_device.py --host hgw.local --eps switch,switch,contact
        python3 tools/fake_wifi_device.py --dry-run            # no network: print the packets it would send
 
 Then press "Add Wi-Fi device" on the gateway web and accept the board.

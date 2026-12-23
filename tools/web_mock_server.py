@@ -63,7 +63,7 @@ def set_scenario(name):
                 "ssid": "" if name == "setup" else "MyHome-2.4G",
                 "ip": "" if name in ("setup", "wififail") else "192.168.1.57",
                 "rssi": -52, "bssid": "a8:02:db:24:45:03", "channel": 3, "roams": 1, "connected_s": 5420,
-                "hostname": "zgw",
+                "hostname": "hgw",
                 "error": "Wrong WiFi password" if name == "wififail" else "",
                 "ap": {"active": name in ("setup", "wififail"), "ssid": "ZGW-5B74", "ip": "192.168.4.1"},
             },
@@ -636,7 +636,7 @@ class Handler(SimpleHTTPRequestHandler):
         if len(head) < 256 or head[0] != 0xE9:
             return self._json(400, {"error": "Not an ESP32 firmware file (app .bin)"})
         if head[80:112].split(b"\0")[0] != b"zigbee_gateway":
-            return self._json(400, {"error": "File is not Zigbee Gateway firmware"})
+            return self._json(400, {"error": "File is not Home Gateway firmware"})
         time.sleep(1)
         fw = STATE["fw"]
         fw["version"] = head[48:80].split(b"\0")[0].decode(errors="replace")

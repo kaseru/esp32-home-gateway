@@ -25,7 +25,9 @@ use crate::nvs::Nvs;
 use crate::util::{cstr, mac_str, now_us, read_mac, timer};
 
 const TAG: &str = "WIFI";
-pub const HOSTNAME: &str = "zgw";
+pub const HOSTNAME: &str = "hgw";
+/// Name used before the project was renamed; still answered over mDNS for clients that have it saved (wall panels).
+const OLD_HOSTNAME: &std::ffi::CStr = c"zgw";
 const NS: &str = "wifi";
 const SETUP_AFTER: Duration = Duration::from_secs(5 * 60);
 const AP_OFF_AFTER: Duration = Duration::from_secs(120);
@@ -99,6 +101,7 @@ static ST: Mutex<Status> = Mutex::new(Status {
 static PASS: Mutex<String> = Mutex::new(String::new());
 static FAILS: AtomicI32 = AtomicI32::new(0);
 static SCANNING: AtomicBool = AtomicBool::new(false);
+static MDNS_UP: AtomicBool = AtomicBool::new(false);
 static SETUP_MODE: AtomicBool = AtomicBool::new(false);
 /// Access point currently locked onto and remaining attempts (> 0: locked)
 static ROAM: Mutex<([u8; 6], i32)> = Mutex::new(([0; 6], 0));
@@ -321,6 +324,9 @@ unsafe extern "C" fn on_event(_arg: *mut c_void, base: sys::esp_event_base_t, id
         if let Some(ap) = &ap {
             info!(target: TAG, "Access point {}, channel {}, signal {} dBm", mac_str(&ap.bssid), ap.primary, ap.rssi);
         }
+        if MDNS_UP.load(Ordering::SeqCst) {
+            crate::sched::after(0, announce_old_name); // waits for the mDNS task, so not in the event task
+        }
         ROAM.lock().unwrap().1 = 0; // joined: on the next disconnect any access point may be chosen again
         if ap_active {
             let _ = t.ap_off.cancel();
@@ -399,15 +405,34 @@ pub fn start(modem: Modem) {
         let _ = timers().fallback.after(SETUP_AFTER);
     }
 
-    // mDNS: open http://zgw.local on the home network
+    // mDNS: open http://hgw.local on the home network
     unsafe {
         if sys::mdns_init() == sys::ESP_OK {
             sys::mdns_hostname_set(host.as_ptr());
-            sys::mdns_instance_name_set(c"Zigbee Gateway".as_ptr());
+            sys::mdns_instance_name_set(c"Home Gateway".as_ptr());
             sys::mdns_service_add(std::ptr::null(), c"_http".as_ptr(), c"_tcp".as_ptr(), 80, std::ptr::null_mut(), 0);
+            MDNS_UP.store(true, Ordering::SeqCst);
+            announce_old_name(); // the address may have come before mDNS was up
         } else {
             warn!(target: TAG, "Failed to start mDNS");
         }
+    }
+}
+
+/// Keep http://zgw.local pointing at the current home WiFi address.
+fn announce_old_name() {
+    let Ok(ip) = ST.lock().unwrap().ip.parse::<std::net::Ipv4Addr>() else { return };
+    let mut a = sys::mdns_ip_addr_t::default(); // address type 0 = IPv4
+    a.addr.u_addr.ip4.addr = u32::from(ip).to_be();
+    let e = unsafe {
+        if sys::mdns_hostname_exists(OLD_HOSTNAME.as_ptr()) {
+            sys::mdns_delegate_hostname_set_address(OLD_HOSTNAME.as_ptr(), &a)
+        } else {
+            sys::mdns_delegate_hostname_add(OLD_HOSTNAME.as_ptr(), &a)
+        }
+    };
+    if e != sys::ESP_OK {
+        warn!(target: TAG, "Could not announce the old name: {}", crate::util::err_name(e));
     }
 }
 

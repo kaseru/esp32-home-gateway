@@ -105,7 +105,7 @@ fn check_header(head: &[u8]) -> Result<(), String> {
     let d: sys::esp_app_desc_t = unsafe { std::ptr::read_unaligned(head[off..].as_ptr() as *const _) };
     let me = unsafe { &*sys::esp_app_get_description() };
     if d.magic_word != sys::ESP_APP_DESC_MAGIC_WORD || cstr(&d.project_name) != cstr(&me.project_name) {
-        return Err("File is not Zigbee Gateway firmware".into());
+        return Err("File is not Home Gateway firmware".into());
     }
     info!(target: TAG, "New firmware: version {}, build {} {}", cstr(&d.version), cstr(&d.date), cstr(&d.time));
     Ok(())

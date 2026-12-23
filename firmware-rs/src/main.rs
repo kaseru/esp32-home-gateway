@@ -1,4 +1,4 @@
-//! Zigbee Gateway on ESP32-C6.
+//! Home Gateway on ESP32-C6.
 //!
 //! Pure logic (ZCL decoding, NVS storage format, measurements…) lives in the `zgw-core` crate, tested on the host.
 //! This crate is the part that calls ESP-IDF and the Zigbee C library.
@@ -47,7 +47,7 @@ fn main() {
     let app = unsafe { &*sys::esp_app_get_description() };
     info!(
         target: TAG,
-        "Zigbee Gateway version {} (build {} {}, Rust build)",
+        "Home Gateway version {} (build {} {}, Rust build)",
         cstr(&app.version),
         cstr(&app.date),
         cstr(&app.time)

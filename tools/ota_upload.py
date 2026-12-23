@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Flash firmware to the gateway over WiFi (no USB cable needed).
 
-    python3 tools/ota_upload.py                      # flash firmware-rs/build/zigbee_gateway.bin to zgw.local
+    python3 tools/ota_upload.py                      # flash firmware-rs/build/zigbee_gateway.bin to hgw.local
     python3 tools/ota_upload.py --host 192.168.1.23  # specify the gateway address
     python3 tools/ota_upload.py --file other.bin
 
@@ -63,8 +63,8 @@ def upload(host, path, cookie):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Flash firmware to the Zigbee Gateway over WiFi")
-    ap.add_argument("--host", default="zgw.local", help="gateway address (default zgw.local)")
+    ap = argparse.ArgumentParser(description="Flash firmware to the Home Gateway over WiFi")
+    ap.add_argument("--host", default="hgw.local", help="gateway address (default hgw.local)")
     ap.add_argument("--file", default=DEFAULT_BIN, help=".bin file (default firmware-rs/build/zigbee_gateway.bin)")
     a = ap.parse_args()
 

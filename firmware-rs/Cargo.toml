@@ -5,7 +5,7 @@ name = "zigbee_gateway"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
-description = "Standalone Zigbee gateway on ESP32-C6, controlled via the web"
+description = "Standalone smart home gateway (Zigbee and Wi-Fi devices) on ESP32, controlled via the web"
 publish = false
 
 [[bin]]

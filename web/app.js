@@ -1,4 +1,4 @@
-/* Zigbee Gateway – web UI embedded in the firmware. Plain JS, no libraries. UI strings are English, wrapped in t() (see i18n.js). */
+/* Home Gateway – web UI embedded in the firmware. Plain JS, no libraries. UI strings are English, wrapped in t() (see i18n.js). */
 'use strict';
 
 /* ---------- Icon (Lucide, ISC) ---------- */
@@ -576,7 +576,7 @@ async function waitWifi(ssid, timeoutMs = 30000) {
 
 /* ---------- First-time setup ---------- */
 function soloBrand() {
-  return `<div class="brand"><span class="brand-mark">${ic('tower', 'icon-20')}</span><span>Zigbee Gateway</span></div>`;
+  return `<div class="brand"><span class="brand-mark">${ic('tower', 'icon-20')}</span><span>Home Gateway</span></div>`;
 }
 // EN / VI language switch
 function langSwitch() {
@@ -790,7 +790,7 @@ function renderApp() {
     <nav class="tabbar" aria-label="${t('Navigation')}">${Object.entries(ROUTES).map(([k, r]) =>
       `<a class="tab" href="#/${k}" ${S.route === k ? 'aria-current="page"' : ''}>${ic(r.icon, 'icon-20')}<span>${t(r.label)}</span></a>`).join('')}</nav>
   </div>`;
-  document.title = `${t(ROUTES[S.route].label)} – Zigbee Gateway`;
+  document.title = `${t(ROUTES[S.route].label)} – Home Gateway`;
   drawMap();
 }
 

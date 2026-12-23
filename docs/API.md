@@ -4,7 +4,7 @@ This API lets another device on the home network, such as a wall panel or anothe
 Wi-Fi devices on the gateway, read their state, receive changes live and send commands. It cannot change WiFi, the password,
 pairing or the firmware.
 
-Base URL: `http://zgw.local/api/v1` (or the gateway IP). Plain HTTP and JSON (UTF-8).
+Base URL: `http://hgw.local/api/v1` (or the gateway IP). Plain HTTP and JSON (UTF-8).
 
 ## Auth
 
@@ -100,7 +100,7 @@ Read only, for showing the gateway's health on a dashboard. Ask it when the user
             "cpu_pct": 3.4, "temp_c": 41.5, "tasks": [{"name": "wifi", "pct": 1.9}],
             "flash_size": 16777216, "app_size": 1549296, "app_partition_size": 4194304, "nvs_used": 118, "nvs_total": 4032},
  "wifi": {"state": "connected", "ssid": "Home", "ip": "192.168.1.23", "rssi": -52, "bssid": "…", "channel": 6,
-          "roams": 0, "connected_s": 93700, "hostname": "zgw"},
+          "roams": 0, "connected_s": 93700, "hostname": "hgw"},
  "zigbee": {"state": "running", "channel": 25, "pan_id": 12922, "ext_pan_id": "…", "short_addr": 0,
             "permit_join_s": 0, "tx_power_dbm": 20, "devices": 3, "devices_offline": 0},
  "wifi_devices": {"devices": 2, "devices_offline": 0}}
@@ -120,7 +120,7 @@ Fields may be added later; ignore the ones you do not know.
 
 ## Live events: `GET /api/v1/events` (WebSocket)
 
-Open a WebSocket to `ws://zgw.local/api/v1/events` with the same `Authorization` header, or with `?key=`. The gateway
+Open a WebSocket to `ws://hgw.local/api/v1/events` with the same `Authorization` header, or with `?key=`. The gateway
 answers the handshake first and checks the key afterwards, so a bad key shows up as a connection that closes right
 away. Check the key with `GET /api/v1/things` first.
 
@@ -152,9 +152,9 @@ up to 30 s). The new `snapshot` brings the client fully up to date.
 
 ```bash
 KEY=zgw_...   # from Settings → API keys
-curl -H "Authorization: Bearer $KEY" http://zgw.local/api/v1/things
-curl -X POST -H "Authorization: Bearer $KEY" -d '{"cmd":"toggle"}' http://zgw.local/api/v1/things/a4c1381122334401-1/command
-websocat -H "Authorization: Bearer $KEY" ws://zgw.local/api/v1/events
+curl -H "Authorization: Bearer $KEY" http://hgw.local/api/v1/things
+curl -X POST -H "Authorization: Bearer $KEY" -d '{"cmd":"toggle"}' http://hgw.local/api/v1/things/a4c1381122334401-1/command
+websocat -H "Authorization: Bearer $KEY" ws://hgw.local/api/v1/events
 ```
 
 Without the board: `python3 tools/web_mock_server.py --port 8080 --scenario mesh` serves the same API at
