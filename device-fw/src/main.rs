@@ -50,6 +50,17 @@ pub fn boot_pin() -> u8 {
     }
 }
 
+/// Lower the C3's WiFi power to 8.5 dBm; call after WiFi has started. At full power the small antenna on C3 Mini boards
+/// distorts the signal, and phones and routers often cannot see the board.
+pub fn limit_tx_power() {
+    if chip() == "ESP32C3" {
+        let e = unsafe { sys::esp_wifi_set_max_tx_power(34) }; // unit: 0.25 dBm
+        if e != sys::ESP_OK {
+            warn!(target: TAG, "Setting the WiFi power failed: {e}");
+        }
+    }
+}
+
 pub fn restart_soon(ms: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(ms));
@@ -87,6 +98,7 @@ fn main() {
     };
     wifi.set_configuration(&Configuration::Client(client)).expect("WiFi config");
     wifi.start().expect("WiFi start");
+    limit_tx_power();
     // No power save: with modem sleep a command can take over a second to arrive
     unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_NONE) };
     let _ = wifi.connect();

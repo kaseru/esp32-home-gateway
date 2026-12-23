@@ -158,6 +158,7 @@ pub fn run(modem: Modem, sysloop: EspSystemEventLoop, part: EspDefaultNvsPartiti
     };
     wifi.set_configuration(&Configuration::Mixed(ClientConfiguration::default(), ap)).expect("WiFi config");
     wifi.start().expect("WiFi start");
+    crate::limit_tx_power();
     let nets = Arc::new(scan(&mut wifi));
     info!(target: TAG, "Setup mode: join WiFi “{ap_name}”, open http://192.168.4.1 ({} networks found)", nets.len());
 
