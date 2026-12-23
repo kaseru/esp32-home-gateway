@@ -113,6 +113,7 @@ Read only, for showing the gateway's health on a dashboard. Ask it when the user
 | `system.cpu_pct`, `temp_c` | CPU load (%) and chip temperature (°C) over the last few seconds; `null` until measured |
 | `system.tasks` | Busiest tasks, CPU % each |
 | `wifi.rssi`, `connected_s` | Signal (dBm) and seconds since the WiFi connected (`-1` = not connected) |
+| `zigbee.state` | `running`, `starting`, `off` (WiFi setup in progress), `error`, `unsupported` (this chip has no Zigbee radio) |
 | `zigbee.permit_join_s` | Seconds left while pairing is open, `0` = closed |
 | `zigbee.devices`, `devices_offline` | Paired devices, and how many stopped answering |
 | `wifi_devices.devices`, `devices_offline` | Paired Wi-Fi devices, and how many have not been heard from for 90 s |

@@ -1,7 +1,9 @@
-//! Home Gateway on ESP32-C6.
+//! Home Gateway on ESP32 chips. Zigbee needs a chip with that radio (C6, C5); the others handle Wi-Fi devices only.
 //!
 //! Pure logic (ZCL decoding, NVS storage format, measurements…) lives in the `zgw-core` crate, tested on the host.
 //! This crate is the part that calls ESP-IDF and the Zigbee C library.
+
+#![cfg_attr(not(esp_idf_zb_enabled), allow(dead_code))] // Zigbee code that never runs on chips without the radio
 
 mod api;
 mod app_desc;
@@ -20,7 +22,12 @@ mod util;
 mod web;
 mod wdev;
 mod wifi;
+#[cfg(esp_idf_zb_enabled)]
 mod zigbee;
+#[cfg(not(esp_idf_zb_enabled))]
+#[path = "zigbee_none.rs"]
+mod zigbee;
+mod zigbee_types;
 
 use esp_idf_svc::hal::peripherals::Peripherals;
 use esp_idf_svc::sys;
@@ -66,6 +73,10 @@ fn main() {
     wdev::start(); // after the web server: its events go to the web
     console::start();
 
+    if cfg!(not(esp_idf_zb_enabled)) {
+        info!(target: TAG, "This chip has no Zigbee radio: Wi-Fi devices only");
+        return;
+    }
     // While Zigbee runs, phones cannot join the setup WiFi, so start it only after WiFi setup is done
     wifi::wait_setup_done();
     zigbee::start();

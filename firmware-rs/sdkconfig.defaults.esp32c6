@@ -1,0 +1,9 @@
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# WiFi and Zigbee share the radio
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# Zigbee: Coordinator/Router, on-chip radio
+CONFIG_ZB_ENABLED=y
+CONFIG_ZB_ZCZR=y
+CONFIG_ZB_RADIO_NATIVE=y

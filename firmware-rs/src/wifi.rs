@@ -389,6 +389,7 @@ pub fn start(modem: Modem) {
     }
     crate::util::spawn(c"wifi_roam", 3072, 3, roam_task);
     unsafe {
+        #[cfg(esp_idf_zb_enabled)]
         sys::esp_coex_wifi_i154_enable();
         sys::esp!(sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM)).unwrap();
     }
@@ -399,7 +400,7 @@ pub fn start(modem: Modem) {
         info!(target: TAG, "Connecting to home WiFi \"{ssid}\"");
     }
     if setup {
-        info!(target: TAG, "Setup mode: Zigbee paused until home WiFi is joined");
+        info!(target: TAG, "Setup mode{}", if cfg!(esp_idf_zb_enabled) { ": Zigbee paused until home WiFi is joined" } else { "" });
         ap_start();
     } else {
         let _ = timers().fallback.after(SETUP_AFTER);

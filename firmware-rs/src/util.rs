@@ -59,11 +59,27 @@ extern "C" {
     fn esp_chip_info(out: *mut ChipInfo);
 }
 
+const CHIP: &str = if cfg!(esp32) {
+    "ESP32"
+} else if cfg!(esp32s2) {
+    "ESP32-S2"
+} else if cfg!(esp32s3) {
+    "ESP32-S3"
+} else if cfg!(esp32c3) {
+    "ESP32-C3"
+} else if cfg!(esp32c5) {
+    "ESP32-C5"
+} else if cfg!(esp32c6) {
+    "ESP32-C6"
+} else {
+    "ESP32-?"
+};
+
 /// Chip revision in the form "ESP32-C6 rev v0.2".
 pub fn chip_desc() -> String {
     let mut c = ChipInfo { model: 0, features: 0, revision: 0, cores: 0 };
     unsafe { esp_chip_info(&mut c) };
-    format!("ESP32-C6 rev v{}.{}", c.revision / 100, c.revision % 100)
+    format!("{CHIP} rev v{}.{}", c.revision / 100, c.revision % 100)
 }
 
 pub fn reset_reason() -> (u32, &'static str) {

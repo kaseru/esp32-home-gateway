@@ -1,16 +1,14 @@
 //! Measures CPU % and chip temperature every 5 seconds.
 //! - CPU: FreeRTOS records each task's run time. The share of the 5 seconds spent in the IDLE task is idle CPU time.
-//! - Temperature: the ESP32-C6 internal temperature sensor (chip core temperature, usually 10–20 °C above room temperature).
+//! - Temperature (all chips but the classic ESP32): the internal temperature sensor (chip core temperature, usually 10–20 °C above room temperature).
 
 use std::sync::Mutex;
 use std::time::Duration;
 
 use esp_idf_svc::sys;
-use log::warn;
 
 use crate::util::cstr_ptr;
 
-const TAG: &str = "HW_MON";
 pub const TOP_TASKS: usize = 6;
 
 #[derive(Clone, Default)]
@@ -26,24 +24,53 @@ pub fn get() -> Stats {
     STATS.lock().unwrap().clone().unwrap_or_default()
 }
 
+#[cfg(not(esp32))]
 struct Tsens(sys::temperature_sensor_handle_t);
+#[cfg(not(esp32))]
 unsafe impl Send for Tsens {}
 
-pub fn start() {
-    let mut h: sys::temperature_sensor_handle_t = std::ptr::null_mut();
-    let cfg = sys::temperature_sensor_config_t {
-        range_min: -10,
-        range_max: 80,
-        clk_src: sys::soc_periph_temperature_sensor_clk_src_t_TEMPERATURE_SENSOR_CLK_SRC_DEFAULT,
-        ..Default::default()
-    };
-    let ok = unsafe { sys::temperature_sensor_install(&cfg, &mut h) } == sys::ESP_OK
-        && unsafe { sys::temperature_sensor_enable(h) } == sys::ESP_OK;
-    if !ok {
-        warn!(target: TAG, "Could not enable the chip temperature sensor");
-        h = std::ptr::null_mut();
+#[cfg(not(esp32))]
+impl Tsens {
+    fn new() -> Self {
+        let mut h: sys::temperature_sensor_handle_t = std::ptr::null_mut();
+        let cfg = sys::temperature_sensor_config_t {
+            range_min: -10,
+            range_max: 80,
+            clk_src: sys::soc_periph_temperature_sensor_clk_src_t_TEMPERATURE_SENSOR_CLK_SRC_DEFAULT,
+            ..Default::default()
+        };
+        let ok = unsafe { sys::temperature_sensor_install(&cfg, &mut h) } == sys::ESP_OK
+            && unsafe { sys::temperature_sensor_enable(h) } == sys::ESP_OK;
+        if !ok {
+            log::warn!(target: "HW_MON", "Could not enable the chip temperature sensor");
+            h = std::ptr::null_mut();
+        }
+        Self(h)
     }
-    let ts = Tsens(h);
+
+    fn read(&self) -> Option<f32> {
+        let mut t = 0f32;
+        (!self.0.is_null() && unsafe { sys::temperature_sensor_get_celsius(self.0, &mut t) } == sys::ESP_OK).then_some(t)
+    }
+}
+
+/// The classic ESP32 has no usable temperature sensor.
+#[cfg(esp32)]
+struct Tsens;
+
+#[cfg(esp32)]
+impl Tsens {
+    fn new() -> Self {
+        Self
+    }
+
+    fn read(&self) -> Option<f32> {
+        None
+    }
+}
+
+pub fn start() {
+    let ts = Tsens::new();
     crate::util::spawn(c"hw_mon", 3072, 2, move || {
         let ts = ts;
         let mut prev: Vec<(sys::TaskHandle_t, u32)> = Vec::new();
@@ -81,10 +108,7 @@ fn sample(ts: &Tsens, prev: &mut Vec<(sys::TaskHandle_t, u32)>) {
         delta.sort_by(|a, b| b.1.cmp(&a.1));
         st.top = delta.into_iter().take(TOP_TASKS).map(|(n, d)| (n, 100.0 * d as f32 / total as f32)).collect();
     }
-    let mut t = 0f32;
-    if !ts.0.is_null() && unsafe { sys::temperature_sensor_get_celsius(ts.0, &mut t) } == sys::ESP_OK {
-        st.temp_c = Some(t);
-    }
+    st.temp_c = ts.read();
     let mut g = STATS.lock().unwrap();
     if st.cpu_pct.is_none() {
         st.cpu_pct = g.as_ref().and_then(|s| s.cpu_pct); // first round has no previous sample to compare against

@@ -629,7 +629,7 @@ function renderSetup() {
         ${host ? `<div class="row"><dt class="muted">${t('Address')}</dt><dd><a href="${host}">${host}</a></dd></div>` : ''}
         ${ipUrl ? `<div class="row"><dt class="muted">${t('IP address')}</dt><dd><a class="mono" href="${ipUrl}">${ipUrl}</a></dd></div>` : ''}
       </div>
-      ${S.session?.ap_mode ? alertBox('info', t('Your phone is connected to the gateway’s setup WiFi. Switch your phone back to <strong>{ssid}</strong>, then open one of the addresses above. The setup WiFi turns off after 2 minutes, then Zigbee starts.', { ssid: esc(w.ssid) })) : ''}
+      ${S.session?.ap_mode ? alertBox('info', noZigbee() ? t('Your phone is connected to the gateway’s setup WiFi. Switch your phone back to <strong>{ssid}</strong>, then open one of the addresses above. The setup WiFi turns off after 2 minutes.', { ssid: esc(w.ssid) }) : t('Your phone is connected to the gateway’s setup WiFi. Switch your phone back to <strong>{ssid}</strong>, then open one of the addresses above. The setup WiFi turns off after 2 minutes, then Zigbee starts.', { ssid: esc(w.ssid) })) : ''}
       <button class="btn btn-primary btn-block" data-action="setup-finish">${t('Open the admin page')}</button>
     </div>`;
   }
@@ -718,18 +718,23 @@ async function onLogin(form) {
 function loadTabs() {
   try { return JSON.parse(localStorage.getItem('zgw-tabs')) || {}; } catch { return {}; }
 }
+// The gateway runs on a chip without a Zigbee radio (ESP32, S2, S3, C3): Wi-Fi devices only
+const noZigbee = () => S.status?.zigbee?.state === 'unsupported';
+const noZigbeeNote = () => alertBox('info', t('This board ({chip}) has no Zigbee radio, so only Wi-Fi devices can be added. For Zigbee devices, run the gateway on an ESP32-C6 or ESP32-C5 board.', { chip: esc((S.status.system?.chip || 'ESP32').split(' ')[0]) }));
 const PAGE_TABS = {
   devices: [['list', 'Devices', 'cable'], ['map', 'Signal map', 'route'], ['network', 'Zigbee network', 'tower']],
   settings: [['wifi', 'WiFi', 'wifi'], ['security', 'Security', 'shield'], ['led', 'Status light', 'lightbulb'], ['system', 'System', 'cpu']],
 };
+// The status light tab is left out on boards without an RGB LED (led: null)
+const pageTabs = (page) => PAGE_TABS[page].filter(([id]) => id !== 'led' || S.status?.led !== null);
 function curTab(page) {
-  const ids = PAGE_TABS[page].map(([id]) => id);
+  const ids = pageTabs(page).map(([id]) => id);
   return ids.includes(S.tabs[page]) ? S.tabs[page] : ids[0];
 }
 // Tab bar + the open tab's panel. counts: optional number shown next to a tab label
 function tabbed(page, panel, counts = {}) {
   const cur = curTab(page);
-  const bar = `<div class="page-tabs" role="tablist" aria-label="${t(ROUTES[page].label)}">${PAGE_TABS[page].map(([id, label, icon]) => {
+  const bar = `<div class="page-tabs" role="tablist" aria-label="${t(ROUTES[page].label)}">${pageTabs(page).map(([id, label, icon]) => {
     const on = id === cur;
     return `<button type="button" class="page-tab" role="tab" id="tab-${page}-${id}" aria-selected="${on}" aria-controls="panel-${page}" tabindex="${on ? 0 : -1}"
       data-action="page-tab" data-page="${page}" data-tab="${id}">${ic(icon)}<span>${t(label)}</span>${counts[id] != null ? `<span class="tab-count num">${counts[id]}</span>` : ''}</button>`;
@@ -857,7 +862,7 @@ function wifiRow(d) {
 const wpairLeft = () => Math.max(0, Math.ceil((S.wpairUntil - Date.now()) / 1000));
 function wpairButton() {
   const left = wpairLeft();
-  return `<button class="btn btn-outline" data-action="open-wpair">${ic('wifi')}${left ? `<span>${t('Looking')} · <span class="num" data-wcountdown>${fmtClock(left)}</span></span>` : t('Add Wi-Fi device')}</button>`;
+  return `<button class="btn ${noZigbee() ? 'btn-primary' : 'btn-outline'}" data-action="open-wpair">${ic('wifi')}${left ? `<span>${t('Looking')} · <span class="num" data-wcountdown>${fmtClock(left)}</span></span>` : t('Add Wi-Fi device')}</button>`;
 }
 // One card per connection type; a type with no devices is left out
 function deviceGroup(id, title, devs) {
@@ -870,10 +875,10 @@ function deviceGroup(id, title, devs) {
 }
 function pageDevices() {
   const z = S.status?.zigbee;
-  const headText = `<div><h1>${t('Devices')}</h1><p>${t(S.devices?.length ? 'Click a device to name it and see technical details' : 'Zigbee and Wi-Fi devices paired with the gateway')}</p></div>`;
-  const head = `<div class="page-head">${headText}${z && z.state === 'running' ? `<div class="head-btns">${wpairButton()}${pairButton()}</div>` : ''}</div>`;
+  const headText = `<div><h1>${t('Devices')}</h1><p>${t(S.devices?.length ? 'Click a device to name it and see technical details' : noZigbee() ? 'Wi-Fi devices paired with the gateway' : 'Zigbee and Wi-Fi devices paired with the gateway')}</p></div>`;
+  const head = `<div class="page-head">${headText}${z?.state === 'running' ? `<div class="head-btns">${wpairButton()}${pairButton()}</div>` : noZigbee() ? `<div class="head-btns">${wpairButton()}</div>` : ''}</div>`;
   if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
-  const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
+  const zbNote = noZigbee() ? noZigbeeNote() : z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
     ? t('Zigbee failed to start. Try restarting the gateway from Settings.') : t('Zigbee is starting, wait a few seconds…')) : '';
   if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', t('Could not load the device list: {err}', { err: esc(S.devicesError) }))}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}${t('Reload')}</button></div></div>`;
   if (!S.status || !S.devices) return head + zbNote + `<div class="card" aria-busy="true">${[0, 1, 2].map(() => `<div class="list-item"><span class="skeleton" style="width:36px;height:36px;border-radius:50%"></span><div class="grow" style="display:grid;gap:6px"><span class="skeleton" style="width:40%;height:14px"></span><span class="skeleton" style="width:25%;height:12px"></span></div></div>`).join('')}</div>`;
@@ -883,8 +888,8 @@ function pageDevices() {
     const empty = `<div class="empty">
       <div class="empty-icon">${ic('radar', 'icon-24')}</div>
       <h2>${t('No devices yet')}</h2>
-      <p>${t('Press “Pair device”, then reset the Zigbee device into pairing mode (usually hold the button for 5 seconds until the light blinks fast). Devices that join will appear here.')}</p>
-      <div class="head-btns">${wpairButton()}${pairButton()}</div>
+      <p>${noZigbee() ? t('Press “Add Wi-Fi device”, then power on the board. Devices that join will appear here.') : t('Press “Pair device”, then reset the Zigbee device into pairing mode (usually hold the button for 5 seconds until the light blinks fast). Devices that join will appear here.')}</p>
+      <div class="head-btns">${wpairButton()}${noZigbee() ? '' : pairButton()}</div>
     </div>`;
     return (permitLeft() ? head : `<div class="page-head">${headText}</div>`) + zbNote + devicesTabs(z, empty, 0);
   }
@@ -1098,7 +1103,7 @@ function pageWidgets() {
       : `<button class="btn btn-outline" data-action="arrange">${ic('arrow-up-down')}${t('Arrange')}</button>` : '';
   const head = `<div class="page-head"><div><h1>${t('Widgets')}</h1><p>${t('Control and check every device in one place')}</p></div>${tools}</div>`;
   if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
-  const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
+  const zbNote = z && z.state !== 'running' && !noZigbee() ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
     ? t('Zigbee failed to start. Try restarting the gateway from Settings.') : t('Zigbee is starting, wait a few seconds…')) : '';
   if (S.devicesError && !S.devices) return head + `<div class="stack">${alertBox('error', t('Could not load the device list: {err}', { err: esc(S.devicesError) }))}<div><button class="btn btn-outline" data-action="reload-devices">${ic('refresh')}${t('Reload')}</button></div></div>`;
   if (!S.status || !S.devices) return head + zbNote + `<div class="card" aria-busy="true">${[0, 1, 2].map(() => `<div class="list-item"><span class="skeleton" style="width:36px;height:36px;border-radius:50%"></span><div class="grow" style="display:grid;gap:6px"><span class="skeleton" style="width:40%;height:14px"></span><span class="skeleton" style="width:25%;height:12px"></span></div></div>`).join('')}</div>`;
@@ -1112,7 +1117,7 @@ function pageWidgets() {
     return head + zbNote + `<div class="empty">
       <div class="empty-icon">${ic('layout-grid', 'icon-24')}</div>
       <h2>${none ? t('No devices yet') : nHidden ? t('All widgets are hidden') : t('No widgets yet')}</h2>
-      <p>${none ? t('Pair a Zigbee or Wi-Fi device on the Devices page; its switches and readings show up here.')
+      <p>${none ? noZigbee() ? t('Add a Wi-Fi device on the Devices page; its switches and readings show up here.') : t('Pair a Zigbee or Wi-Fi device on the Devices page; its switches and readings show up here.')
         : nHidden ? t('Open a device on the Devices page and turn its widgets back on.')
         : t('Switches, shutters, sensors and plugs show up here once the gateway knows what they do.')}</p>
       <a class="btn btn-primary" href="#/devices">${ic('cable')}${t('Go to Devices')}</a>
@@ -1838,7 +1843,7 @@ function pageSettings() {
     <dl class="rows" style="margin:0">
       <div class="row"><dt>Firmware</dt><dd><span class="chip-mono">${esc(fw.version)}</span><span class="muted">build ${esc(fw.build)}</span>${fw.pending_verify ? `<span class="badge badge-warning">${t('Trial run')}</span>` : ''}</dd></div>
       <div class="row"><dt>ESP-IDF</dt><dd class="mono">${esc(fw.idf)}</dd></div>
-      <div class="row"><dt>Zigbee SDK</dt><dd class="mono">${esc(fw.zigbee)}</dd></div>
+      <div class="row"><dt>Zigbee SDK</dt><dd>${noZigbee() ? `<span class="muted">${t('Not supported on this chip')}</span>` : `<span class="mono">${esc(fw.zigbee)}</span>`}</dd></div>
       <div class="row"><dt>Chip</dt><dd>${esc(sys.chip)}</dd></div>
       <div class="row"><dt>MAC</dt><dd><span class="chip-mono">${esc(sys.mac)}</span></dd></div>
       <div class="row"><dt>${t('Uptime')}</dt><dd class="num">${fmtUptime(sys.uptime_s)}</dd></div>
@@ -2431,7 +2436,8 @@ async function onOtaFile(input) {
   const file = input.files[0] || null;
   o.file = file; o.info = null; o.error = '';
   if (file) {
-    if (file.size > 4 * 1048576) o.info = { error: t('The file is {size}, larger than the gateway’s 4 MB of free space.', { size: fmtMB(file.size) }) };
+    const max = S.status?.system?.app_partition_size || 4 * 1048576;
+    if (file.size > max) o.info = { error: t('The file is {size}, larger than the gateway’s {max} of free space.', { size: fmtMB(file.size), max: fmtMB(max) }) };
     else {
       try { o.info = await readFwInfo(file); } catch { o.info = { error: t('Could not read the file, choose it again.') }; }
       const cur = S.status?.firmware;
@@ -3075,7 +3081,7 @@ function holdMapDuringScan() {
   }
 }
 async function loadDevices() {
-  if (devLoading || S.status?.zigbee?.state !== 'running') return;
+  if (devLoading || (S.status?.zigbee?.state !== 'running' && !noZigbee())) return;
   devLoading = true;
   try {
     const r = await api('GET', '/api/devices');

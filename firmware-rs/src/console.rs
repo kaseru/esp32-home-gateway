@@ -102,6 +102,7 @@ unsafe extern "C" fn cmd_zb(_: c_int, _: *mut *mut c_char) -> c_int {
         zigbee::State::Starting => "starting",
         zigbee::State::Running => "running",
         zigbee::State::Error => "error",
+        zigbee::State::Unsupported => "not supported (this chip has no Zigbee radio)",
     };
     println!("State:       {state}");
     println!("Channel:     {}", z.channel);

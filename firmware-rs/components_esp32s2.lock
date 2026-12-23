@@ -1,0 +1,31 @@
+dependencies:
+  espressif/esp-zigbee-lib:
+    component_hash: 7ed99784797eb75ebdeb0aa50e508d9befcce63fa39c8650bb443490b89b6e45
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 2.1.1
+  espressif/mdns:
+    component_hash: 29c9a54a0ac5bc47ef6bc6fad0e25562e93e4daba858a9742b7a8e3c3077503f
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.16.1
+  idf:
+    source:
+      type: idf
+    version: 5.5.1
+direct_dependencies:
+- espressif/esp-zigbee-lib
+- espressif/mdns
+manifest_hash: d374696ae7bd84aa11b6b081e4fc7137ef878dee60982286329ff6e758f461ae
+target: esp32s2
+version: 2.0.0

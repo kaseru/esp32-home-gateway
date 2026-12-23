@@ -1,8 +1,9 @@
 # The partition table is not set here: esp-idf-sys ignores CONFIG_PARTITION_TABLE_CUSTOM,
 # tools/build.sh generates partition-table.bin from partitions.csv.
 
-# Chip and flash
-CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# Common to every chip; sdkconfig.defaults.<chip> adds the rest. Flash size: 4 MB here, the real size is written into the
+# image header by tools/build.sh (FLASH=...).
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_SPI_FLASH_SUPPORT_BOYA_CHIP=y
 
 # Stack: Rust std uses a bit more stack than C
@@ -22,17 +23,9 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_HTTPD_MAX_URI_LEN=512
 CONFIG_LWIP_MAX_SOCKETS=16
 
-# WiFi and Zigbee share the radio
-CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
-
 # Firmware update via web: roll back automatically if the new firmware does not run properly
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Per-task CPU % measurement
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
-
-# Zigbee: Coordinator/Router, on-chip radio
-CONFIG_ZB_ENABLED=y
-CONFIG_ZB_ZCZR=y
-CONFIG_ZB_RADIO_NATIVE=y

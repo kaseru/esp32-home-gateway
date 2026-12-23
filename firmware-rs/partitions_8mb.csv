@@ -1,0 +1,8 @@
+# Partition table for 8 MB flash. Same as partitions.csv (16 MB) up to ota_0, only the app partitions are smaller.
+# Name,   Type, SubType,  Offset,   Size,  Flags
+nvs,      data, nvs,      0x9000,   128K,
+otadata,  data, ota,      0x29000,  8K,
+phy_init, data, phy,      0x2b000,  4K,
+coredump, data, coredump, 0x2c000,  64K,
+ota_0,    app,  ota_0,    0x40000,  3968K,
+ota_1,    app,  ota_1,    0x420000, 3968K,

@@ -9,13 +9,33 @@ served directly from the board. Detailed plan: [plans/ZIGBEE_GATEWAY_PLAN.md](pl
 | Component | Version |
 |---|---|
 | ESP-IDF | v5.5.1 (installed at `~/esp/esp-idf`) |
-| ESP Zigbee SDK (`espressif/esp-zigbee-lib`) | 2.1.1, pinned in `firmware-rs/components_esp32c6.lock` |
+| ESP Zigbee SDK (`espressif/esp-zigbee-lib`) | 2.1.1, pinned in `firmware-rs/components_<chip>.lock` |
 | Rust | `esp` toolchain installed with `espup` |
-| Chip | ESP32-C6 QFN40 rev v0.2, 16 MB flash (Boya) |
+| Main board | ESP32-C6 QFN40 rev v0.2, 16 MB flash (Boya) |
+
+## Supported chips
+
+| Chip | Build | Zigbee devices | Wi-Fi devices | Default flash size |
+|---|---|---|---|---|
+| ESP32-C6 | `tools/build.sh` | yes | yes | 16 MB |
+| ESP32-C5 | `tools/build.sh c5` | yes | yes | 8 MB |
+| ESP32-S3 | `tools/build.sh s3` | no | yes | 4 MB |
+| ESP32-C3 | `tools/build.sh c3` | no | yes | 4 MB |
+| ESP32-S2 | `tools/build.sh s2` | no | yes | 4 MB |
+| ESP32 (classic) | `tools/build.sh esp32` | no | yes | 4 MB |
+
+Only the ESP32-C6 has been run on a real board; the other builds compile and fit the flash but are untested on hardware.
+
+- On a chip without a Zigbee radio the web page hides Zigbee pairing and says so; everything else works the same.
+- ESP32-H2 and ESP32-P4 are not supported: they have no WiFi, and the gateway is set up and controlled over WiFi.
+- Other flash sizes: `FLASH=8MB tools/build.sh c6`, and the same `FLASH=` for `tools/flash.sh` (4MB, 8MB, 16MB). The
+  Zigbee firmware needs at least 8 MB, because two copies must fit for updates over WiFi.
+- Files for chips other than the C6 go to `build/<chip>/`; flash them with `tools/flash.sh <chip>`.
 
 ## First-time setup
 
-1. Install ESP-IDF v5.5.1 into `~/esp/esp-idf` following Espressif's guide, then run `./install.sh esp32c6`.
+1. Install ESP-IDF v5.5.1 into `~/esp/esp-idf` following Espressif's guide, then run `./install.sh esp32c6`
+   (`./install.sh all` to build for the other chips too).
 2. Install the Rust `esp` toolchain with `espup`.
 3. Allow your account to open the serial port: `sudo usermod -aG dialout $USER`, then log out and back in.
    Until you can log in again, use `sudo chmod 666 /dev/ttyACM0` temporarily (lost when the board is unplugged).
@@ -30,7 +50,7 @@ host with `cd crates/zgw-core && cargo test`.
 cd firmware-rs
 tools/build.sh          # produces build/zigbee_gateway.bin (also used for OTA)
 tools/flash.sh          # USB flash: bootloader, partition table, otadata, app into ota_0
-tools/flash.sh app      # USB flash: app only
+tools/flash.sh c6 app   # USB flash: app only
 ```
 
 Plug the board into the **UART** port (CH343 chip, shows up as `/dev/ttyACM0`).
@@ -125,7 +145,7 @@ python3 tools/web_mock_server.py --port 8080 --scenario fresh   # open http://12
 ```
 
 Scenarios: `setup` (not set up), `login`, `fresh` (set up, no devices), `joined` (3 devices), `mesh` (12 devices,
-with signal map), `wififail` (wrong WiFi password). Switch with `?scenario=...` in the URL. Mock password: `12345678`.
+with signal map), `wififail` (wrong WiFi password), `nozigbee` (chip without Zigbee). Switch with `?scenario=...` in the URL. Mock password: `12345678`.
 
 ## Debugging unknown devices over WiFi
 
@@ -152,6 +172,7 @@ signal, data as hex. Use it to see what a new device sends before writing a deco
 ## Layout
 
 - `firmware-rs/`: firmware (Rust on ESP-IDF).
+  - `src/zigbee_none.rs`: takes the place of `zigbee.rs` on chips without a Zigbee radio; `src/zigbee_types.rs`: shared types.
   - `src/zigbee.rs`: Zigbee Coordinator (forms the network, keeps it across restarts); `src/chan.rs`: channel moves.
   - `src/wifi.rs`: home WiFi, setup WiFi, mDNS `hgw.local`; `src/captive_dns.rs`: DNS so the setup page opens automatically.
   - `src/web.rs`, `src/httpd.rs`: HTTP API, WebSocket, serves the web pages; `src/auth.rs`: web password, login sessions, API keys.
@@ -159,6 +180,7 @@ signal, data as hex. Use it to see what a new device sends before writing a deco
   - `src/devices.rs`: device list (stored in flash) and signal map (Mgmt_Lqi).
   - `src/ota.rs`: firmware update over the web (checks the file, writes the other app partition, rolls back on failure).
   - `src/console.rs`: debug console over UART; `src/led.rs`: status light.
+  - `tools/chip.sh`, `sdkconfig.defaults.<chip>`: settings per chip; `partitions_4mb.csv`, `partitions_8mb.csv`: smaller flash.
   - `partitions.csv`: 128K NVS (also holds Zigbee network data), 2 × 4 MB app partitions for OTA updates, coredump. The web pages are bundled in the firmware. About 7.7 MB at the end of flash is unallocated, kept in reserve.
 - `crates/zgw-core/`: pure logic shared by the firmware, tested on the host.
 - `web/`: web UI (Be Vietnam Pro font, OFL license in `web/fonts/OFL.txt`).

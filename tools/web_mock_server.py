@@ -11,6 +11,7 @@ Scenarios (--scenario):
   joined   logged in, 3 devices (1 not interviewed), pairing open
   mesh     logged in, 12-device network: routers, battery devices, weak signal, signal map, 3 Wi-Fi boards
   wififail logged in, WiFi cannot connect
+  nozigbee logged in, gateway on an ESP32-S3 (no Zigbee radio), 3 Wi-Fi boards
 Add ?scenario=<name> to any URL to switch scenario while running.
 
 Wi-Fi devices (docs/WIFI_DEVICE_PROTOCOL.md): "Add Wi-Fi device" lists 2 fake boards asking to join a few seconds
@@ -79,7 +80,7 @@ def set_scenario(name):
                 {"short_addr": 0x3C02, "ieee": "a4:c1:38:0d:77:e2:10:9c", "t": time.time() - 380},
                 {"short_addr": 0xE5B0, "ieee": "", "t": time.time() - 2900},
             ] if name == "joined" else [],
-            devices=mesh_devices(name),
+            devices=[d for d in mesh_devices("mesh") if d.get("wifi")] if name == "nozigbee" else mesh_devices(name),
             map_scanned=time.time() - 600 if name in ("mesh", "joined") else 0,
             fw={"version": "ecd719f", "build": "Dec 15 2026 19:40:12", "partition": "ota_0"},
             led={"mode": "status" if name == "mesh" else "boot", "level": "medium", "activity": name == "mesh",
@@ -447,7 +448,7 @@ def sleepers():
 def status():
     s = STATE
     left = max(0, int(round(s["permit_until"] - time.time())))
-    return {
+    v = {
         "firmware": {"version": s["fw"]["version"], "project": "zigbee_gateway", "build": s["fw"]["build"],
                      "idf": "v5.5.1", "zigbee": "v2.1.1-880a203a-a8d152dd", "build_id": "3f9a1c0e7b2d4a61",
                      "partition": s["fw"]["partition"], "pending_verify": False},
@@ -473,6 +474,12 @@ def status():
                          "devices_offline": sum(1 for d in s["devices"] if d.get("wifi") and d["offline"]),
                          "pair_left_s": max(0, int(round(s["wpair_until"] - time.time())))},
     }
+    if s["scenario"] == "nozigbee":
+        v["system"].update(chip="ESP32-S3 rev v0.2", flash_size=4194304, app_partition_size=1966080)
+        v["firmware"]["zigbee"] = ""
+        v["zigbee"].update(state="unsupported", channel=0, pan_id=0, ext_pan_id="00:00:00:00:00:00:00:00", channel_check=None)
+        v["led"] = None  # as on boards without an RGB LED
+    return v
 
 
 def system():
@@ -712,6 +719,8 @@ class Handler(SimpleHTTPRequestHandler):
             threading.Thread(target=finish, daemon=True).start()
             return self._json(202)
         if url.path == "/api/zigbee/permit":
+            if STATE["scenario"] == "nozigbee":
+                return self._json(409, {"error": "This board has no Zigbee radio, it can only add Wi-Fi devices"})
             sec = int(body.get("seconds", 0))
             via = body.get("via") if sec else None
             if via not in (None, 0) and not any(d["short_addr"] == via and d["type"] == "router" for d in STATE["devices"]):
@@ -1007,7 +1016,7 @@ class Handler(SimpleHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--scenario", default="fresh", choices=["setup", "login", "fresh", "joined", "mesh", "wififail"])
+    ap.add_argument("--scenario", default="fresh", choices=["setup", "login", "fresh", "joined", "mesh", "wififail", "nozigbee"])
     args = ap.parse_args()
     set_scenario(args.scenario)
     threading.Thread(target=traffic_loop, daemon=True).start()

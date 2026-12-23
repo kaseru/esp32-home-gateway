@@ -1,4 +1,4 @@
-//! Wrapper over the Zigbee C library (esp-zigbee-lib 2.x): start the Coordinator, handle signals, send ZCL/ZDO requests.
+//! Wrapper over the Zigbee C library (esp-zigbee-lib 2.x), for chips with a Zigbee radio (others: zigbee_none.rs): start the Coordinator, handle signals, send ZCL/ZDO requests.
 //!
 //! - Form a network on first boot, reuse the existing network afterwards (same as the C build).
 //! - Every request function (`*_req`, `read_attrs`, `bind_req`…) must be called while holding the Zigbee lock: inside a
@@ -6,7 +6,7 @@
 //! - ZDO callbacks return results via a Rust `fn(Option<T>, u32)`: None means error / device did not respond.
 
 use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use esp_idf_svc::sys;
 use esp_idf_svc::sys::zb as z;
@@ -15,6 +15,7 @@ use zgw_core::eui64;
 
 use crate::devices;
 use crate::util::{cstr_ptr, now_us};
+pub use crate::zigbee_types::*;
 
 const TAG: &str = "ZB_GW";
 /// The gateway's endpoint. Tuya and most other devices report to the coordinator's endpoint 1 by default.
@@ -25,51 +26,6 @@ const SECONDARY_CHANNEL_MASK: u32 = 0x07FF_F800;
 const RECENT_JOINS: usize = 16;
 static MANUFACTURER: &[u8] = b"\x05DG-lx\0";
 static MODEL: &[u8] = b"\x0bC6-ZGW-0001\0";
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum State {
-    /// Not started (in WiFi setup mode)
-    Off,
-    Starting,
-    Running,
-    Error,
-}
-
-impl State {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            State::Off => "off",
-            State::Starting => "starting",
-            State::Running => "running",
-            State::Error => "error",
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct Join {
-    pub short_addr: u16,
-    /// All zeros if unknown
-    pub ieee: [u8; 8],
-    pub time_us: i64,
-}
-
-#[derive(Clone)]
-pub struct Info {
-    pub state: State,
-    pub channel: u8,
-    pub pan_id: u16,
-    pub ext_pan_id: [u8; 8],
-    pub short_addr: u16,
-    pub permit_left_s: u16,
-    pub permit_total_s: u16,
-    /// Pairing opened only through this device (0x0000 = the gateway itself); None = through the whole network
-    pub permit_via: Option<u16>,
-    /// Whether the device in `permit_via` confirmed it opened pairing; None = no answer yet
-    pub permit_via_ack: Option<bool>,
-    /// Newest first
-    pub joins: Vec<Join>,
-}
 
 struct InfoState {
     info: Info,
@@ -91,19 +47,6 @@ static INFO: Mutex<InfoState> = Mutex::new(InfoState {
     },
     permit_deadline_us: 0,
 });
-static EVENT_CB: OnceLock<fn(&str)> = OnceLock::new();
-
-pub fn set_event_cb(cb: fn(&str)) {
-    let _ = EVENT_CB.set(cb);
-}
-
-/// Send a JSON event to the web.
-pub fn emit(json: &str) {
-    if let Some(cb) = EVENT_CB.get() {
-        cb(json);
-    }
-}
-
 /// Last time each (src, dst) pair was reported to the web, to keep chatty devices from flooding the WebSocket.
 static TRAFFIC_SEEN: Mutex<Vec<(u16, u16, i64)>> = Mutex::new(Vec::new());
 /// Same for delivery reports: (device, 1 delivered / 0 lost).
@@ -136,7 +79,7 @@ fn traffic(src: u16, dst: u16) {
     if src != dst {
         crate::led::activity(dst == 0);
     }
-    if EVENT_CB.get().is_none() || src == dst || dst >= 0xFFF8 {
+    if !has_event_cb() || src == dst || dst >= 0xFFF8 {
         return; // no web yet, or a broadcast
     }
     if fresh(&TRAFFIC_SEEN, src, dst) {
@@ -147,7 +90,7 @@ fn traffic(src: u16, dst: u16) {
 /// Tell the web whether a request the gateway sent reached `dst` (it acknowledged or answered it), so the map can show
 /// a tick or a cross over the device. Reported at most once per 400 ms per device and outcome.
 fn delivery(dst: u16, ok: bool) {
-    if EVENT_CB.get().is_none() || dst == 0 || dst >= 0xFFF8 {
+    if !has_event_cb() || dst == 0 || dst >= 0xFFF8 {
         return;
     }
     if fresh(&DELIVERY_SEEN, dst, ok as u16) {
@@ -268,17 +211,6 @@ pub fn move_self(channel: u8) -> bool {
     running() && (11..=26).contains(&channel) && locked(|| nwk_update_zb(0x0000, channel))
 }
 
-/// A beacon heard during an active scan: a router (or the gateway of another network) on some channel.
-#[derive(Clone, Copy)]
-pub struct Beacon {
-    pub short_addr: u16,
-    pub pan_id: u16,
-    pub ext_pan_id: [u8; 8],
-    pub channel: u8,
-    pub rssi: i8,
-    pub permit_join: bool,
-}
-
 /// Active scan: every router in range answers with a beacon. Takes the gateway off its own channel for ~0.15 s per
 /// channel scanned, so only for diagnostics (is pairing really open on that router, which routers are on which channel).
 pub fn beacons(channels: u32) -> Option<Vec<Beacon>> {
@@ -350,17 +282,6 @@ pub fn ext_pan_id() -> [u8; 8] {
 pub fn ieee_by_short(addr: u16) -> Option<[u8; 8]> {
     let mut e = z::ezb_extaddr_t::default();
     (unsafe { z::ezb_address_extended_by_short(addr, &mut e) } == z::EZB_ERR_NONE as i32).then(|| eui(&e))
-}
-
-#[derive(Clone, Copy)]
-pub struct Neighbor {
-    pub ieee: [u8; 8],
-    pub short_addr: u16,
-    /// 0 coordinator, 1 router, 2 end device
-    pub device_type: u8,
-    pub relationship: u8,
-    pub lqi: u8,
-    pub rssi: i8,
 }
 
 /// The gateway's own neighbor table (direct links, with RSSI).
@@ -446,9 +367,6 @@ pub fn read_attrs(addr: u16, ep: u8, cluster: u16, attrs: &[u16]) -> bool {
     sent(addr, unsafe { z::ezb_zcl_read_attr_cmd_req(&cmd) })
 }
 
-/// One reporting config entry: (attribute, type, min interval, max interval, reportable change).
-pub type ReportCfg = (u16, u8, u16, u16, u64);
-
 pub fn config_report(addr: u16, ep: u8, cluster: u16, recs: &[ReportCfg]) -> bool {
     let mut rec: Vec<z::ezb_zcl_config_report_record_t> = recs
         .iter()
@@ -468,23 +386,6 @@ pub fn config_report(addr: u16, ep: u8, cluster: u16, recs: &[ReportCfg]) -> boo
     cmd.payload.record_number = rec.len() as u16;
     cmd.payload.record_field = rec.as_mut_ptr();
     sent(addr, unsafe { z::ezb_zcl_config_report_cmd_req(&cmd) })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum OnOff {
-    Off = 0,
-    On = 1,
-    Toggle = 2,
-}
-
-impl OnOff {
-    pub fn name(self) -> &'static str {
-        match self {
-            OnOff::Off => "off",
-            OnOff::On => "on",
-            OnOff::Toggle => "toggle",
-        }
-    }
 }
 
 /// On/off/toggle, requesting a Default Response to know the device received it.
@@ -542,17 +443,6 @@ pub fn enroll_response(addr: u16, ep: u8) -> bool {
     sent(addr, unsafe { z::ezb_zcl_ias_zone_enroll_cmd_resp(&cmd) })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Cover {
-    Open,
-    Close,
-    Stop,
-    /// Go to this position in % open (100 = fully open); `devices::cover` turns it into `Lift`
-    Position(u8),
-    /// Go to this raw lift value, as the device counts it (ZCL: % closed)
-    Lift(u8),
-}
-
 /// Window covering command (Up/Open 0x00, Down/Close 0x01, Stop 0x02, Go To Lift Percentage 0x05).
 pub fn cover(addr: u16, ep: u8, c: Cover) -> bool {
     let mut cmd = z::ezb_zcl_window_covering_movement_cmd_t::default();
@@ -571,9 +461,6 @@ pub fn cover(addr: u16, ep: u8, c: Cover) -> bool {
 }
 
 // ---------- Sending ZDO requests (with callback) ----------
-/// Rust function receiving the result and the context number attached to the request.
-type Cb<T> = fn(Option<T>, u32);
-
 /// The device answered a ZDO request (`r` is the stack's result pointer).
 macro_rules! answered {
     ($r:expr) => {
@@ -660,9 +547,6 @@ pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
     send(addr, unsafe { z::ezb_zdo_active_ep_req(&req) }, user, free_ctx::<Vec<u8>>)
 }
 
-/// Clusters of an endpoint: (input clusters, output clusters).
-pub type Clusters = (Vec<u16>, Vec<u16>);
-
 pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_simple_desc_req_result_t, user: *mut c_void) {
         let (cb, ctx) = unpack::<Clusters>(user, answered!(r));
@@ -690,22 +574,6 @@ pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
     req.user_ctx = pack(cb, ctx, addr);
     let user = req.user_ctx;
     send(addr, unsafe { z::ezb_zdo_simple_desc_req(&req) }, user, free_ctx::<Clusters>)
-}
-
-pub struct LqiEntry {
-    pub ext_pan_id: [u8; 8],
-    pub ieee: [u8; 8],
-    pub nwk_addr: u16,
-    pub device_type: u8,
-    /// 0 parent, 1 child, 2 sibling, 3 other
-    pub relation: u8,
-    pub lqi: u8,
-}
-
-pub struct LqiRsp {
-    pub entries: u8,
-    pub start_index: u8,
-    pub list: Vec<LqiEntry>,
 }
 
 /// Mgmt_Lqi_req: request a router's neighbor table (from index `start`).
@@ -750,21 +618,6 @@ pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
     send(addr, unsafe { z::ezb_zdo_nwk_mgmt_lqi_req(&req) }, user, free_ctx::<LqiRsp>)
 }
 
-pub struct RtgEntry {
-    pub dst: u16,
-    /// 0 active, 1 discovery underway, 2 discovery failed, 3 inactive
-    pub status: u8,
-    pub next_hop: u16,
-}
-
-pub struct RtgRsp {
-    /// ZDP status: 0 success, 0x84 not supported, …
-    pub status: u8,
-    pub entries: u8,
-    pub start_index: u8,
-    pub list: Vec<RtgEntry>,
-}
-
 /// Mgmt_Rtg_req: request a router's routing table (from index `start`): for each destination, the next hop.
 pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_nwk_mgmt_rtg_req_result_t, user: *mut c_void) {
@@ -801,20 +654,6 @@ pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
 }
 
 // ---------- Receiving packets ----------
-/// Received ZCL packet (header stripped).
-pub struct Frame<'a> {
-    pub src: u16,
-    pub src_ep: u8,
-    pub cluster: u16,
-    pub fc: u8,
-    pub cmd: u8,
-    /// ZCL transaction sequence number
-    pub tsn: u8,
-    pub rssi: i8,
-    pub lqi: u8,
-    pub payload: &'a [u8],
-}
-
 unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool {
     let Some(f) = f.as_ref() else { return false };
     let Some(h) = f.header.as_ref() else { return false };
@@ -1087,12 +926,6 @@ fn zigbee_task() {
 pub fn start() {
     INFO.lock().unwrap().info.state = State::Starting;
     crate::util::spawn(c"zigbee_main", 6144, 5, zigbee_task);
-}
-
-pub enum PermitErr {
-    NotRunning,
-    Busy,
-    Failed,
 }
 
 /// Open pairing for `seconds` seconds (max 254), 0 to close. `via`: open only on this device (a router, or 0x0000 for

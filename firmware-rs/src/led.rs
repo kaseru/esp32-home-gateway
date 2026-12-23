@@ -1,4 +1,4 @@
-//! Status LED: the RGB LED (WS2812) on GPIO8 of the ESP32-C6 DevKit, driven by the RMT peripheral.
+//! Status LED: the RGB LED (WS2812) on Espressif's DevKit for each chip (GPIO8 on the C6), driven by the RMT peripheral.
 //! The colour for each moment comes from `zgw_core::led`; a small task sends it to the LED whenever it changes.
 //! Mode, brightness and the traffic blink are chosen on the web and kept in NVS (namespace "led"; the C build ignores it).
 
@@ -14,7 +14,20 @@ use crate::util::{err_name, now_us};
 
 const TAG: &str = "LED";
 const NS: &str = "led";
-const GPIO: i32 = 8;
+/// LED pin of the chip's DevKit; None on the classic ESP32, whose boards have no RGB LED.
+pub const GPIO: Option<i32> = if cfg!(esp32) {
+    None
+} else if cfg!(esp32s3) {
+    Some(48)
+} else if cfg!(esp32s2) {
+    Some(18)
+} else if cfg!(esp32c5) {
+    Some(27)
+} else {
+    Some(8)
+};
+/// RMT memory block of the chip, in symbols
+const RMT_BLOCK: usize = if cfg!(any(esp32, esp32s2)) { 64 } else { 48 };
 /// RMT clock: 10 MHz, 1 tick = 0.1 µs
 const RES_HZ: u32 = 10_000_000;
 const TICK_MS: u64 = 40;
@@ -41,12 +54,12 @@ fn symbol(high: u32, low: u32) -> sys::rmt_symbol_word_t {
 }
 
 impl Strip {
-    fn new() -> Result<Self, sys::esp_err_t> {
+    fn new(gpio: i32) -> Result<Self, sys::esp_err_t> {
         let cfg = sys::rmt_tx_channel_config_t {
-            gpio_num: GPIO,
+            gpio_num: gpio,
             clk_src: sys::soc_periph_rmt_clk_src_t_RMT_CLK_SRC_DEFAULT,
             resolution_hz: RES_HZ,
-            mem_block_symbols: 48,
+            mem_block_symbols: RMT_BLOCK as _,
             trans_queue_depth: 2,
             ..Default::default()
         };
@@ -100,15 +113,16 @@ fn load() -> Settings {
 /// Start the LED task. Call right after NVS is ready, so the boot blinks come as early as possible.
 pub fn start() {
     *CFG.lock().unwrap() = load();
-    let strip = match Strip::new() {
+    let Some(gpio) = GPIO else { return };
+    let strip = match Strip::new(gpio) {
         Ok(s) => s,
         Err(e) => {
-            warn!(target: TAG, "Could not drive the LED on GPIO{GPIO}: {}", err_name(e));
+            warn!(target: TAG, "Could not drive the LED on GPIO{gpio}: {}", err_name(e));
             return;
         }
     };
     let c = config();
-    info!(target: TAG, "Status LED on GPIO{GPIO}, mode {}, brightness {}, traffic blink {}", c.mode.as_str(), c.level.as_str(),
+    info!(target: TAG, "Status LED on GPIO{gpio}, mode {}, brightness {}, traffic blink {}", c.mode.as_str(), c.level.as_str(),
         if c.activity { "on" } else { "off" });
     let t0 = now_us();
     *T0_US.lock().unwrap() = t0;

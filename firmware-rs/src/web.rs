@@ -367,6 +367,9 @@ fn h_permit(r: &mut Req) -> R {
         }
     }
     match zigbee::permit_join(sec as u8, via) {
+        Err(zigbee::PermitErr::NotRunning) if zigbee::info().state == zigbee::State::Unsupported => {
+            err(r, 409, "This board has no Zigbee radio, it can only add Wi-Fi devices")
+        }
         Err(zigbee::PermitErr::NotRunning) => err(r, 503, "Zigbee is not ready"),
         Err(_) => err(r, 500, "Zigbee did not accept the command"),
         Ok(()) => {
@@ -1085,6 +1088,9 @@ fn h_ota(r: &mut Req) -> R {
 }
 
 fn led_json() -> Value {
+    if crate::led::GPIO.is_none() {
+        return Value::Null; // the web hides the status light settings
+    }
     let c = crate::led::config();
     json!({
         "mode": c.mode.as_str(),
