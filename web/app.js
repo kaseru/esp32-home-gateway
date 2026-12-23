@@ -846,7 +846,7 @@ function wifiRow(d) {
       <span class="sub">${esc(wifiKind(d))}${d.name && d.model ? ` · ${esc(d.model)}` : ''}</span>
       <span class="sub">${lastSeen(d)}${d.wifi.ip ? ` · <span class="num">${esc(d.wifi.ip)}</span>` : ''}</span>
     </span>
-    <span class="wifi-extra">${wifiClimates(d).map(wifiClimateReading).join('')}${wifiInputs(d).map(wifiAlarmBadge).join('')}${wifiBadge()}</span>`;
+    <span class="wifi-extra">${wifiClimates(d).map(wifiClimateReading).join('')}${wifiInputs(d).map(wifiAlarmBadge).join('')}</span>`;
   if (!eps.length) return `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}${ic('chevron-right', 'muted chev')}</button>`;
   const multi = eps.length > 1;
   return `<div class="list-item dev-row${multi ? ' multi' : ''}">
@@ -859,9 +859,18 @@ function wpairButton() {
   const left = wpairLeft();
   return `<button class="btn btn-outline" data-action="open-wpair">${ic('wifi')}${left ? `<span>${t('Looking')} · <span class="num" data-wcountdown>${fmtClock(left)}</span></span>` : t('Add Wi-Fi device')}</button>`;
 }
+// One card per connection type; a type with no devices is left out
+function deviceGroup(id, title, devs) {
+  if (!devs.length) return '';
+  return `<section class="card" aria-labelledby="dev-title-${id}">
+      <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title-${id}">${t(title)}</h2>
+      <p class="group-desc">${tn(devs.length, '{n} device', '{n} devices')}</p></div></div>
+      <div class="list">${devs.map(deviceRow).join('')}</div>
+    </section>`;
+}
 function pageDevices() {
   const z = S.status?.zigbee;
-  const headText = `<div><h1>${t('Devices')}</h1><p>${t('Zigbee and Wi-Fi devices paired with the gateway')}</p></div>`;
+  const headText = `<div><h1>${t('Devices')}</h1><p>${t(S.devices?.length ? 'Click a device to name it and see technical details' : 'Zigbee and Wi-Fi devices paired with the gateway')}</p></div>`;
   const head = `<div class="page-head">${headText}${z && z.state === 'running' ? `<div class="head-btns">${wpairButton()}${pairButton()}</div>` : ''}</div>`;
   if (z?.state === 'off') return head + alertBox('info', zbOffMsg());
   const zbNote = z && z.state !== 'running' ? alertBox(z.state === 'error' ? 'error' : 'info', z.state === 'error'
@@ -883,11 +892,8 @@ function pageDevices() {
   const sorted = [...devs].sort((a, b) => devName(a).localeCompare(devName(b), LOCALE()));
   const alarms = sorted.filter(hazardOn).map((d) => alertBox('error', t('<strong>{name}: {state}.</strong> Check it right away.', { name: esc(devName(d)), state: hazardText(d) }))).join('');
   const list = `${weak ? alertBox('warning', tn(weak, '{n} device has a weak signal and may miss commands. The Signal map tab shows how it connects; usually adding one Zigbee plug in between is enough.', '{n} devices have a weak signal and may miss commands. The Signal map tab shows how they connect; usually adding one Zigbee plug in between is enough.')) : ''}
-    <section class="card" aria-labelledby="dev-title">
-      <div class="group-head"><div class="grow"><h2 class="group-title" id="dev-title">${tn(devs.length, '{n} device', '{n} devices')}</h2>
-      <p class="group-desc">${t('Click a device to name it and see technical details')}</p></div></div>
-      <div class="list">${sorted.map(deviceRow).join('')}</div>
-    </section>`;
+    ${deviceGroup('zigbee', 'Zigbee devices', sorted.filter((d) => !d.wifi))}
+    ${deviceGroup('wifi', 'Wi-Fi devices', sorted.filter((d) => d.wifi))}`;
   return head + alarms + zbNote + devicesTabs(z, list, devs.length);
 }
 // Devices page: device list, signal map and network details each on their own tab (only once Zigbee runs)

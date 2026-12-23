@@ -765,8 +765,8 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .empty .head-btns { justify-content: center; }
 .dlg-foot .foot-start { margin-right: auto; }
 .wifi-extra { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.wifi-extra:empty { display: none; }
 /* Phones: a board with relays keeps its row for the name and switches; inputs and readings show in its widgets and details */
 @media (max-width: 559px) {
   .dev-row .wifi-extra { display: none; }
-  .list-btn .wifi-extra .badge.plain { display: none; }
 }

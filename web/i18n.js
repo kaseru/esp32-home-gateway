@@ -820,6 +820,8 @@ const VI = {
   'Choose what it does in the device details': 'Chọn việc cho nút trong chi tiết thiết bị',
   // Wi-Fi devices
   'Wi-Fi device': 'Thiết bị Wi-Fi',
+  'Wi-Fi devices': 'Thiết bị Wi-Fi',
+  'Zigbee devices': 'Thiết bị Zigbee',
   'Zigbee and Wi-Fi devices paired with the gateway': 'Thiết bị Zigbee và Wi-Fi đã ghép với gateway',
   'Pair a Zigbee or Wi-Fi device on the Devices page; its switches and readings show up here.': 'Ghép thiết bị Zigbee hoặc Wi-Fi ở trang Thiết bị; công tắc và số đo của nó sẽ hiện ở đây.',
   '{n} relays': '{n} relay',
