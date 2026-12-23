@@ -111,6 +111,12 @@ def wifi_things(d):
     return out
 
 
+def with_hw(t):
+    """Things as GET /api/v1/things returns them: with the hardware status, which events leave out."""
+    d = next(d for d in STATE["devices"] if d["ieee"] == t["ieee"])
+    return dict(t, hardware=d["wifi"]["hw"] if d.get("wifi") else d.get("hw"))
+
+
 def device_things(d):
     if d.get("wifi"):
         return wifi_things(d)
@@ -229,12 +235,12 @@ def cover_later(dev, act, pos):
 
 
 def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None,
-         endpoints=None, offline=False, meter=None, remote=None, alarm=None, cover=None):
+         endpoints=None, offline=False, meter=None, remote=None, alarm=None, cover=None, hw=None):
     return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
             "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
             "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote, "alarm": alarm, "cover": cover,
-            "rejoin": None, "hidden": 0, "position": None}
+            "rejoin": None, "hidden": 0, "position": None, "hw": hw}
 
 
 # Alarm sensor (IAS zone): kind, state; active None = no report yet
@@ -310,7 +316,8 @@ def mesh_devices(name):
     R1, R2, R3 = 0x1A2B, 0x4C11, 0x7D02
     return [
         _dev(R1, "a4:c1:38:11:22:33:44:01", "Living room plug", "_TZ3000_okaz9tjs", "TS011F", "router", 1, 182, 0, -54, 4,
-             endpoints=_plug_eps(True), meter={"power": 61.0, "voltage": 228.4, "current": 0.268, "energy": 12.47, "updated_s": 8}),
+             endpoints=_plug_eps(True), meter={"power": 61.0, "voltage": 228.4, "current": 0.268, "energy": 12.47, "updated_s": 8},
+             hw={"temp_c": 41, "updated_s": 70}),
         _dev(R2, "a4:c1:38:11:22:33:44:02", "Kitchen 3-gang switch", "_TZ3000_wkr3jqmr", "TS0003", "router", 1, 141, 0, -63, 9,
              endpoints=_gang_eps([True, False, None])),
         _dev(R3, "a4:c1:38:11:22:33:44:03", "Upstairs bedroom plug by the window", "_TZ3000_cphmq0q7", "TS011F", "router", 1, 74, R1, None, 210,
@@ -550,12 +557,12 @@ class Handler(SimpleHTTPRequestHandler):
             if url.path == "/api/v1/events":
                 return self._ws(api=True)
             if url.path == "/api/v1/things":
-                return self._json(200, {"things": all_things()})
+                return self._json(200, {"things": [with_hw(t) for t in all_things()]})
             if url.path == "/api/v1/system":
                 return self._json(200, system())
             if url.path.startswith("/api/v1/things/"):
                 t = next((t for t in all_things() if t["id"] == url.path.split("/")[4]), None)
-                return self._json(200, t) if t else self._json(404, {"error": "Thing not found"})
+                return self._json(200, with_hw(t)) if t else self._json(404, {"error": "Thing not found"})
             return self._json(404, {"error": "API not found"})
         if url.path == "/api/session":
             return self._json(200, {"setup_required": STATE["password"] is None, "authenticated": bool(self._session()),

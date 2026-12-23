@@ -13,6 +13,8 @@ pub const NO_ADDR: u16 = 0xFFFF;
 
 pub const CL_BASIC: u16 = 0x0000;
 pub const CL_POWER: u16 = 0x0001;
+/// Device temperature configuration: the device's own temperature (attribute 0x0000, °C), on some plugs and switches
+pub const CL_DEV_TEMP: u16 = 0x0002;
 pub const CL_ONOFF: u16 = 0x0006;
 pub const CL_TEMP: u16 = 0x0402;
 pub const CL_HUMIDITY: u16 = 0x0405;
@@ -104,7 +106,7 @@ impl Ep {
             if last == 0 {
                 break;
             }
-            if matches!(c, CL_ONOFF | CL_ELEC | CL_METER) && !self.has_in(c) {
+            if matches!(c, CL_ONOFF | CL_ELEC | CL_METER | CL_DEV_TEMP) && !self.has_in(c) {
                 last -= 1;
                 self.cl[last] = c;
             }
@@ -206,6 +208,13 @@ pub struct Device {
     pub e_div: u32,
     /// Time of the last electrical measurement, 0 = none yet
     pub meas_us: i64,
+
+    // Hardware status
+    /// Temperature inside the device, °C
+    pub hw_temp: Option<i16>,
+    pub hw_us: i64,
+    /// Last time the gateway asked for it
+    pub hw_ask_us: i64,
 
     // Wireless buttons (remotes)
     /// Last press: (button = endpoint, kind, time)
@@ -385,6 +394,15 @@ impl Device {
             return self.apply_mains_value(src_ep, cluster, attr, v, now_us);
         }
         match (cluster, attr, v.len()) {
+            (CL_DEV_TEMP, 0x0000, 2) => {
+                let t = i16::from_le_bytes([v[0], v[1]]);
+                if !(-60..=200).contains(&t) {
+                    return false; // 0x8000 = unknown
+                }
+                self.hw_temp = Some(t);
+                self.hw_us = now_us;
+                return true;
+            }
             (CL_COVER, ATTR_COVER_LIFT, 1) => {
                 if v[0] > 100 {
                     return false;
@@ -574,6 +592,18 @@ mod tests {
         assert_eq!(d.temp_c100, Some(2428));
         assert!(!d.apply_frame(0x18, 0x0A, 1, CL_POWER, &[0x20, 0x00, 0x20, 0x00], 9));
         assert_eq!(d.batt_mv100, None);
+    }
+
+    #[test]
+    fn hardware_temperature() {
+        let mut d = plug();
+        // Read Attributes Response: attribute 0x0000, success, int16, 41 °C
+        assert!(d.apply_frame(0x18, 0x01, 1, CL_DEV_TEMP, &[0x00, 0x00, 0x00, 0x29, 41, 0], 7));
+        assert_eq!((d.hw_temp, d.hw_us), (Some(41), 7));
+        // Unknown value, or attribute not supported: keep the last one. Not a room temperature
+        assert!(!d.apply_frame(0x18, 0x01, 1, CL_DEV_TEMP, &[0x00, 0x00, 0x00, 0x29, 0x00, 0x80], 8));
+        assert!(!d.apply_frame(0x18, 0x01, 1, CL_DEV_TEMP, &[0x00, 0x00, 0x86], 9));
+        assert_eq!((d.hw_temp, d.temp_c100, d.sensor_us), (Some(41), None, 0));
     }
 
     #[test]

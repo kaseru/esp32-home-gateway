@@ -49,6 +49,7 @@ the same way. Their IEEE address is made from the board's WiFi MAC with `ff:fe` 
 | `commands` | Commands this thing accepts (empty = reports only) |
 | `online` | `false` when a mains device stopped answering |
 | `battery` | Battery %, `null` for mains devices or before the first report |
+| `hardware` | Status of the device itself, `null` when it does not report any. Wi-Fi devices: `temp_c` (chip, °C), `rssi` (WiFi, dBm), `uptime_s`, `heap_free` / `heap_total` (bytes), `reset_reason`. Zigbee devices with a built-in thermometer: `temp_c`, `updated_s`. Only in answers to `GET /things` and `/things/<id>`, not in events |
 | `state` | Depends on `kind`; any value can be `null` while unknown (for example right after a restart) |
 
 | `kind` | `state` | Commands |

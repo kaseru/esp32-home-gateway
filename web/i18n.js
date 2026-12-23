@@ -821,6 +821,9 @@ const VI = {
   // Wi-Fi devices
   'Wi-Fi device': 'Thiết bị Wi-Fi',
   'Wi-Fi devices': 'Thiết bị Wi-Fi',
+  'Device hardware': 'Phần cứng thiết bị',
+  'Temperature inside': 'Nhiệt độ bên trong',
+  'Measured {ago}.': 'Đo {ago}.',
   'Board hardware': 'Phần cứng của mạch',
   'WiFi signal': 'Sóng WiFi',
   'Last boot: {why}': 'Khởi động do: {why}',

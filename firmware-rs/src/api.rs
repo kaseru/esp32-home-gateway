@@ -164,11 +164,30 @@ fn wdev_thing_json(v: &wdev::View, e: &EpInfo) -> Value {
     })
 }
 
-fn all_things() -> Vec<Value> {
-    let mut out: Vec<Value> =
-        devices::snapshot().iter().filter(|d| d.short_addr != NO_ADDR).flat_map(device_things).collect();
+/// Add the device's hardware status to a thing. Only in answers to GET: it changes all the time (temperature, uptime),
+/// so in the event stream it would send a "state" event every few seconds.
+fn with_hw(mut t: Value, hw: Value) -> Value {
+    t["hardware"] = hw;
+    t
+}
+
+fn all_things(hw: bool) -> Vec<Value> {
+    let mut out = Vec::new();
+    for d in devices::snapshot().iter().filter(|d| d.short_addr != NO_ADDR) {
+        let ts = device_things(d).into_iter();
+        if hw {
+            out.extend(ts.map(|t| with_hw(t, crate::web::zigbee_hw_json(d))));
+        } else {
+            out.extend(ts);
+        }
+    }
     for v in wdev::snapshot() {
-        out.extend(v.board.eps.iter().map(|e| wdev_thing_json(&v, e)));
+        let ts = v.board.eps.iter().map(|e| wdev_thing_json(&v, e));
+        if hw {
+            out.extend(ts.map(|t| with_hw(t, crate::web::board_hw_json(&v))));
+        } else {
+            out.extend(ts);
+        }
     }
     out
 }
@@ -205,7 +224,7 @@ fn h_system(r: &mut Req) -> R {
 
 fn h_things(r: &mut Req) -> R {
     let _ = require_caller!(r);
-    send_json(r, 200, &json!({ "things": all_things() }))
+    send_json(r, 200, &json!({ "things": all_things(true) }))
 }
 
 /// `/api/v1/things/<id>` (GET) and `/api/v1/things/<id>/command` (POST).
@@ -224,6 +243,13 @@ enum Found {
 }
 
 impl Found {
+    fn hw_json(&self) -> Value {
+        match self {
+            Found::Zigbee(d, _) => crate::web::zigbee_hw_json(d),
+            Found::Wifi(v, _) => crate::web::board_hw_json(v),
+        }
+    }
+
     fn kind(&self) -> Kind {
         match self {
             Found::Zigbee(_, t) => t.kind,
@@ -260,7 +286,7 @@ fn h_thing(r: &mut Req) -> R {
         return err(r, 405, "Use POST to send a command");
     }
     match find(&id) {
-        Some(f) => send_json(r, 200, &f.json()),
+        Some(f) => send_json(r, 200, &with_hw(f.json(), f.hw_json())),
         None => err(r, 404, "Thing not found"),
     }
 }
@@ -384,7 +410,7 @@ fn send_all(fds: &[i32], msg: &Value) {
 /// Compare things with what clients last got and send the differences (in the web server task). `skip`: a client
 /// that just connected and gets a full snapshot instead.
 fn diff_and_send(skip: Option<i32>) {
-    let now = all_things();
+    let now = all_things(false);
     let fds = client_fds(skip);
     let mut last = LAST.lock().unwrap();
     if !fds.is_empty() {

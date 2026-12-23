@@ -1974,10 +1974,17 @@ function hwTile(icon, label, value, bar, level, sub) {
     <span class="hint">${sub}</span>
   </div>`;
 }
-function tempTile(temp) {
+function tempTile(temp, label = t('Chip temperature')) {
   const level = temp == null ? '' : temp >= 75 ? 'is-error' : temp >= 60 ? 'is-warning' : '';
   const text = temp == null ? t('Not available') : temp >= 75 ? t('Too hot, move the board somewhere ventilated') : temp >= 60 ? t('A bit warm') : t('Normal');
-  return hwTile('thermometer', t('Chip temperature'), temp == null ? '—' : `${nf1.format(temp)} °C`, temp == null ? null : (temp / 80) * 100, level, text);
+  return hwTile('thermometer', label, temp == null ? '—' : `${nf1.format(temp)} °C`, temp == null ? null : (temp / 80) * 100, level, text);
+}
+// Zigbee devices that measure their own temperature; most do not
+function zigbeeHwHtml(d) {
+  if (!d.hw || d.offline) return '';
+  return `<div class="field"><span class="section-label">${t('Device hardware')}</span>
+    <div class="hw-stats in-dlg">${tempTile(d.hw.temp_c, t('Temperature inside'))}</div>
+    <p class="hint">${t('Measured {ago}.', { ago: timeAgo(d.hw.updated_s) })}</p></div>`;
 }
 // Hardware of a Wi-Fi board, from its last heartbeat (every 30 s); boards with older firmware do not send it
 function wifiHwHtml(d) {
@@ -2096,7 +2103,7 @@ function deviceLiveHtml(d) {
   } else if (hasMeter(d)) {
     html += `<p class="muted">${t('No power readings yet. The gateway has subscribed; the plug will report within a few minutes.')}</p>`;
   }
-  return html;
+  return html + zigbeeHwHtml(d);
 }
 function wifiLiveHtml(d) {
   let html = '';

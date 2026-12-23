@@ -39,6 +39,8 @@ const MS_STEP_TIMEOUT_MS: u64 = 8000;
 const MS_RETRY_US: i64 = 5 * 60 * 1_000_000;
 /// Re-read the state of mains-powered devices that stay silent too long
 const POLL_STALE_US: i64 = 60_000_000;
+/// Ask a device for its own temperature this often
+const HW_ASK_US: i64 = 120_000_000;
 /// Wait for the answer to a periodic read
 const READ_WAIT_US: i64 = 10_000_000;
 const OFFLINE_MISSES: u8 = 3;
@@ -740,6 +742,11 @@ fn poll_mains_zb(s: &mut St) -> bool {
                 send_read_zb(d.short_addr, ep, CL_METER, READ_METER);
                 sent = true;
             }
+        }
+        // Devices that measure their own temperature. Not counted as a missed read: it is only extra information
+        if let Some(ep) = d.first_ep_with(CL_DEV_TEMP).filter(|_| !d.offline && (d.hw_ask_us == 0 || now - d.hw_ask_us >= HW_ASK_US)) {
+            send_read_zb(d.short_addr, ep, CL_DEV_TEMP, &[0x0000]);
+            d.hw_ask_us = now;
         }
         if sent && !d.read_pending {
             d.read_pending = true;
