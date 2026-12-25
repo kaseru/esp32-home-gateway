@@ -682,6 +682,7 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
                 "battery_low": st.battery_low.unwrap_or(false),
                 "temperature": r2(st.temperature),
                 "humidity": r2(st.humidity),
+                "pm25": r2(st.pm25),
             })
         })
         .collect();

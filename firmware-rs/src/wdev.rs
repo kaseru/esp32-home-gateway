@@ -237,18 +237,16 @@ fn on_datagram(d: &[u8], from: SocketAddr) {
                             devices = true;
                         }
                         for x in &st {
-                            if !s.boards[i].eps.iter().any(|e| e.ep == x.ep) {
-                                continue;
-                            }
+                            let Some(kind) = s.boards[i].eps.iter().find(|e| e.ep == x.ep).map(|e| e.kind) else { continue };
                             match live.states.iter_mut().find(|y| y.ep == x.ep) {
                                 Some(y) => {
                                     let before = *y;
-                                    y.merge(x);
+                                    y.merge(x, kind);
                                     devices |= *y != before;
                                 }
                                 None => {
                                     let mut y = EpState::new(x.ep);
-                                    y.merge(x);
+                                    y.merge(x, kind);
                                     live.states.push(y);
                                     devices = true;
                                 }

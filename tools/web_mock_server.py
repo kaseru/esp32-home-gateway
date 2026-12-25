@@ -105,6 +105,7 @@ def wifi_things(d):
         k = e["kind"]
         st = ({"on": e["on"]} if k == "switch" else
               {"temperature": e["temperature"], "humidity": e["humidity"]} if k == "climate" else
+              {"pm25": e["pm25"]} if k == "dust" else
               {"active": e["active"], "tamper": e["tamper"], "battery_low": e["battery_low"]})
         out.append({"id": thing_id(d["ieee"], e["ep"]), "ieee": d["ieee"], "ep": e["ep"], "name": d["name"] or d["model"] or "Wi-Fi device",
                     "model": d["model"], "kind": k, "commands": COMMANDS.get(k, []), "online": not d["offline"],
@@ -276,7 +277,7 @@ def _wifi_ieee(mac):
 
 def _wep(ep, kind, **st):
     e = {"ep": ep, "kind": kind, "hazard": kind in HAZARDS, "on": None, "active": None, "tamper": False,
-         "battery_low": False, "temperature": None, "humidity": None}
+         "battery_low": False, "temperature": None, "humidity": None, "pm25": None}
     e.update(st)
     return e
 
@@ -369,6 +370,9 @@ def mesh_devices(name):
               "192.168.1.77", seen=21, hw=_whw(77.2, -79, 340, "Brownout")),
         _wifi("34:85:18:6b:7f:05", "Garage door", "C3-RELAY1", [_wep(1, "switch", on=False), _wep(2, "contact", active=False)],
               "192.168.1.80", seen=412, offline=True),
+        _wifi("34:85:18:6b:91:3a", "Air monitor", "C3-DUST", [_wep(1, "dust", pm25=18.0)], "192.168.1.81", hw=_whw(41.0, -52, 266400)),
+        _wifi("34:85:18:6b:91:3b", "Workshop", "C3-AIR",
+              [_wep(1, "switch", on=True), _wep(2, "dust", pm25=96.0), _wep(3, "dust", pm25=172.0), _wep(4, "dust")], "192.168.1.82"),
     ]
 
 

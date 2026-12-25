@@ -7,6 +7,7 @@ pub mod channel;
 pub mod devcfg;
 pub mod device;
 pub mod dns;
+pub mod dust;
 pub mod eui64;
 pub mod ias;
 pub mod led;

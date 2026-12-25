@@ -16,6 +16,8 @@ pub enum Kind {
     Alarm(ias::Kind),
     /// Temperature / humidity sensor
     Climate,
+    /// Fine dust (PM2.5) sensor, on Wi-Fi boards
+    Dust,
     /// Wireless buttons (scene switch, remote)
     Button,
 }
@@ -27,6 +29,7 @@ impl Kind {
             Self::Cover => "cover",
             Self::Alarm(k) => k.as_str(),
             Self::Climate => "climate",
+            Self::Dust => "dust",
             Self::Button => "button",
         }
     }

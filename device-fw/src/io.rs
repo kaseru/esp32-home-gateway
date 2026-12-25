@@ -4,6 +4,7 @@ use esp_idf_svc::sys;
 use zgw_core::devcfg::{Cfg, Io};
 use zgw_core::wdev::{EpKind, EpState};
 
+use crate::dust::Dust;
 use crate::store::Store;
 
 /// A level must stay this long to count (contact bounce)
@@ -71,6 +72,7 @@ struct Button {
 enum Kind {
     Relay { pin: u8, on_low: bool, on: bool },
     Input { d: Debounce, active_low: bool },
+    Dust(Dust),
 }
 
 struct Ep {
@@ -106,6 +108,7 @@ impl Ios {
                         buttons.push(Button { d: Debounce::new(b), ep: Some(e.ep), pressed_at: None });
                     }
                 }
+                Io::Dust { pin } => eps.push(Ep { ep: e.ep, kind: Kind::Dust(Dust::new(pin)) }),
                 Io::Input { pin, active_low } => {
                     eps.push(Ep { ep: e.ep, kind: Kind::Input { d: Debounce::new(pin), active_low } });
                 }
@@ -114,7 +117,7 @@ impl Ios {
         let boot = crate::boot_pin();
         let used = cfg.eps.iter().any(|e| match e.io {
             Io::Relay { pin, button, .. } => pin == boot || button == Some(boot),
-            Io::Input { pin, .. } => pin == boot,
+            Io::Input { pin, .. } | Io::Dust { pin } => pin == boot,
         });
         if !used {
             buttons.push(Button { d: Debounce::new(boot), ep: None, pressed_at: None });
@@ -149,10 +152,13 @@ impl Ios {
             out.push(Event::Changed(ep));
         }
         for e in &mut self.eps {
-            if let Kind::Input { d, .. } = &mut e.kind {
-                if d.poll(now).is_some() {
-                    out.push(Event::Changed(e.ep));
-                }
+            let changed = match &mut e.kind {
+                Kind::Input { d, .. } => d.poll(now).is_some(),
+                Kind::Dust(d) => d.poll(now),
+                Kind::Relay { .. } => false,
+            };
+            if changed {
+                out.push(Event::Changed(e.ep));
             }
         }
         out
@@ -192,6 +198,7 @@ impl Ios {
         match &e.kind {
             Kind::Relay { on, .. } => s.on = Some(*on),
             Kind::Input { d, active_low } => s.active = Some(d.stable != *active_low),
+            Kind::Dust(d) => s.pm25 = d.value,
         }
         Some(s)
     }

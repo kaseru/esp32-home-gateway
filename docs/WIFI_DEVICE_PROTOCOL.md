@@ -60,6 +60,7 @@ until a welcome comes back.
 | `switch` | Relay or light, can be switched | `on` |
 | `contact`, `water`, `smoke`, `gas`, `co`, `motion`, `vibration` | Alarm sensor; `water`, `smoke`, `gas` and `co` are hazards and raise a warning on the web | `active`, optional `tamper`, `battery_low` |
 | `climate` | Temperature / humidity sensor | `temperature` (°C), `humidity` (%) |
+| `dust` | Fine dust sensor | `pm25` (µg/m³); leave it out when the sensor gives no reading |
 
 **state**: current state of some or all endpoints. Sent on every local change (button, door opened) and for every
 endpoint every 30 s as a heartbeat. Only the fields that apply to the endpoint's kind.

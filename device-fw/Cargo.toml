@@ -1,6 +1,6 @@
 [package]
 name = "zgw_device"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.82"
 description = "Wi-Fi device for the Zigbee gateway: relays and inputs on any ESP32 (C3, C6, S3), paired on the gateway web"

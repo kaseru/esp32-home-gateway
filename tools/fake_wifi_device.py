@@ -79,6 +79,8 @@ class Board:
             return {"on": False}
         if kind == "climate":
             return {"temperature": 24.5, "humidity": 60.0}
+        if kind == "dust":
+            return {"pm25": 18.0}
         return {"active": False}
 
     def load_key(self):

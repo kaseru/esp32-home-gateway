@@ -6,6 +6,7 @@
 //! switch 8 low btn=9      relay on GPIO 8, on when the pin is low; push button on GPIO 9 toggles it
 //! contact 4               door contact on GPIO 4 (reed switch to GND: open door = pin high = active)
 //! water 5 low             water probe module on GPIO 5, wet = pin low
+//! dust 3                  Winsen ZPH02 fine dust sensor in PWM mode, its PM2.5 output on GPIO 3
 //! model Garden gate       model name shown on the gateway (optional)
 //! gateway 192.168.1.57    gateway address, when broadcast does not reach it (optional)
 //! ```
@@ -21,6 +22,8 @@ pub enum Io {
     Relay { pin: u8, on_low: bool, button: Option<u8> },
     /// Digital input; `active_low`: active when the pin reads low
     Input { pin: u8, active_low: bool },
+    /// Winsen ZPH02 PWM output
+    Dust { pin: u8 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +54,7 @@ impl Cfg {
                     v.push(pin);
                     v.extend(button);
                 }
-                Io::Input { pin, .. } => v.push(pin),
+                Io::Input { pin, .. } | Io::Dust { pin } => v.push(pin),
             }
         }
         v
@@ -103,7 +106,7 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
             }
             _ => {}
         }
-        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, contact, water, motion, smoke, gas, co, vibration, other)")))?;
+        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, contact, water, motion, smoke, gas, co, vibration, dust, other)")))?;
         if c.eps.len() >= MAX_EPS {
             return Err(err(format!("at most {MAX_EPS} endpoints")));
         }
@@ -129,6 +132,12 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                     return Err(err("btn= is for relays only".into()));
                 }
                 Io::Input { pin: p, active_low: if low || high { low } else { default_active_low(k) } }
+            }
+            EpKind::Dust => {
+                if low || high || button.is_some() {
+                    return Err(err("dust takes only a GPIO number".into()));
+                }
+                Io::Dust { pin: p }
             }
             EpKind::Climate => return Err(err("temperature sensors are not supported by this firmware yet".into())),
         };
@@ -162,6 +171,7 @@ mod tests {
         assert_eq!(c.eps[3], EpCfg { ep: 4, kind: EpKind::Alarm(ias::Kind::Water), io: Io::Input { pin: 7, active_low: false } });
         assert_eq!(c.model.as_deref(), Some("Garden gate"));
         assert_eq!(c.gateway, Some([192, 168, 1, 57]));
+        assert_eq!(parse("dust 4").unwrap().eps[0], EpCfg { ep: 1, kind: EpKind::Dust, io: Io::Dust { pin: 4 } });
         // Defaults per kind
         assert_eq!(parse("water 3").unwrap().eps[0].io, Io::Input { pin: 3, active_low: true });
         assert_eq!(parse("motion 3").unwrap().eps[0].io, Io::Input { pin: 3, active_low: false });
@@ -169,13 +179,14 @@ mod tests {
 
     #[test]
     fn errors_name_the_line() {
-        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, contact, water, motion, smoke, gas, co, vibration, other)");
+        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, contact, water, motion, smoke, gas, co, vibration, dust, other)");
         assert!(parse("switch").unwrap_err().contains("missing GPIO"));
         assert!(parse("switch 99").unwrap_err().contains("not a GPIO"));
         assert!(parse("switch 4 btn=x").unwrap_err().contains("not a GPIO"));
         assert!(parse("switch 4 fast").unwrap_err().contains("unknown option"));
         assert!(parse("contact 4 btn=5").unwrap_err().contains("relays only"));
         assert!(parse("contact 4 low high").unwrap_err().contains("not both"));
+        assert!(parse("dust 4 low").unwrap_err().contains("only a GPIO"));
         assert!(parse("climate 4").unwrap_err().contains("not supported"));
         assert!(parse("gateway zgw.local").unwrap_err().contains("IPv4"));
         assert_eq!(parse("switch 4 btn=5\ncontact 5").unwrap_err(), "GPIO 5 is used twice");

@@ -38,12 +38,18 @@ switch 10              relay on GPIO 10, on when high
 contact 4              door contact on GPIO 4 (open = high, pulled up)
 water 5 low            leak sensor on GPIO 5, wet = low
 smoke 6 low            also: gas, co, motion, vibration
+dust 3                 Winsen ZPH02 fine dust sensor (PM2.5) on GPIO 3, see below
 model Garden-Pump      optional: model name shown on the gateway
 gateway 192.168.1.2    optional: gateway address, when broadcast does not reach it
 ```
 
 The default, `switch 8 low btn=9`, suits a bare ESP32-C3 SuperMini: the blue LED on GPIO 8 acts as the relay and the
 BOOT button toggles it.
+
+**ZPH02 dust sensor**: leave MOD open (PWM mode) before powering it, +5V to 5V, GND to G. Its RXD/SDA pin is the PM2.5
+output and swings to 5 V, so bring it down with a divider: 10 kΩ from the sensor to the GPIO, 20 kΩ from the GPIO to GND.
+Mount it upright (warm air pulls the dust through) and give it 5 minutes to warm up. The board averages 10 s and sends
+µg/m³ from the curve in the manual, 5 to 410; 5 means "5 or less".
 
 The board also reports its chip temperature, WiFi signal, free RAM, uptime and last boot reason every 30 s; they show in
 the device's details on the gateway web.

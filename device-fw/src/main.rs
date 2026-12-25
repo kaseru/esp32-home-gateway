@@ -5,6 +5,7 @@
 //! - Setup mode (own WiFi "zgw-dev-XXXX", page at http://192.168.4.1): when no home WiFi is saved, or after holding a
 //!   button for 5 s. Holding it for 10 s forgets the gateway (the board asks to join again).
 
+mod dust;
 mod hw;
 mod io;
 mod net;

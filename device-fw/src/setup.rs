@@ -61,6 +61,7 @@ const HELP: &str = "One endpoint per line, numbered in order:
   contact 4            door contact on GPIO 4 (open = high)
   water 5 low          leak sensor on GPIO 5 (wet = low)
   smoke 6 low / motion 7 / vibration 10
+  dust 3               ZPH02 dust sensor, PM2.5 output on GPIO 3 (MOD open)
 Optional: model My-Board, gateway 192.168.1.10";
 
 const STYLE: &str = "body{font:16px system-ui,sans-serif;margin:0;background:#f6f7f9;color:#1c2024}

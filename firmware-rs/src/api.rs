@@ -102,6 +102,8 @@ fn thing_json(d: &Device, t: &Thing, first_switch: bool) -> Value {
             st.insert("temperature".into(), d.temp_c100.map(|t| t as f64 / 100.0).into());
             st.insert("humidity".into(), d.hum_c100.map(|h| h as f64 / 100.0).into());
         }
+        // Wi-Fi boards only
+        Kind::Dust => {}
         Kind::Button => {
             st.insert(
                 "last".into(),
@@ -147,6 +149,9 @@ fn wdev_thing_json(v: &wdev::View, e: &EpInfo) -> Value {
             let r2 = |x: Option<f32>| x.map(|x| (x as f64 * 100.0).round() / 100.0);
             st.insert("temperature".into(), r2(x.temperature).into());
             st.insert("humidity".into(), r2(x.humidity).into());
+        }
+        Kind::Dust => {
+            st.insert("pm25".into(), x.pm25.map(|x| (x as f64 * 10.0).round() / 10.0).into());
         }
         Kind::Cover | Kind::Button => {}
     }

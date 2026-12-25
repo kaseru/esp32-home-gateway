@@ -42,6 +42,7 @@ const ICONS = {
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
   upload: '<path d="M12 3v12"/><path d="m17 8-5-5-5 5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
   thermometer: '<path d="M14 4v10.54a4 4 0 1 1-4 0V4a2 2 0 0 1 4 0Z"/>',
+  wind: '<path d="M12.8 19.6A2 2 0 1 0 14 16H2"/><path d="M17.5 8a2.5 2.5 0 1 1 2 4H2"/><path d="M9.8 4.4A2 2 0 1 1 11 8H2"/>',
   droplet: '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
   'battery-low': '<rect width="16" height="10" x="2" y="7" rx="2" ry="2"/><line x1="22" x2="22" y1="11" y2="13"/><line x1="6" x2="6" y1="11" y2="13"/>',
   'memory-stick': '<path d="M6 19v-3"/><path d="M10 19v-3"/><path d="M14 19v-3"/><path d="M18 19v-3"/><path d="M8 11V9"/><path d="M16 11V9"/><path d="M12 11V9"/><path d="M2 15h20"/><path d="M2 7a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v1.1a2 2 0 0 0 0 3.837V17a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5.1a2 2 0 0 0 0-3.837Z"/>',
@@ -260,19 +261,20 @@ function onZoneEvent(ev) {
   redrawRemote();
 }
 /* Wi-Fi devices: self-made boards on the home WiFi. Relays come as On/Off endpoints like a Zigbee plug; inputs and
-   sensors are in wifi.eps with their kind (contact, water… or climate). */
+   sensors are in wifi.eps with their kind (contact, water…, climate or dust). */
+const WSENSOR = { climate: ['thermometer', 'Temperature and humidity'], dust: ['wind', 'Fine dust (PM2.5)'] };
 const zbDevs = () => (S.devices || []).filter((d) => !d.wifi);
 const wifiInputs = (d) => (d.wifi?.eps || []).filter((e) => ALARM[e.kind]);
-const wifiClimates = (d) => (d.wifi?.eps || []).filter((e) => e.kind === 'climate');
+const wifiSensors = (d) => (d.wifi?.eps || []).filter((e) => WSENSOR[e.kind]);
 function wifiKind(d) {
-  const n = onoffEps(d).length, i = wifiInputs(d).length, c = wifiClimates(d).length;
+  const n = onoffEps(d).length, i = wifiInputs(d).length, c = wifiSensors(d).length;
   const parts = [n ? tn(n, '{n} relay', '{n} relays') : '', i ? tn(i, '{n} input', '{n} inputs') : '', c ? tn(c, '{n} sensor', '{n} sensors') : ''].filter(Boolean);
   return parts.length ? parts.join(', ') : t('No functions reported yet');
 }
 // Name of one input or sensor of a board: its kind, numbered when the board has several of that kind
 function wifiEpLabel(d, e) {
   const same = (d.wifi.eps || []).filter((x) => (ALARM[x.kind] ? !!ALARM[e.kind] : x.kind === e.kind));
-  const base = e.kind === 'climate' ? t('Temperature and humidity') : t(ALARM[e.kind][1]);
+  const base = t((WSENSOR[e.kind] || ALARM[e.kind])[1]);
   return same.length > 1 ? `${base} ${same.indexOf(e) + 1}` : base;
 }
 const wifiAlarmText = (e) => (e.active == null ? t('State unknown') : t(ALARM[e.kind][e.active ? 2 : 3]));
@@ -280,7 +282,14 @@ function wifiAlarmBadge(e) {
   const cls = e.active == null ? '' : e.active ? (e.hazard ? 'badge-error' : 'badge-primary') : 'badge-success';
   return `<span class="badge alarm-badge ${cls}">${wifiAlarmText(e)}</span>`;
 }
-function wifiClimateReading(e) {
+// Air quality from PM2.5 (µg/m³), Vietnamese AQI steps: [up to, label, text class]
+const PM_LEVELS = [[25, 'Good', ''], [50, 'Fair', ''], [80, 'Poor', 'text-warning'], [150, 'Bad', 'text-destructive'], [Infinity, 'Very bad', 'text-destructive']];
+const pmLevel = (v) => PM_LEVELS.find((l) => v <= l[0]);
+const pmLevelHtml = (v) => `<span class="${pmLevel(v)[2]}">${t(pmLevel(v)[1])}</span>`;
+function wifiReading(e) {
+  if (e.kind === 'dust') {
+    return e.pm25 == null ? '' : `<span class="reading" aria-label="${t('Readings')}"><span class="reading-main num">${nf0.format(e.pm25)}</span><span class="reading-sub">µg/m³</span></span>`;
+  }
   if (e.temperature == null && e.humidity == null) return '';
   return `<span class="reading" aria-label="${t('Readings')}">${e.temperature != null ? `<span class="reading-main num">${nf1.format(e.temperature)}°</span>` : ''}${e.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(e.humidity)}%</span>` : ''}</span>`;
 }
@@ -851,7 +860,7 @@ function wifiRow(d) {
       <span class="sub">${esc(wifiKind(d))}${d.name && d.model ? ` · ${esc(d.model)}` : ''}</span>
       <span class="sub">${lastSeen(d)}${d.wifi.ip ? ` · <span class="num">${esc(d.wifi.ip)}</span>` : ''}</span>
     </span>
-    <span class="wifi-extra">${wifiClimates(d).map(wifiClimateReading).join('')}${wifiInputs(d).map(wifiAlarmBadge).join('')}</span>`;
+    <span class="wifi-extra">${wifiSensors(d).map(wifiReading).join('')}${wifiInputs(d).map(wifiAlarmBadge).join('')}</span>`;
   if (!eps.length) return `<button class="list-item list-btn" data-action="open-device" data-ieee="${esc(d.ieee)}">${main}${ic('chevron-right', 'muted chev')}</button>`;
   const multi = eps.length > 1;
   return `<div class="list-item dev-row${multi ? ' multi' : ''}">
@@ -920,6 +929,7 @@ function deviceWidgets(d) {
         return e && { kind: 'onoff', bit: i, e, icon: 'power', label: epLabel(d, e) };
       }
       if (x.kind === 'climate') return { kind: 'wclimate', bit: i, x, icon: 'thermometer', label: wifiEpLabel(d, x) };
+      if (x.kind === 'dust') return { kind: 'wdust', bit: i, x, icon: 'wind', label: wifiEpLabel(d, x) };
       return ALARM[x.kind] && { kind: 'walarm', bit: i, x, icon: ALARM[x.kind][0], label: wifiEpLabel(d, x) };
     }).filter(Boolean);
   }
@@ -962,6 +972,11 @@ function widgetHtml(d, w) {
     const x = w.x, has = x.temperature != null || x.humidity != null;
     return wrow(wicon('thermometer'), esc(w.label), has ? '' : t('No readings yet'),
       has ? `<span class="w-reading">${x.temperature != null ? `<span class="w-big num">${nf1.format(x.temperature)}°</span>` : ''}${x.humidity != null ? `<span class="w-small num">${ic('droplet')}${nf0.format(x.humidity)}%</span>` : ''}</span>` : '');
+  }
+  if (w.kind === 'wdust') {
+    const v = w.x.pm25;
+    return wrow(wicon('wind'), esc(w.label), v == null ? t('No readings yet') : pmLevelHtml(v),
+      v == null ? '' : `<span class="w-reading"><span class="w-big num">${nf0.format(v)}</span><span class="w-small">µg/m³</span></span>`);
   }
   if (w.kind === 'cover') {
     return wrow(wicon('blinds'), single ? t('Roller shutter') : esc(w.label), '',
@@ -2123,13 +2138,13 @@ function wifiLiveHtml(d) {
         <span class="sub">${multi ? `${st} · ` : ''}endpoint ${e.ep}</span></span>${switchBtn(d, e, false)}</div>`;
       }).join('')}</div></div>`;
   }
-  const ins = [...wifiInputs(d), ...wifiClimates(d)];
+  const ins = [...wifiInputs(d), ...wifiSensors(d)];
   if (ins.length) {
     html += `<div class="field"><span class="section-label">${t('Inputs and sensors')}</span><div class="card list">${ins.map((x) => {
       const haz = x.hazard && x.active;
-      const right = x.kind === 'climate' ? wifiClimateReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
-      return `<div class="list-item"><span class="item-icon${haz ? ' is-alarm' : x.active ? ' is-on' : ''}">${ic(x.kind === 'climate' ? 'thermometer' : ALARM[x.kind][0])}</span>
-        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}</div>`;
+      const right = WSENSOR[x.kind] ? wifiReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
+      return `<div class="list-item"><span class="item-icon${haz ? ' is-alarm' : x.active ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
+        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}</div>`;
     }).join('')}</div></div>`;
   }
   if (!eps.length && !ins.length) html += `<p class="muted">${t('The board has not said what it can do yet.')}</p>`;
@@ -2481,7 +2496,7 @@ function onOtaSubmit() {
 
 function wifiDialogHtml(d) {
   const w = d.wifi;
-  const kinds = (w.eps || []).map((e) => `<span class="chip-mono">${e.ep}: ${esc(e.kind === 'switch' ? t('relay') : e.kind === 'climate' ? t('Temperature and humidity') : t(ALARM[e.kind]?.[1] || e.kind))}</span>`).join('');
+  const kinds = (w.eps || []).map((e) => `<span class="chip-mono">${e.ep}: ${esc(WKIND(e.kind))}</span>`).join('');
   return `${dlgHead(esc(devName(d)), esc([t('Wi-Fi device'), d.model].filter(Boolean).join(' · ')))}
     <form class="dlg-body" id="device-form" novalidate>
       <div id="dev-live" class="stack">${deviceLiveHtml(d)}</div>
@@ -2504,7 +2519,7 @@ function wifiDialogHtml(d) {
     <div class="dlg-foot" id="dev-foot">${devFootHtml(false, d)}</div>`;
 }
 /* ---------- Add Wi-Fi device ---------- */
-const WKIND = (k) => (k === 'switch' ? t('relay') : k === 'climate' ? t('Temperature and humidity') : ALARM[k] ? t(ALARM[k][1]) : k);
+const WKIND = (k) => (k === 'switch' ? t('relay') : WSENSOR[k] ? t(WSENSOR[k][1]) : ALARM[k] ? t(ALARM[k][1]) : k);
 function wpairStateHtml() {
   const left = wpairLeft(), total = S.wpair?.total || 120;
   const C = 2 * Math.PI * 28;
