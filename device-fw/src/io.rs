@@ -38,17 +38,20 @@ fn read(pin: u8) -> bool {
     unsafe { sys::gpio_get_level(pin as i32) != 0 }
 }
 
-/// Something drives the pin: it does not simply follow the internal pull-up and pull-down. Leaves the pull-down on, so
-/// a motion sensor that comes loose reads "no motion".
+/// Something drives the pin. Motion sensors pull low firmly, but many drive high so weakly that the internal pull-down
+/// wins: look for "high" with the pull-down just released. A free pin stays low then. Leaves both pulls off, so that a
+/// weak high can be read.
 fn driven(pin: u8) -> bool {
-    let with = |pull| unsafe {
+    let with = |pull, us| unsafe {
         sys::gpio_set_pull_mode(pin as i32, pull);
-        sys::esp_rom_delay_us(300);
+        sys::esp_rom_delay_us(us);
         sys::gpio_get_level(pin as i32) != 0
     };
-    let up = with(sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY);
-    let down = with(sys::gpio_pull_mode_t_GPIO_PULLDOWN_ONLY);
-    up == down
+    with(sys::gpio_pull_mode_t_GPIO_PULLDOWN_ONLY, 300);
+    let high = with(sys::gpio_pull_mode_t_GPIO_FLOATING, 1000);
+    let low = !high && !with(sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY, 300);
+    with(sys::gpio_pull_mode_t_GPIO_FLOATING, 300);
+    high || low
 }
 
 struct Debounce {
@@ -66,7 +69,7 @@ impl Debounce {
     }
 
     /// Auto pin, already set up by the probe
-    fn pulled_down(pin: u8) -> Self {
+    fn probed(pin: u8) -> Self {
         let v = read(pin);
         Self { pin, raw: v, stable: v, since: 0 }
     }
@@ -245,7 +248,7 @@ impl Ios {
                 let kind = match a.cfg.io {
                     Io::Dht { pin } => Kind::Dht(Dht::new(pin)),
                     Io::Gas { .. } => Kind::Gas(a.adc.take(), Gas::new(now, st)),
-                    _ => Kind::Input { d: Debounce::pulled_down(pin), active_low: false },
+                    _ => Kind::Input { d: Debounce::probed(pin), active_low: false },
                 };
                 self.eps.push(Ep { ep: a.cfg.ep, info: a.cfg.kind, kind });
             } else if let Some(i) = at {
@@ -294,7 +297,11 @@ impl Ios {
         }
         for e in &mut self.eps {
             let changed = match &mut e.kind {
-                Kind::Input { d, .. } => d.poll(now).is_some(),
+                Kind::Input { d, active_low } => d.poll(now).is_some_and(|v| {
+                    let on = if v != *active_low { "active" } else { "idle" };
+                    log::info!(target: "IO", "{} on GPIO {}: {on}", e.info.as_str(), d.pin);
+                    true
+                }),
                 Kind::Dust(d) => d.poll(now),
                 Kind::Dht(d) => d.poll(now),
                 Kind::Gas(adc, g) => adc.as_ref().is_some_and(|a| g.poll(a, now, st)),

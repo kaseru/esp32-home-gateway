@@ -58,8 +58,8 @@ shows up on the gateway about 10 s after it is fitted and goes away when it is r
 | Motion (AM312, HC-SR501) | GPIO 3 | 12 |
 | MQ-2, AO through the divider | GPIO 1 | 13 |
 
-A motion or gas sensor is noticed because its output holds the pin against the internal pull-up and pull-down. If one is
-not noticed, write its line in the setup. A DHT11 is also recognised at start on a pin set to `dust`.
+A motion sensor is noticed because its output sets the level of the pin (a weak high is enough), a gas sensor because it
+holds the pin against the internal pull-up and pull-down. If one is not noticed, write its line in the setup. A DHT11 is also recognised at start on a pin set to `dust`.
 
 **MQ-2 gas sensor**: VCC to 5V, GND to G, AO through 10 kΩ to the GPIO and 10 kΩ from the GPIO to GND (AO can reach 5 V,
 which would damage the board). It reports nothing for the first 5 minutes (heater), then learns its level in clean air,
