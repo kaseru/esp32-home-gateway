@@ -3,7 +3,7 @@
 //! - Which GPIO does what is text set on the board's setup page (zgw_core::devcfg), so one firmware fits every board.
 //! - Talks to the gateway over UDP as in docs/WIFI_DEVICE_PROTOCOL.md; message and auth logic is zgw_core::wdev.
 //! - Setup mode (own WiFi "zgw-dev-XXXX", page at http://192.168.4.1): when no home WiFi is saved, or after holding a
-//!   button for 5 s. Holding it for 10 s forgets the gateway (the board asks to join again).
+//!   button for 5 s. The same page is on the board's own address in the home WiFi, behind the WiFi password. Holding it for 10 s forgets the gateway (the board asks to join again).
 
 mod dht;
 mod dust;
@@ -14,6 +14,7 @@ mod net;
 mod setup;
 mod store;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
@@ -77,7 +78,7 @@ fn main() {
     esp_idf_svc::log::EspLogger::initialize_default();
 
     let part = EspDefaultNvsPartition::take().expect("NVS");
-    let st = Store::new(part.clone());
+    let st = Arc::new(Store::new(part.clone()));
     let text = st.cfg_text();
     let cfg = devcfg::parse(&text).unwrap_or_else(|e| {
         warn!(target: TAG, "Saved pin setup is invalid ({e}), using the default");
@@ -107,6 +108,8 @@ fn main() {
     unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM) };
     let _ = wifi.connect();
     info!(target: TAG, "Connecting to WiFi “{ssid}”");
+    // Setup page on the home WiFi; an open network has no password to protect it with
+    let _web = if pass.is_empty() { None } else { setup::serve(st.clone(), Vec::new(), Some(pass)) };
 
     let mut ios = io::Ios::new(&cfg, &st);
     let mut link = net::Net::new(&cfg, ios.ep_infos(), &st);

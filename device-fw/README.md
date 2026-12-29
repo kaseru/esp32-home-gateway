@@ -22,6 +22,10 @@ flashed at `0x0` (ESP web flasher, `esptool.py write_flash 0x0 …`) works too, 
 2. Pick the home network, type the password and the pin setup (see below), then **Save and restart**.
 3. On the gateway web: **Devices → Add Wi-Fi device**, then **Add** next to the board.
 
+Later changes need no button: open `http://<board address>` on the home WiFi (the address is in the device's details on the
+gateway web). It asks for a login: any user name, and the home WiFi password. Saving restarts the board once. The page is
+off when the home WiFi has no password.
+
 Buttons (the BOOT button, or any button in the pin setup):
 
 - short press: toggles that button's relay;

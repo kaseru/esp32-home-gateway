@@ -1,18 +1,19 @@
 //! Setup mode: the board opens its own WiFi "zgw-dev-XXXX" and serves a page at http://192.168.4.1 to set the home
-//! WiFi and the pin setup. Saving restarts the board into normal mode.
+//! WiFi and the pin setup. Saving restarts the board into normal mode. In normal mode the same page is served on the
+//! board's address in the home WiFi, with the WiFi password as login.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use esp_idf_svc::eventloop::EspSystemEventLoop;
 use esp_idf_svc::hal::modem::Modem;
-use esp_idf_svc::http::server::{Configuration as HttpCfg, EspHttpServer};
+use esp_idf_svc::http::server::{Configuration as HttpCfg, EspHttpConnection, EspHttpServer, Request};
 use esp_idf_svc::http::Method;
-use esp_idf_svc::io::Write;
+use esp_idf_svc::io::{EspIOError, Write};
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::wifi::{AccessPointConfiguration, AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 use log::{info, warn};
-use zgw_core::devcfg;
+use zgw_core::{basic, devcfg};
 use zgw_core::wdev::mac_str;
 
 use crate::store::Store;
@@ -21,6 +22,7 @@ const TAG: &str = "SETUP";
 /// With home WiFi already saved, go back to normal mode after this long (e.g. setup mode entered by mistake)
 const TIMEOUT_MS: u64 = 10 * 60 * 1000;
 const MAX_BODY: usize = 2048;
+const HTML: [(&str, &str); 2] = [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")];
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -82,7 +84,7 @@ button{width:100%;padding:12px;font:inherit;font-weight:600;color:#fff;backgroun
 .err{background:#fdecec;color:#a61b1b;border-radius:8px;padding:10px 12px;margin-bottom:16px}";
 
 /// Vietnamese labels, swapped in by the page script when the phone's language is Vietnamese
-const VI: &str = r#"{"Wi-Fi device setup":"Cài đặt thiết bị Wi-Fi","Home WiFi":"WiFi nhà","Network name":"Tên mạng","Password":"Mật khẩu","Leave empty for an open network":"Để trống nếu mạng không có mật khẩu","Pins":"Chân GPIO","Forget the gateway (pair again)":"Quên gateway (ghép lại từ đầu)","Save and restart":"Lưu và khởi động lại","Board":"Mạch","Firmware":"Phiên bản","Gateway":"Gateway","Paired":"Đã ghép","Not paired":"Chưa ghép","Saved. The board is restarting and joins your WiFi.":"Đã lưu. Mạch đang khởi động lại và vào WiFi nhà.","Then open the gateway web, Devices, Add Wi-Fi device.":"Sau đó mở web gateway, mục Thiết bị, bấm Thêm thiết bị Wi-Fi."}"#;
+const VI: &str = r#"{"Wi-Fi device setup":"Cài đặt thiết bị Wi-Fi","Home WiFi":"WiFi nhà","Network name":"Tên mạng","Password":"Mật khẩu","Leave empty for an open network":"Để trống nếu mạng không có mật khẩu","Leave empty to keep the saved one":"Để trống để giữ mật khẩu đang lưu","Pins":"Chân GPIO","Forget the gateway (pair again)":"Quên gateway (ghép lại từ đầu)","Save and restart":"Lưu và khởi động lại","Board":"Mạch","Firmware":"Phiên bản","Gateway":"Gateway","Paired":"Đã ghép","Not paired":"Chưa ghép","Saved. The board is restarting and joins your WiFi.":"Đã lưu. Mạch đang khởi động lại và vào WiFi nhà.","Then open the gateway web, Devices, Add Wi-Fi device.":"Sau đó mở web gateway, mục Thiết bị, bấm Thêm thiết bị Wi-Fi."}"#;
 
 fn page(st: &Store, nets: &[String], err: Option<&str>, cfg_text: Option<&str>) -> String {
     let (ssid, _) = st.wifi().unwrap_or_default();
@@ -97,7 +99,7 @@ fn page(st: &Store, nets: &[String], err: Option<&str>, cfg_text: Option<&str>) 
 <form method=post action=/save>\
 <div class=card><label for=ssid data-t>Network name</label><input id=ssid name=ssid list=nets required maxlength=32 value=\"{ssid}\">\
 <datalist id=nets>{opts}</datalist>\
-<label for=pass data-t>Password</label><input id=pass name=pass type=password maxlength=64 placeholder=\"Leave empty for an open network\" data-tp></div>\
+<label for=pass data-t>Password</label><input id=pass name=pass type=password maxlength=64 placeholder=\"{pass_hint}\" data-tp></div>\
 <div class=card><label for=cfg data-t>Pins</label><textarea id=cfg name=cfg spellcheck=false>{cfg}</textarea><pre>{help}</pre></div>\
 <div class=card><dl><dt data-t>Board</dt><dd>{chip}</dd><dt data-t>Firmware</dt><dd>{fw}</dd><dt data-t>Gateway</dt><dd data-t>{paired}</dd></dl>\
 <label class=check><input type=checkbox name=forget value=1><span data-t>Forget the gateway (pair again)</span></label></div>\
@@ -105,6 +107,7 @@ fn page(st: &Store, nets: &[String], err: Option<&str>, cfg_text: Option<&str>) 
         chip = crate::chip(),
         mac = mac_str(&crate::sta_mac()),
         ssid = esc(&ssid),
+        pass_hint = if ssid.is_empty() { "Leave empty for an open network" } else { "Leave empty to keep the saved one" },
         cfg = esc(&cfg),
         help = esc(HELP),
         fw = crate::FW_VERSION,
@@ -121,12 +124,13 @@ document.documentElement.lang='vi'}}</script>"
     )
 }
 
-fn done_page() -> String {
+fn done_page(paired: bool, back: bool) -> String {
+    let next = if paired { "" } else { "<p data-t>Then open the gateway web, Devices, Add Wi-Fi device.</p>" };
+    let back = if back { "<meta http-equiv=refresh content=\"15;url=/\">" } else { "" };
     format!(
-        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
+        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">{back}\
 <title>Wi-Fi device setup</title><style>{STYLE}</style></head><body><main><div class=card>\
-<p data-t>Saved. The board is restarting and joins your WiFi.</p>\
-<p data-t>Then open the gateway web, Devices, Add Wi-Fi device.</p></div></main>{}</body></html>",
+<p data-t>Saved. The board is restarting and joins your WiFi.</p>{next}</div></main>{}</body></html>",
         script()
     )
 }
@@ -149,7 +153,94 @@ fn scan(wifi: &mut BlockingWifi<EspWifi<'_>>) -> Vec<String> {
     out
 }
 
-pub fn run(modem: Modem, sysloop: EspSystemEventLoop, part: EspDefaultNvsPartition, st: Store, has_creds: bool) -> ! {
+/// What a request may do: the page is open in setup mode, else it needs the WiFi password (any user name).
+fn allowed(req: &Request<&mut EspHttpConnection>, login: &Option<String>) -> bool {
+    let Some(want) = login else { return true };
+    let Some(h) = req.header("Authorization") else { return false };
+    let ok = basic::password_ok(h, want);
+    if !ok {
+        warn!(target: TAG, "Setup page: wrong password");
+        std::thread::sleep(Duration::from_secs(1)); // slows down guessing
+    }
+    ok
+}
+
+fn refuse(req: Request<&mut EspHttpConnection>) -> Result<(), EspIOError> {
+    let h = [("WWW-Authenticate", "Basic realm=\"WiFi password\", charset=\"UTF-8\""), ("Content-Type", "text/plain; charset=utf-8")];
+    req.into_response(401, None, &h)?.write_all("Password = the home WiFi password / Mật khẩu = mật khẩu WiFi nhà".as_bytes())
+}
+
+/// The setup page. `login`: password it asks for (home WiFi), None in setup mode.
+pub fn serve(st: Arc<Store>, nets: Vec<String>, login: Option<String>) -> Option<EspHttpServer<'static>> {
+    // Few sockets: lwIP has 10 for everything, the gateway link needs one
+    let conf = HttpCfg { stack_size: 10240, max_open_sockets: 4, lru_purge_enable: true, ..Default::default() };
+    let mut server = EspHttpServer::new(&conf).map_err(|e| warn!(target: TAG, "No setup page: {e}")).ok()?;
+    let (nets, login) = (Arc::new(nets), Arc::new(login));
+    {
+        let (st, nets, login) = (st.clone(), nets.clone(), login.clone());
+        server
+            .fn_handler("/", Method::Get, move |req| -> Result<(), EspIOError> {
+                if !allowed(&req, &login) {
+                    return refuse(req);
+                }
+                let html = page(&st, &nets, None, None);
+                req.into_response(200, None, &HTML)?.write_all(html.as_bytes())
+            })
+            .ok()?;
+    }
+    server
+        .fn_handler("/save", Method::Post, move |mut req| -> Result<(), EspIOError> {
+            if !allowed(&req, &login) {
+                return refuse(req);
+            }
+            if !basic::same_origin(req.header("Origin"), req.header("Host")) {
+                return req.into_response(403, None, &[])?.write_all(b"Wrong origin");
+            }
+            let mut body = Vec::new();
+            let mut buf = [0u8; 256];
+            loop {
+                let n = req.read(&mut buf)?;
+                if n == 0 || body.len() + n > MAX_BODY {
+                    break;
+                }
+                body.extend_from_slice(&buf[..n]);
+            }
+            let body = String::from_utf8_lossy(&body).into_owned();
+            let ssid = form_field(&body, "ssid").unwrap_or_default().trim().to_string();
+            let pass = form_field(&body, "pass").unwrap_or_default();
+            let cfg = form_field(&body, "cfg").unwrap_or_default().replace("\r\n", "\n");
+            let forget = form_field(&body, "forget").is_some();
+            let old_pass = st.wifi().map(|w| w.1).unwrap_or_default();
+            let err = if ssid.is_empty() || ssid.len() > 32 {
+                Some("Enter the WiFi network name (up to 32 characters).".to_string())
+            } else if !pass.is_empty() && (pass.len() < 8 || pass.len() > 64) {
+                Some("The WiFi password must be 8 to 64 characters.".to_string())
+            } else {
+                devcfg::parse(&cfg).err().map(|e| format!("Pins: {e}"))
+            };
+            let html = if let Some(e) = err {
+                page(&st, &nets, Some(&e), Some(&cfg))
+            } else {
+                // Empty password field keeps the saved one when the network did not change
+                let same = st.wifi().is_some_and(|w| w.0 == ssid);
+                st.set_wifi(&ssid, if pass.is_empty() && same { &old_pass } else { &pass });
+                st.set_cfg_text(&cfg);
+                st.set_gas_clean(None); // maybe another sensor: learn clean air again
+                if forget {
+                    st.set_key(None);
+                }
+                info!(target: TAG, "Saved WiFi “{ssid}” and pin setup, restarting");
+                crate::restart_soon(1500);
+                // On the home WiFi the page comes back by itself after the restart
+                done_page(st.key().is_some(), login.is_some() && same)
+            };
+            req.into_response(200, None, &HTML)?.write_all(html.as_bytes())
+        })
+        .ok()?;
+    Some(server)
+}
+
+pub fn run(modem: Modem, sysloop: EspSystemEventLoop, part: EspDefaultNvsPartition, st: Arc<Store>, has_creds: bool) -> ! {
     let m = crate::sta_mac();
     let ap_name = format!("zgw-dev-{:02x}{:02x}", m[4], m[5]);
     let mut wifi = BlockingWifi::wrap(EspWifi::new(modem, sysloop.clone(), Some(part)).expect("WiFi"), sysloop)
@@ -164,65 +255,10 @@ pub fn run(modem: Modem, sysloop: EspSystemEventLoop, part: EspDefaultNvsPartiti
     wifi.set_configuration(&Configuration::Mixed(ClientConfiguration::default(), ap)).expect("WiFi config");
     wifi.start().expect("WiFi start");
     crate::limit_tx_power();
-    let nets = Arc::new(scan(&mut wifi));
+    let nets = scan(&mut wifi);
     info!(target: TAG, "Setup mode: join WiFi “{ap_name}”, open http://192.168.4.1 ({} networks found)", nets.len());
 
-    let st = Arc::new(st);
-    let mut server = EspHttpServer::new(&HttpCfg { stack_size: 10240, ..Default::default() }).expect("HTTP server");
-    {
-        let (st, nets) = (st.clone(), nets.clone());
-        server
-            .fn_handler("/", Method::Get, move |req| -> Result<(), esp_idf_svc::io::EspIOError> {
-                let html = page(&st, &nets, None, None);
-                req.into_response(200, None, &[("Content-Type", "text/html; charset=utf-8")])?.write_all(html.as_bytes())
-            })
-            .expect("handler");
-    }
-    {
-        let (st, nets) = (st.clone(), nets.clone());
-        server
-            .fn_handler("/save", Method::Post, move |mut req| -> Result<(), esp_idf_svc::io::EspIOError> {
-                let mut body = Vec::new();
-                let mut buf = [0u8; 256];
-                loop {
-                    let n = req.read(&mut buf)?;
-                    if n == 0 || body.len() + n > MAX_BODY {
-                        break;
-                    }
-                    body.extend_from_slice(&buf[..n]);
-                }
-                let body = String::from_utf8_lossy(&body).into_owned();
-                let ssid = form_field(&body, "ssid").unwrap_or_default().trim().to_string();
-                let pass = form_field(&body, "pass").unwrap_or_default();
-                let cfg = form_field(&body, "cfg").unwrap_or_default().replace("\r\n", "\n");
-                let forget = form_field(&body, "forget").is_some();
-                let old_pass = st.wifi().map(|w| w.1).unwrap_or_default();
-                let err = if ssid.is_empty() || ssid.len() > 32 {
-                    Some("Enter the WiFi network name (up to 32 characters).".to_string())
-                } else if !pass.is_empty() && (pass.len() < 8 || pass.len() > 64) {
-                    Some("The WiFi password must be 8 to 64 characters.".to_string())
-                } else {
-                    devcfg::parse(&cfg).err().map(|e| format!("Pins: {e}"))
-                };
-                let html = if let Some(e) = err {
-                    page(&st, &nets, Some(&e), Some(&cfg))
-                } else {
-                    // Empty password field keeps the saved one when the network did not change
-                    let same = st.wifi().is_some_and(|w| w.0 == ssid);
-                    st.set_wifi(&ssid, if pass.is_empty() && same { &old_pass } else { &pass });
-                    st.set_cfg_text(&cfg);
-                    st.set_gas_clean(None); // maybe another sensor: learn clean air again
-                    if forget {
-                        st.set_key(None);
-                    }
-                    info!(target: TAG, "Saved WiFi “{ssid}” and pin setup, restarting");
-                    crate::restart_soon(1500);
-                    done_page()
-                };
-                req.into_response(200, None, &[("Content-Type", "text/html; charset=utf-8")])?.write_all(html.as_bytes())
-            })
-            .expect("handler");
-    }
+    let _server = serve(st, nets, None).expect("HTTP server");
 
     let start = crate::now_ms();
     loop {
