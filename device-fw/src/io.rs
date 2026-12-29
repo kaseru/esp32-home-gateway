@@ -362,7 +362,7 @@ impl Ios {
             Kind::Relay { on, .. } => s.on = Some(*on),
             Kind::Input { d, active_low } => s.active = Some(d.stable != *active_low),
             Kind::Dust(d) => s.pm25 = d.value,
-            Kind::Pms(d) => s.pm25 = d.value,
+            Kind::Pms(d) => [s.pm1, s.pm25, s.pm10] = d.value.map_or([None; 3], |v| v.map(Some)),
             Kind::Dht(d) => (s.temperature, s.humidity) = d.value.unzip(),
             Kind::Gas(_, g) => s.active = g.g.active,
         }

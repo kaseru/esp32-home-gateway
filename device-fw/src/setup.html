@@ -228,7 +228,7 @@ function nowText(n) {
   if (x.on != null) s = t(x.on ? 'on' : 'off');
   else if (x.active != null) s = t(x.kind === 'contact' ? (x.active ? 'open' : 'closed') : x.active ? 'triggered' : 'normal');
   else if (x.temperature != null) s = `${f(x.temperature, 1)}°C, ${f(x.humidity, 0)}%`;
-  else if (x.pm25 != null) s = `${f(x.pm25, 0)} µg/m³`;
+  else if (x.pm25 != null) s = x.pm10 == null ? `${f(x.pm25, 0)} µg/m³` : `PM1.0 ${f(x.pm1, 0)}, PM2.5 ${f(x.pm25, 0)}, PM10 ${f(x.pm10, 0)} µg/m³`;
   else s = t('no reading yet');
   return `${t('Now:')} ${s}`;
 }

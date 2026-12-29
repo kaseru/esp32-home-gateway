@@ -58,7 +58,7 @@ the same way. Their IEEE address is made from the board's WiFi MAC with `ff:fe` 
 | `cover` (roller shutter, curtain) | `position`: 0 = closed … 100 = open | `open`, `close`, `stop`, `position` |
 | `contact`, `water`, `smoke`, `gas`, `co`, `motion`, `vibration`, `other` (alarm sensors) | `active` (door open / water / smoke…), `tamper`, `battery_low` | none |
 | `climate` | `temperature` (°C), `humidity` (%) | none |
-| `dust` (fine dust sensor) | `pm25` (µg/m³) | none |
+| `dust` (fine dust sensor) | `pm25` (PM2.5), `pm1` (PM1.0), `pm10` (PM10), all in µg/m³; `pm1` and `pm10` are `null` when the sensor measures PM2.5 only | none |
 | `button` (wireless scene switch) | `last`: `{button, press}` of the last press, `press` = `single`, `double`, `hold` (Tuya) or `on`, `off`, `toggle` (standard remotes) | none |
 
 New kinds may appear later; ignore kinds you do not know.

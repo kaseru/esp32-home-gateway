@@ -80,7 +80,7 @@ class Board:
         if kind == "climate":
             return {"temperature": 24.5, "humidity": 60.0}
         if kind == "dust":
-            return {"pm25": 18.0}
+            return {"pm25": 18.0, "pm1": 11.0, "pm10": 24.0}
         return {"active": False}
 
     def load_key(self):

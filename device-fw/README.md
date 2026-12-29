@@ -46,7 +46,7 @@ contact 4              door contact on GPIO 4 (open = high, pulled up)
 water 5 low            leak sensor on GPIO 5, wet = low
 smoke 6 low            also: gas, co, motion, vibration
 dust 3                 Winsen ZPH02 fine dust sensor (PM2.5) on GPIO 3, see below
-dust 5 uart            Plantower PMS7003 fine dust sensor (PM2.5), its TX on GPIO 5, see below
+dust 5 uart            Plantower PMS7003 fine dust sensor (PM1.0, PM2.5, PM10), its TX on GPIO 5, see below
 climate 5              DHT11 temperature / humidity sensor, data on GPIO 5
 gas 0 analog           MQ-2 gas sensor, AO on GPIO 0 through a divider, see below
 auto off               optional: do not look for sensors by itself, see below
@@ -83,7 +83,9 @@ Mount it upright (warm air pulls the dust through) and give it 5 minutes to warm
 
 **PMS7003 dust sensor**: VCC to 5V (its fan needs it), GND to G, TX to the GPIO, nothing on the other pins. Its signals are
 3.3 V, no divider needed. One per board. On the sensor, the two VCC pins are at the end of the connector nearest the
-corner. No reading for the first 30 s, then the average PM2.5 of every 10 s in µg/m³.
+corner. No reading for the first 30 s, then the averages of every 10 s in µg/m³: PM1.0,
+PM2.5 and PM10. Never open it (the manual forbids it); keep it at least 20 cm above the floor, away from kitchen and
+bathroom, so that less dust and grease gets in.
 
 The board also reports its chip temperature, WiFi signal, free RAM, uptime and last boot reason every 30 s; they show in
 the device's details on the gateway web.

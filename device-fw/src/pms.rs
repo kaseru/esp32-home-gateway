@@ -13,10 +13,10 @@ pub struct Pms {
     msgs: dust::Pms,
     /// Start of the averaging window; in the future while warming up
     since: u64,
-    sum: u32,
+    sum: [u32; 3],
     count: u32,
-    /// PM2.5 in whole µg/m³; None until the first window ends, or when no valid message comes
-    pub value: Option<f32>,
+    /// PM1.0, PM2.5 and PM10 in whole µg/m³; None until the first window ends, or when no valid message comes
+    pub value: Option<[f32; 3]>,
 }
 
 impl Pms {
@@ -39,7 +39,7 @@ impl Pms {
         if e != [sys::ESP_OK; 3] {
             log::warn!(target: "DUST", "No serial port on GPIO {pin}: {e:?}");
         }
-        Self { pin, msgs: Default::default(), since: crate::now_ms() + WARMUP_MS, sum: 0, count: 0, value: None }
+        Self { pin, msgs: Default::default(), since: crate::now_ms() + WARMUP_MS, sum: [0; 3], count: 0, value: None }
     }
 
     /// True when a new window changed the reading.
@@ -52,7 +52,9 @@ impl Pms {
             }
             for &b in &buf[..n as usize] {
                 if let Some(v) = self.msgs.feed(b).filter(|_| now >= self.since) {
-                    self.sum += v as u32;
+                    for (s, v) in self.sum.iter_mut().zip(v) {
+                        *s += v as u32;
+                    }
                     self.count += 1;
                 }
             }
@@ -60,12 +62,12 @@ impl Pms {
         if now < self.since + WINDOW_MS {
             return false;
         }
-        let v = (self.count > 0).then(|| (self.sum as f32 / self.count as f32).round());
-        (self.since, self.sum, self.count) = (now, 0, 0);
+        let v = (self.count > 0).then(|| self.sum.map(|s| (s as f32 / self.count as f32).round()));
+        (self.since, self.sum, self.count) = (now, [0; 3], 0);
         let changed = v != self.value;
         if changed {
             match v {
-                Some(x) => log::info!(target: "DUST", "PM2.5 {x} µg/m³ on GPIO {}", self.pin),
+                Some([a, b, c]) => log::info!(target: "DUST", "PM1.0 {a}, PM2.5 {b}, PM10 {c} µg/m³ on GPIO {}", self.pin),
                 None => log::warn!(target: "DUST", "No valid signal from the dust sensor on GPIO {}", self.pin),
             }
         }

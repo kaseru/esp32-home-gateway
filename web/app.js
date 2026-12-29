@@ -299,6 +299,8 @@ function wifiAlarmBadge(e) {
 const PM_LEVELS = [[25, 'Good', ''], [50, 'Fair', ''], [80, 'Poor', 'text-warning'], [150, 'Bad', 'text-destructive'], [Infinity, 'Very bad', 'text-destructive']];
 const pmLevel = (v) => PM_LEVELS.find((l) => v <= l[0]);
 const pmLevelHtml = (v) => `<span class="${pmLevel(v)[2]}">${t(pmLevel(v)[1])}</span>`;
+// PM1.0 and PM10, from sensors that measure them besides PM2.5
+const pmMore = (e) => [['PM1.0', e.pm1], ['PM10', e.pm10]].filter(([, v]) => v != null).map(([k, v]) => ` · <span class="nowrap num">${k}: ${nf0.format(v)}</span>`).join('');
 function wifiReading(e) {
   if (e.kind === 'dust') {
     return e.pm25 == null ? '' : `<span class="reading" aria-label="${t('Readings')}"><span class="reading-main num">${nf0.format(e.pm25)}</span><span class="reading-sub">µg/m³</span></span>`;
@@ -988,7 +990,7 @@ function widgetHtml(d, w) {
   }
   if (w.kind === 'wdust') {
     const v = w.x.pm25;
-    return wrow(wicon('wind'), esc(w.label), v == null ? t('No readings yet') : pmLevelHtml(v),
+    return wrow(wicon('wind'), esc(w.label), v == null ? t('No readings yet') : pmLevelHtml(v) + pmMore(w.x),
       v == null ? '' : `<span class="w-reading"><span class="w-big num">${nf0.format(v)}</span><span class="w-small">µg/m³</span></span>`);
   }
   if (w.kind === 'cover') {
@@ -2157,7 +2159,7 @@ function wifiLiveHtml(d) {
       const haz = x.hazard && x.active;
       const right = WSENSOR[x.kind] ? wifiReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
       return `<div class="list-item"><span class="item-icon${haz ? ' is-alarm' : x.active ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
-        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}</div>`;
+        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}${pmMore(x)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}</div>`;
     }).join('')}</div></div>`;
   }
   if (!eps.length && !ins.length) html += `<p class="muted">${t('The board has not said what it can do yet.')}</p>`;

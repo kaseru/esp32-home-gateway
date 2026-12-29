@@ -734,6 +734,8 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
                 "temperature": r2(st.temperature),
                 "humidity": r2(st.humidity),
                 "pm25": r2(st.pm25),
+                "pm1": r2(st.pm1),
+                "pm10": r2(st.pm10),
             })
         })
         .collect();

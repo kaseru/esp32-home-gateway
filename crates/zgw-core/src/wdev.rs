@@ -295,8 +295,10 @@ pub struct EpState {
     /// Climate: °C and % RH
     pub temperature: Option<f32>,
     pub humidity: Option<f32>,
-    /// Dust: PM2.5 in µg/m³
+    /// Dust: PM2.5 in µg/m³, and PM1.0 / PM10 from sensors that measure them
     pub pm25: Option<f32>,
+    pub pm1: Option<f32>,
+    pub pm10: Option<f32>,
 }
 
 impl EpState {
@@ -307,7 +309,7 @@ impl EpState {
     /// Take every field the new report has. A dust report without a value means the sensor gives no reading any more.
     pub fn merge(&mut self, n: &EpState, kind: EpKind) {
         if kind == EpKind::Dust {
-            self.pm25 = n.pm25;
+            (self.pm25, self.pm1, self.pm10) = (n.pm25, n.pm1, n.pm10);
         }
         macro_rules! take {
             ($($f:ident),*) => { $( if n.$f.is_some() { self.$f = n.$f; } )* };
@@ -329,7 +331,9 @@ impl EpState {
         put("battery_low", self.battery_low.map(Value::from));
         put("temperature", self.temperature.map(|x| Value::from((x as f64 * 100.0).round() / 100.0)));
         put("humidity", self.humidity.map(|x| Value::from((x as f64 * 10.0).round() / 10.0)));
-        put("pm25", self.pm25.map(|x| Value::from((x as f64 * 10.0).round() / 10.0)));
+        for (k, v) in [("pm25", self.pm25), ("pm1", self.pm1), ("pm10", self.pm10)] {
+            put(k, v.map(|x| Value::from((x as f64 * 10.0).round() / 10.0)));
+        }
         Value::Object(m)
     }
 
@@ -346,6 +350,8 @@ impl EpState {
             temperature: f("temperature"),
             humidity: f("humidity"),
             pm25: f("pm25").filter(|x| *x >= 0.0),
+            pm1: f("pm1").filter(|x| *x >= 0.0),
+            pm10: f("pm10").filter(|x| *x >= 0.0),
         })
     }
 }
@@ -967,6 +973,7 @@ mod tests {
                     EpState { on: Some(false), ..EpState::new(1) },
                     EpState { temperature: Some(21.5), humidity: Some(55.0), ..EpState::new(3) },
                     EpState { pm25: Some(35.5), ..EpState::new(4) },
+                    EpState { pm25: Some(139.0), pm1: Some(95.0), pm10: Some(164.0), ..EpState::new(5) },
                 ],
                 hw: Some(Hw { temp: Some(48.5), rssi: Some(-61), up: Some(3600), heap: Some(150_000), ..Default::default() }),
             },
@@ -1198,9 +1205,9 @@ mod tests {
     #[test]
     fn dust_without_a_value_clears_the_reading() {
         let mut s = EpState::new(1);
-        s.merge(&EpState { pm25: Some(35.0), ..EpState::new(1) }, EpKind::Dust);
-        assert_eq!(s.pm25, Some(35.0));
+        s.merge(&EpState { pm25: Some(35.0), pm1: Some(20.0), pm10: Some(41.0), ..EpState::new(1) }, EpKind::Dust);
+        assert_eq!((s.pm25, s.pm1, s.pm10), (Some(35.0), Some(20.0), Some(41.0)));
         s.merge(&EpState::new(1), EpKind::Dust);
-        assert_eq!(s.pm25, None);
+        assert_eq!((s.pm25, s.pm1, s.pm10), (None, None, None));
     }
 }

@@ -151,7 +151,9 @@ fn wdev_thing_json(v: &wdev::View, e: &EpInfo) -> Value {
             st.insert("humidity".into(), r2(x.humidity).into());
         }
         Kind::Dust => {
-            st.insert("pm25".into(), x.pm25.map(|x| (x as f64 * 10.0).round() / 10.0).into());
+            for (k, v) in [("pm25", x.pm25), ("pm1", x.pm1), ("pm10", x.pm10)] {
+                st.insert(k.into(), v.map(|x| (x as f64 * 10.0).round() / 10.0).into());
+            }
         }
         Kind::Cover | Kind::Button => {}
     }

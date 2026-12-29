@@ -57,8 +57,9 @@ const PMS_LEN: usize = 32;
 pub struct Pms([u8; PMS_LEN]);
 
 impl Pms {
-    /// Take the next byte; PM2.5 in µg/m³ (the "atmospheric environment" value) when it completes a valid message.
-    pub fn feed(&mut self, b: u8) -> Option<u16> {
+    /// Take the next byte; PM1.0, PM2.5 and PM10 in µg/m³ (the "atmospheric environment" values) when it completes a
+    /// valid message.
+    pub fn feed(&mut self, b: u8) -> Option<[u16; 3]> {
         // Always the last 32 bytes, so a lost or extra byte costs one message only
         self.0.rotate_left(1);
         self.0[PMS_LEN - 1] = b;
@@ -67,7 +68,7 @@ impl Pms {
             return None;
         }
         let sum: u16 = self.0[..PMS_LEN - 2].iter().map(|&x| x as u16).sum();
-        (sum == word(PMS_LEN - 2)).then(|| word(12))
+        (sum == word(PMS_LEN - 2)).then(|| [word(10), word(12), word(14)])
     }
 }
 
@@ -93,14 +94,14 @@ mod tests {
         };
         let (a, b) = (pms_msg(139), pms_msg(300));
         assert_eq!(a.len(), PMS_LEN);
-        assert_eq!(run(&[&a[..], &b].concat()), [139, 300]);
+        assert_eq!(run(&[&a[..], &b].concat()), [[95, 139, 164], [95, 300, 164]]);
         // Starts in the middle of a message; a byte is lost; a byte is wrong
-        assert_eq!(run(&[&a[9..], &b].concat()), [300]);
-        assert_eq!(run(&[&a[..7], &a[8..], &b].concat()), [300]);
+        assert_eq!(run(&[&a[9..], &b].concat()), [[95, 300, 164]]);
+        assert_eq!(run(&[&a[..7], &a[8..], &b].concat()), [[95, 300, 164]]);
         let mut bad = a.clone();
         bad[13] ^= 1;
-        assert_eq!(run(&[&bad[..], &b].concat()), [300]);
-        assert_eq!(run(&[0; 100]), [0u16; 0]);
+        assert_eq!(run(&[&bad[..], &b].concat()), [[95, 300, 164]]);
+        assert_eq!(run(&[0; 100]), [[0u16; 3]; 0]);
     }
 
     #[test]
