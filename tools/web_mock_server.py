@@ -196,6 +196,22 @@ def onoff_later(dev, ep, state):
     threading.Thread(target=answer, daemon=True).start()
 
 
+def measure_later(dev, e, on):
+    """Dust sensor that rests: starts up (3 s here), then sends live values."""
+    def run():
+        e["measure"] = "warmup" if on else "idle"
+        push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": e["ep"], "ok": True, "error": ""})
+        push_event({"type": "devices"})
+        if on:
+            time.sleep(3)
+            if e["measure"] == "warmup":
+                e["measure"] = "live"
+                e["pm25"] += 7
+                push_event({"type": "devices"})
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def rejoin_later(dev):
     """Pick parent again: the sensor wakes up after a few seconds, rejoins, and takes the closest router (or stays)."""
     def run():
@@ -277,7 +293,7 @@ def _wifi_ieee(mac):
 
 def _wep(ep, kind, **st):
     e = {"ep": ep, "kind": kind, "name": "", "hazard": kind in HAZARDS, "on": None, "active": None, "tamper": False,
-         "battery_low": False, "temperature": None, "humidity": None, "pm25": None, "pm1": None, "pm10": None}
+         "battery_low": False, "temperature": None, "humidity": None, "pm25": None, "pm1": None, "pm10": None, "measure": None}
     e.update(st)
     return e
 
@@ -374,9 +390,9 @@ def mesh_devices(name):
               "192.168.1.77", seen=21, hw=_whw(77.2, -79, 340, "Brownout")),
         _wifi("34:85:18:6b:7f:05", "Garage door", "C3-RELAY1", [_wep(1, "switch", on=False), _wep(2, "contact", active=False)],
               "192.168.1.80", seen=412, offline=True),
-        _wifi("34:85:18:6b:91:3a", "Air monitor", "C3-DUST", [_wep(1, "dust", pm25=18.0, pm1=11.0, pm10=24.0)], "192.168.1.81", hw=_whw(41.0, -52, 266400)),
+        _wifi("34:85:18:6b:91:3a", "Air monitor", "C3-DUST", [_wep(1, "dust", pm25=18.0, pm1=11.0, pm10=24.0, measure="live")], "192.168.1.81", hw=_whw(41.0, -52, 266400)),
         _wifi("34:85:18:6b:91:3b", "Workshop", "C3-AIR",
-              [_wep(1, "switch", on=True), _wep(2, "dust", pm25=139.0, pm1=95.0, pm10=164.0), _wep(3, "dust", pm25=172.0), _wep(4, "dust")], "192.168.1.82"),
+              [_wep(1, "switch", on=True), _wep(2, "dust", pm25=139.0, pm1=95.0, pm10=164.0, measure="idle"), _wep(3, "dust", pm25=172.0), _wep(4, "dust")], "192.168.1.82"),
     ]
 
 
@@ -857,6 +873,10 @@ class Handler(SimpleHTTPRequestHandler):
             ep = next((e for e in (dev or {}).get("endpoints") or [] if e["ep"] == body.get("ep")), None)
             if not dev:
                 return self._json(404, {"error": "Device not found"})
+            dust = next((e for e in (dev.get("wifi") or {}).get("eps", []) if e["ep"] == body.get("ep") and e.get("measure")), None)
+            if dust and not dev["offline"]:
+                measure_later(dev, dust, body.get("state") == "on")
+                return self._json(202)
             if not ep or 0x0006 not in ep["in"] or body.get("state") not in ("on", "off", "toggle"):
                 return self._json(400, {"error": "This endpoint cannot be switched on/off"})
             if dev.get("wifi") and dev["offline"]:

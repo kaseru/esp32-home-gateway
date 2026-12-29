@@ -1,6 +1,8 @@
 //! Fine dust sensors: the messages of a Plantower PMS7003 (`Pms`), and the Winsen ZPH02 in PWM mode (MOD pin left open): once a second the output goes low, for longer the
 //! more dust there is. Turns that low time into µg/m³ of PM2.5.
 
+use crate::wdev::Measure;
+
 /// (low time in % of the period, µg/m³), read off the curve "PM2.5 low pulse rate" (figure 8) in the ZPH02 manual.
 /// The sensor never goes below 0.5 %, so 5 µg/m³ means "5 or less".
 const ZPH02: [(f32, f32); 19] = [
@@ -72,9 +74,249 @@ impl Pms {
     }
 }
 
+/// Commands to the PMS7003: fan and laser off / on
+pub const PMS_SLEEP: [u8; 7] = [0x42, 0x4d, 0xe4, 0, 0, 0x01, 0x73];
+pub const PMS_WAKE: [u8; 7] = [0x42, 0x4d, 0xe4, 0, 1, 0x01, 0x74];
+
+/// The fan needs 30 s after a start for stable values
+const WARMUP_MS: u64 = 30_000;
+/// One reading every 5 minutes: warm up, measure, rest
+const MEASURE_MS: u64 = 30_000;
+const REST_MS: u64 = 240_000;
+/// Averaging window, and a shorter one while someone watches
+const WINDOW_MS: u64 = 10_000;
+const LIVE_WINDOW_MS: u64 = 3_000;
+/// Live measuring ends by itself
+const LIVE_MS: u64 = 180_000;
+/// Messages this long after the sleep command mean that the sensor did not get it
+const GRACE_MS: u64 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Phase {
+    /// Until this time
+    Warmup(u64),
+    /// Until this time, then rest
+    Measure(u64),
+    /// Since this time; messages heard although it should be silent
+    Rest(u64, u32),
+}
+
+/// Runs a PMS7003: averages its messages, lets it rest between readings when its RX is wired, measures live on request.
+pub struct PmsCtl {
+    msgs: Pms,
+    /// We can send to the sensor
+    tx: bool,
+    phase: Phase,
+    live_until: Option<u64>,
+    /// Current averaging window
+    since: u64,
+    sum: [u32; 3],
+    count: u32,
+    /// The sensor ignores the sleep command (wire missing): it then just measures all the time
+    pub deaf: bool,
+    /// PM1.0, PM2.5 and PM10 in whole µg/m³, kept while it rests; None = no valid message comes
+    pub value: Option<[f32; 3]>,
+    /// Command to send now
+    pub send: Option<&'static [u8]>,
+}
+
+impl PmsCtl {
+    pub fn new(now: u64, tx: bool) -> Self {
+        Self {
+            msgs: Pms::default(),
+            tx,
+            phase: Phase::Warmup(now + WARMUP_MS),
+            live_until: None,
+            since: now,
+            sum: [0; 3],
+            count: 0,
+            deaf: false,
+            value: None,
+            // It may still sleep from before a restart of the board
+            send: tx.then_some(&PMS_WAKE),
+        }
+    }
+
+    /// None: it cannot be controlled, it measures all the time
+    pub fn mode(&self) -> Option<Measure> {
+        if !self.tx || self.deaf {
+            return None;
+        }
+        Some(match (self.live_until, self.phase) {
+            (None, _) => Measure::Idle,
+            (_, Phase::Measure(_)) => Measure::Live,
+            _ => Measure::Warmup,
+        })
+    }
+
+    /// Start or stop live measuring.
+    pub fn live(&mut self, now: u64, on: bool) {
+        self.live_until = on.then_some(now + LIVE_MS);
+        match self.phase {
+            Phase::Rest(..) if on => self.wake(now),
+            Phase::Measure(_) if !on => self.phase = Phase::Measure(now),
+            _ => {}
+        }
+    }
+
+    fn wake(&mut self, now: u64) {
+        self.send = Some(&PMS_WAKE);
+        self.phase = Phase::Warmup(now + WARMUP_MS);
+    }
+
+    fn window(&mut self, now: u64) {
+        (self.since, self.sum, self.count) = (now, [0; 3], 0);
+    }
+
+    /// Take the bytes received since the last call; true when the reading or the mode changed.
+    pub fn poll(&mut self, now: u64, bytes: &[u8]) -> bool {
+        let before = (self.value, self.mode());
+        for &b in bytes {
+            let Some(v) = self.msgs.feed(b) else { continue };
+            match &mut self.phase {
+                Phase::Measure(_) => {
+                    self.count += 1;
+                    for (s, v) in self.sum.iter_mut().zip(v) {
+                        *s += v as u32;
+                    }
+                }
+                Phase::Rest(since, heard) if now >= *since + GRACE_MS => *heard += 1,
+                _ => {}
+            }
+        }
+        if self.live_until.is_some_and(|t| now >= t) {
+            self.live(now, false);
+        }
+        match self.phase {
+            Phase::Warmup(until) if now >= until => {
+                self.window(now);
+                self.phase = Phase::Measure(now + MEASURE_MS);
+            }
+            Phase::Rest(_, heard) if heard >= 3 => {
+                self.deaf = true;
+                self.window(now);
+                self.phase = Phase::Measure(now + REST_MS); // then try again: the wire may be there by then
+            }
+            Phase::Rest(since, _) if now >= since + REST_MS => {
+                self.deaf = false;
+                self.wake(now);
+            }
+            Phase::Rest(since, 0) if now >= since + 2 * GRACE_MS => self.deaf = false,
+            Phase::Measure(until) => {
+                let len = if self.live_until.is_some() { LIVE_WINDOW_MS } else { WINDOW_MS };
+                if now >= self.since + len {
+                    let n = self.count as f32;
+                    self.value = (self.count > 0).then(|| self.sum.map(|s| (s as f32 / n).round()));
+                    self.window(now);
+                    if self.tx && self.value.is_none() {
+                        self.send = Some(&PMS_WAKE); // the last one may have been lost
+                    } else if self.tx && self.live_until.is_none() && now >= until {
+                        self.send = Some(&PMS_SLEEP);
+                        self.phase = Phase::Rest(now, 0);
+                    }
+                }
+            }
+            _ => {}
+        }
+        (self.value, self.mode()) != before
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sensor that sends once a second while awake; `wired`: it gets our commands
+    struct Sim {
+        c: PmsCtl,
+        now: u64,
+        awake: bool,
+        wired: bool,
+        awake_s: u64,
+    }
+
+    impl Sim {
+        fn new(tx: bool, wired: bool) -> Self {
+            Self { c: PmsCtl::new(0, tx), now: 0, awake: true, wired, awake_s: 0 }
+        }
+
+        fn run(&mut self, secs: u64) {
+            for _ in 0..secs {
+                self.now += 1000;
+                self.awake_s += self.awake as u64;
+                let m = if self.awake { pms_msg((self.now / 1000) as u16) } else { vec![] };
+                self.c.poll(self.now, &m);
+                if let Some(s) = self.c.send.take().filter(|_| self.wired) {
+                    self.awake = s == PMS_WAKE;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pms_rests_between_readings() {
+        let mut s = Sim::new(true, true);
+        s.run(29);
+        assert_eq!((s.c.value, s.c.mode()), (None, Some(Measure::Idle)));
+        s.run(33);
+        assert!(!s.awake && s.c.value.is_some());
+        let first = s.c.value;
+        s.run(200);
+        assert_eq!((s.awake, s.c.value), (false, first)); // the reading stays
+        s.run(3600);
+        assert!(s.c.value != first);
+        assert!((s.awake_s as f32 / (s.now / 1000) as f32) < 0.25, "{} of {}", s.awake_s, s.now / 1000);
+    }
+
+    #[test]
+    fn pms_live() {
+        let mut s = Sim::new(true, true);
+        s.run(100);
+        assert!(!s.awake);
+        s.c.live(s.now, true);
+        assert_eq!(s.c.mode(), Some(Measure::Warmup));
+        s.run(35);
+        assert_eq!(s.c.mode(), Some(Measure::Live));
+        let v = s.c.value;
+        s.run(4);
+        assert!(s.c.value != v); // a new value every 3 s
+        s.run(180);
+        assert!(!s.awake && s.c.mode() == Some(Measure::Idle));
+        // Stopped by hand
+        s.c.live(s.now, true);
+        s.run(40);
+        assert!(s.awake);
+        s.c.live(s.now, false);
+        s.run(12);
+        assert!(!s.awake);
+    }
+
+    #[test]
+    fn pms_without_the_wire_measures_all_the_time() {
+        for tx in [false, true] {
+            let mut s = Sim::new(tx, false);
+            s.run(90);
+            assert_eq!((s.c.mode(), s.c.deaf), (None, tx));
+            for _ in 0..40 {
+                let v = s.c.value;
+                s.run(25);
+                assert!(s.c.value.is_some() && s.c.value != v);
+            }
+            // Wire fitted later
+            s.wired = true;
+            s.run(300);
+            assert_eq!(s.c.mode(), tx.then_some(Measure::Idle));
+        }
+    }
+
+    #[test]
+    fn pms_unplugged() {
+        let mut s = Sim::new(true, true);
+        s.run(45);
+        (s.awake, s.wired) = (false, false);
+        s.run(600);
+        assert_eq!(s.c.value, None);
+    }
 
     fn pms_msg(pm25: u16) -> Vec<u8> {
         let mut m = vec![0x42, 0x4d, 0, 28];

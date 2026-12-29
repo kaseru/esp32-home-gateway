@@ -209,14 +209,19 @@ impl Net {
             }
             Msg::Cmd { c, ep, cmd, .. } => {
                 let kind = self.eps.iter().find(|e| e.ep == ep).map(|e| e.kind);
-                let ok = kind.is_some_and(|k| ios.is_relay(ep, k));
-                if ok && c > self.last_c {
+                let dust = kind == Some(EpKind::Dust);
+                let ok = if dust { ios.state(ep).is_some_and(|s| s.measure.is_some()) } else { kind.is_some_and(|k| ios.is_relay(ep, k)) };
+                if ok && c > self.last_c && dust {
+                    self.last_c = c;
+                    ios.measure(ep, cmd);
+                    info!(target: TAG, "Live measuring on {ep}: {} (from the gateway)", cmd.as_str());
+                } else if ok && c > self.last_c {
                     self.last_c = c;
                     let on = cmd.apply(ios.relay(ep).unwrap_or(false));
                     ios.set_relay(ep, on);
                     info!(target: TAG, "Relay {ep} {} (from the gateway)", if on { "on" } else { "off" });
                 }
-                let d = self.link.result(c, ok, (!ok).then_some("No relay on that endpoint"));
+                let d = self.link.result(c, ok, (!ok).then_some("This endpoint takes no commands"));
                 self.send(&d);
                 if ok {
                     self.changed(ep);

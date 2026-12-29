@@ -394,7 +394,9 @@ pub fn onoff(ieee: &[u8; 8], ep: u8, cmd: SwitchCmd) -> Result<(), CmdErr> {
         let mut guard = st();
         let s = &mut *guard;
         let i = board_index(s, ieee).ok_or(CmdErr::NotFound)?;
-        if !s.boards[i].eps.iter().any(|e| e.ep == ep && e.kind == EpKind::Switch) {
+        // Dust sensors that can measure live take on / off too
+        let live = s.live[i].states.iter().any(|x| x.ep == ep && x.measure.is_some());
+        if !live && !s.boards[i].eps.iter().any(|e| e.ep == ep && e.kind == EpKind::Switch) {
             return Err(CmdErr::NotSupported);
         }
         if !s.links[i].online(now) || s.live[i].addr.is_none() {

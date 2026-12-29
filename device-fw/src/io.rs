@@ -3,7 +3,7 @@
 
 use esp_idf_svc::sys;
 use zgw_core::devcfg::{Cfg, EpCfg, Io};
-use zgw_core::wdev::{EpInfo, EpKind, EpState};
+use zgw_core::wdev::{EpInfo, EpKind, EpState, Measure, SwitchCmd};
 
 use crate::dht::{self, Dht};
 use crate::dust::Dust;
@@ -180,7 +180,7 @@ impl Ios {
                     };
                     eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: k });
                 }
-                Io::Pms { pin } => eps.push(Ep { ep: e.ep, pin, info: kind, kind: Kind::Pms(Pms::new(pin)) }),
+                Io::Pms { pin, tx } => eps.push(Ep { ep: e.ep, pin, info: kind, kind: Kind::Pms(Pms::new(pin, tx)) }),
                 Io::Dht { pin } => eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Dht(Dht::new(pin)) }),
                 Io::Gas { pin } => {
                     eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Gas(Adc::new(pin), Gas::new(crate::now_ms(), st)) });
@@ -346,6 +346,14 @@ impl Ios {
         true
     }
 
+    /// Start or stop live measuring; false if the endpoint cannot do that.
+    pub fn measure(&mut self, ep: u8, cmd: SwitchCmd) -> bool {
+        let Some(Kind::Pms(d)) = self.eps.iter_mut().find(|e| e.ep == ep).map(|e| &mut e.kind) else { return false };
+        let Some(mode) = d.ctl.mode() else { return false };
+        d.ctl.live(crate::now_ms(), cmd.apply(mode != Measure::Idle));
+        true
+    }
+
     /// Save changed relay states (restored after a power cut).
     pub fn persist(&mut self, st: &Store) {
         for ep in std::mem::take(&mut self.dirty) {
@@ -362,7 +370,10 @@ impl Ios {
             Kind::Relay { on, .. } => s.on = Some(*on),
             Kind::Input { d, active_low } => s.active = Some(d.stable != *active_low),
             Kind::Dust(d) => s.pm25 = d.value,
-            Kind::Pms(d) => [s.pm1, s.pm25, s.pm10] = d.value.map_or([None; 3], |v| v.map(Some)),
+            Kind::Pms(d) => {
+                [s.pm1, s.pm25, s.pm10] = d.ctl.value.map_or([None; 3], |v| v.map(Some));
+                s.measure = d.ctl.mode();
+            }
             Kind::Dht(d) => (s.temperature, s.humidity) = d.value.unzip(),
             Kind::Gas(_, g) => s.active = g.g.active,
         }

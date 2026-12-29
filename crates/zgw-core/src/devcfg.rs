@@ -9,6 +9,7 @@
 //! water 5 low             water probe module on GPIO 5, wet = pin low
 //! dust 3                  Winsen ZPH02 fine dust sensor in PWM mode, its PM2.5 output on GPIO 3
 //! dust 5 uart             Plantower PMS7003 fine dust sensor, its TX pin on GPIO 5 (one per board)
+//! dust 5 uart tx=6        the same with its RX pin on GPIO 6: it rests between readings, which makes it last longer
 //! climate 4               DHT11 temperature / humidity sensor, data on GPIO 4
 //! gas 1 analog            MQ-2 module, analog output on GPIO 1 through a 10k/10k divider
 //! auto off                do not look for sensors on the free auto pins (ESP32-C3, see `auto_eps`)
@@ -30,8 +31,8 @@ pub enum Io {
     Input { pin: u8, active_low: bool },
     /// Winsen ZPH02 PWM output
     Dust { pin: u8 },
-    /// Plantower PMS7003 serial output
-    Pms { pin: u8 },
+    /// Plantower PMS7003 serial output; `tx`: GPIO wired to its RX, to put it to sleep
+    Pms { pin: u8, tx: Option<u8> },
     /// DHT11
     Dht { pin: u8 },
     /// MQ-2 analog output, halved by a divider
@@ -75,7 +76,11 @@ impl Cfg {
                     v.push(pin);
                     v.extend(button);
                 }
-                Io::Input { pin, .. } | Io::Dust { pin } | Io::Pms { pin } | Io::Dht { pin } | Io::Gas { pin } => v.push(pin),
+                Io::Pms { pin, tx } => {
+                    v.push(pin);
+                    v.extend(tx);
+                }
+                Io::Input { pin, .. } | Io::Dust { pin } | Io::Dht { pin } | Io::Gas { pin } => v.push(pin),
             }
         }
         v
@@ -107,7 +112,7 @@ impl Io {
     /// Main GPIO
     pub fn pin(&self) -> u8 {
         match *self {
-            Io::Relay { pin, .. } | Io::Input { pin, .. } | Io::Dust { pin } | Io::Pms { pin } | Io::Dht { pin } | Io::Gas { pin } => pin,
+            Io::Relay { pin, .. } | Io::Input { pin, .. } | Io::Dust { pin } | Io::Pms { pin, .. } | Io::Dht { pin } | Io::Gas { pin } => pin,
         }
     }
 }
@@ -183,7 +188,7 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
             return Err(err(format!("at most {MAX_EPS} endpoints")));
         }
         let p = pin(words.next().ok_or_else(|| err("missing GPIO number".into()))?).map_err(err)?;
-        let (mut low, mut high, mut analog, mut uart, mut button, mut ep) = (false, false, false, false, None, None);
+        let (mut low, mut high, mut analog, mut uart, mut button, mut tx, mut ep) = (false, false, false, false, None, None, None);
         for w in words {
             match w {
                 "low" => low = true,
@@ -194,9 +199,10 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                     let n = w[3..].parse::<u8>().ok().filter(|n| (1..=MAX_EPS as u8).contains(n));
                     ep = Some(n.ok_or_else(|| err(format!("ep= must be 1 to {MAX_EPS}")))?);
                 }
+                _ if w.starts_with("tx=") => tx = Some(pin(&w[3..]).map_err(err)?),
                 _ => match w.strip_prefix("btn=") {
                     Some(b) => button = Some(pin(b).map_err(err)?),
-                    None => return Err(err(format!("unknown option “{w}” (low, high, analog, uart, btn=<GPIO>)"))),
+                    None => return Err(err(format!("unknown option “{w}” (low, high, analog, uart, btn=<GPIO>, tx=<GPIO>)"))),
                 },
             }
         }
@@ -208,6 +214,9 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
         }
         if uart && kind != EpKind::Dust {
             return Err(err("uart is for dust only".into()));
+        }
+        if tx.is_some() && !uart {
+            return Err(err("tx= goes with dust … uart only".into()));
         }
         let io = match kind {
             EpKind::Switch => Io::Relay { pin: p, on_low: low, button },
@@ -230,7 +239,7 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                     return Err(err("only one PMS7003 per board".into()));
                 }
                 if uart {
-                    Io::Pms { pin: p }
+                    Io::Pms { pin: p, tx }
                 } else {
                     Io::Dust { pin: p }
                 }
@@ -277,7 +286,8 @@ mod tests {
         assert_eq!(c.model.as_deref(), Some("Garden gate"));
         assert_eq!(c.gateway, Some([192, 168, 1, 57]));
         assert_eq!(parse("dust 4").unwrap().eps[0], EpCfg { ep: 1, kind: EpKind::Dust, io: Io::Dust { pin: 4 } });
-        assert_eq!(parse("dust 5 uart").unwrap().eps[0], EpCfg { ep: 1, kind: EpKind::Dust, io: Io::Pms { pin: 5 } });
+        assert_eq!(parse("dust 5 uart").unwrap().eps[0], EpCfg { ep: 1, kind: EpKind::Dust, io: Io::Pms { pin: 5, tx: None } });
+        assert_eq!(parse("dust 5 uart tx=6").unwrap().eps[0].io, Io::Pms { pin: 5, tx: Some(6) });
         // Defaults per kind
         assert_eq!(parse("water 3").unwrap().eps[0].io, Io::Input { pin: 3, active_low: true });
         assert_eq!(parse("motion 3").unwrap().eps[0].io, Io::Input { pin: 3, active_low: false });
@@ -297,6 +307,8 @@ mod tests {
         assert!(parse("contact 4 uart").unwrap_err().contains("dust only"));
         assert!(parse("dust 4 uart\ndust 5 uart").unwrap_err().contains("only one PMS7003"));
         assert!(parse("dust 4\ndust 5 uart").is_ok());
+        assert!(parse("dust 5 tx=6").unwrap_err().contains("uart only"));
+        assert_eq!(parse("dust 5 uart tx=6\ncontact 6").unwrap_err(), "GPIO 6 is used twice");
         assert_eq!(parse("dust 5 uart\ncontact 5").unwrap_err(), "GPIO 5 is used twice");
         assert!(parse("climate 4 low").unwrap_err().contains("only a GPIO"));
         assert!(parse("smoke 1 analog").unwrap_err().contains("gas only"));

@@ -686,8 +686,14 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .w-reading { display: flex; flex-direction: column; align-items: flex-end; flex-shrink: 0; line-height: 1.15; }
 .w-big { font-size: 20px; font-weight: 600; }
 .w-small { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted-foreground); }
-.nowrap { white-space: nowrap; }
 .w-small .icon { width: 13px; height: 13px; color: var(--info); }
+/* Dust sensor: what it is doing and the live button, on their own line under the reading */
+.has-bar { flex-wrap: wrap; align-content: center; row-gap: 8px; }
+.wrow.has-bar { flex: 1 0 auto; }
+.wrows > .wrow:only-child .measure-bar { padding-left: 56px; }
+.measure-bar { flex: 0 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-left: 48px; }
+.measure-text { min-width: 0; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
+.measure-text.is-on { color: var(--primary); }
 /* Readings kept from before a gateway restart, not reported again yet */
 .is-old :is(.reading-main, .w-big, .metric-value, .icon) { color: var(--muted-foreground); }
 /* On/off row: the whole row is the switch */

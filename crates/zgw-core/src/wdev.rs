@@ -282,6 +282,31 @@ pub struct EpInfo {
     pub name: String,
 }
 
+/// What a dust sensor that rests between readings is doing
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measure {
+    /// A reading now and then
+    Idle,
+    /// Live measuring was asked for, the sensor is starting
+    Warmup,
+    /// Live: a new reading every few seconds
+    Live,
+}
+
+impl Measure {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Warmup => "warmup",
+            Self::Live => "live",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Idle, Self::Warmup, Self::Live].into_iter().find(|m| m.as_str() == s)
+    }
+}
+
 /// Last reported state of one endpoint; fields the board did not send stay None.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EpState {
@@ -299,6 +324,8 @@ pub struct EpState {
     pub pm25: Option<f32>,
     pub pm1: Option<f32>,
     pub pm10: Option<f32>,
+    /// Dust: only from sensors that can measure live on request (command on / off)
+    pub measure: Option<Measure>,
 }
 
 impl EpState {
@@ -309,7 +336,7 @@ impl EpState {
     /// Take every field the new report has. A dust report without a value means the sensor gives no reading any more.
     pub fn merge(&mut self, n: &EpState, kind: EpKind) {
         if kind == EpKind::Dust {
-            (self.pm25, self.pm1, self.pm10) = (n.pm25, n.pm1, n.pm10);
+            (self.pm25, self.pm1, self.pm10, self.measure) = (n.pm25, n.pm1, n.pm10, n.measure);
         }
         macro_rules! take {
             ($($f:ident),*) => { $( if n.$f.is_some() { self.$f = n.$f; } )* };
@@ -334,6 +361,7 @@ impl EpState {
         for (k, v) in [("pm25", self.pm25), ("pm1", self.pm1), ("pm10", self.pm10)] {
             put(k, v.map(|x| Value::from((x as f64 * 10.0).round() / 10.0)));
         }
+        put("measure", self.measure.map(|x| x.as_str().into()));
         Value::Object(m)
     }
 
@@ -352,6 +380,7 @@ impl EpState {
             pm25: f("pm25").filter(|x| *x >= 0.0),
             pm1: f("pm1").filter(|x| *x >= 0.0),
             pm10: f("pm10").filter(|x| *x >= 0.0),
+            measure: v.get("measure").and_then(Value::as_str).and_then(Measure::parse),
         })
     }
 }
@@ -973,7 +1002,7 @@ mod tests {
                     EpState { on: Some(false), ..EpState::new(1) },
                     EpState { temperature: Some(21.5), humidity: Some(55.0), ..EpState::new(3) },
                     EpState { pm25: Some(35.5), ..EpState::new(4) },
-                    EpState { pm25: Some(139.0), pm1: Some(95.0), pm10: Some(164.0), ..EpState::new(5) },
+                    EpState { pm25: Some(139.0), pm1: Some(95.0), pm10: Some(164.0), measure: Some(Measure::Live), ..EpState::new(5) },
                 ],
                 hw: Some(Hw { temp: Some(48.5), rssi: Some(-61), up: Some(3600), heap: Some(150_000), ..Default::default() }),
             },

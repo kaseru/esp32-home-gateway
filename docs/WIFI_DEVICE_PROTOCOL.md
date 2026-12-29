@@ -62,7 +62,10 @@ kind. `kind` is one of:
 | `switch` | Relay or light, can be switched | `on` |
 | `contact`, `water`, `smoke`, `gas`, `co`, `motion`, `vibration` | Alarm sensor; `water`, `smoke`, `gas` and `co` are hazards and raise a warning on the web | `active`, optional `tamper`, `battery_low` |
 | `climate` | Temperature / humidity sensor | `temperature` (°C), `humidity` (%) |
-| `dust` | Fine dust sensor | `pm25` (µg/m³), optional `pm1` and `pm10`; leave them out when the sensor gives no reading |
+| `dust` | Fine dust sensor | `pm25` (µg/m³), optional `pm1` and `pm10`; leave them out when the sensor gives no reading. Optional `measure`, see below |
+
+`measure` is for a dust sensor that rests between readings and can measure live on request: `idle`, `warmup` (asked for,
+the sensor is starting) or `live`. With it the web shows a button that sends the commands `on` and `off` to the endpoint.
 
 **state**: current state of some or all endpoints. Sent on every local change (button, door opened) and for every
 endpoint every 30 s as a heartbeat. Only the fields that apply to the endpoint's kind.
@@ -102,7 +105,7 @@ false.
 {"t":"ack","s":305419896,"n":2,"ack":2}
 ```
 
-**cmd**: switch a relay. `cmd` is `on`, `off` or `toggle`. `c` is the command id: when the gateway sends a command
+**cmd**: switch a relay, or start / stop live measuring of a dust sensor that reports `measure`. `cmd` is `on`, `off` or `toggle`. `c` is the command id: when the gateway sends a command
 again because no result came, it uses a new `n` but the same `c`. The board carries out a command only if `c` is
 higher than the last one it carried out, and answers every copy with a result.
 

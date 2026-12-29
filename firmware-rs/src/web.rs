@@ -736,6 +736,7 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
                 "pm25": r2(st.pm25),
                 "pm1": r2(st.pm1),
                 "pm10": r2(st.pm10),
+                "measure": st.measure.map(|m| m.as_str()),
             })
         })
         .collect();

@@ -301,6 +301,29 @@ const pmLevel = (v) => PM_LEVELS.find((l) => v <= l[0]);
 const pmLevelHtml = (v) => `<span class="${pmLevel(v)[2]}">${t(pmLevel(v)[1])}</span>`;
 // PM1.0 and PM10, from sensors that measure them besides PM2.5
 const pmMore = (e) => [['PM1.0', e.pm1], ['PM10', e.pm10]].filter(([, v]) => v != null).map(([k, v]) => ` · <span class="nowrap num">${k}: ${nf0.format(v)}</span>`).join('');
+// Dust sensor that rests between readings: what it is doing, and the button for live values
+const MEASURE = { idle: 'Measures every 5 minutes', warmup: 'Starting, live values in 30 seconds', live: 'Live, stops after 3 minutes' };
+function measureBar(d, x) {
+  if (!MEASURE[x.measure]) return '';
+  const on = x.measure !== 'idle', busy = S.pending.has(`${d.ieee}/${x.ep}`);
+  return `<span class="measure-bar"><span class="measure-text${on ? ' is-on' : ''}" role="status">${t(MEASURE[x.measure])}</span>
+    <button type="button" class="btn btn-outline btn-sm" data-action="measure" data-ieee="${esc(d.ieee)}" data-ep="${x.ep}" data-on="${on ? '' : 1}"
+    aria-label="${t(on ? 'Stop measuring' : 'Measure now')} – ${esc(devName(d))}"${busy ? ' aria-busy="true"' : ''}${busy || d.offline ? ' disabled' : ''}>${on ? t('Stop') : t('Measure now')}</button></span>`;
+}
+async function measureNow(ieee, ep, on) {
+  const key = `${ieee}/${ep}`;
+  if (S.pending.has(key)) return;
+  const p = {};
+  S.pending.set(key, p);
+  redrawSwitches();
+  try {
+    await api('POST', '/api/devices/onoff', { ieee, ep, state: on ? 'on' : 'off' });
+    // Without the WebSocket the result never comes
+    setTimeout(() => { if (S.pending.get(key) === p) { S.pending.delete(key); loadDevices(); } }, 8000);
+  } catch (err) {
+    onoffDone(key, false, err.message);
+  }
+}
 function wifiReading(e) {
   if (e.kind === 'dust') {
     return e.pm25 == null ? '' : `<span class="reading" aria-label="${t('Readings')}"><span class="reading-main num">${nf0.format(e.pm25)}</span><span class="reading-sub">µg/m³</span></span>`;
@@ -991,7 +1014,7 @@ function widgetHtml(d, w) {
   if (w.kind === 'wdust') {
     const v = w.x.pm25;
     return wrow(wicon('wind'), esc(w.label), v == null ? t('No readings yet') : pmLevelHtml(v) + pmMore(w.x),
-      v == null ? '' : `<span class="w-reading"><span class="w-big num">${nf0.format(v)}</span><span class="w-small">µg/m³</span></span>`);
+      (v == null ? '' : `<span class="w-reading"><span class="w-big num">${nf0.format(v)}</span><span class="w-small">µg/m³</span></span>`) + measureBar(d, w.x), w.x.measure ? 'has-bar' : '');
   }
   if (w.kind === 'cover') {
     return wrow(wicon('blinds'), single ? t('Roller shutter') : esc(w.label), '',
@@ -2158,8 +2181,8 @@ function wifiLiveHtml(d) {
     html += `<div class="field"><span class="section-label">${t('Inputs and sensors')}</span><div class="card list">${ins.map((x) => {
       const haz = x.hazard && x.active;
       const right = WSENSOR[x.kind] ? wifiReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
-      return `<div class="list-item"><span class="item-icon${haz ? ' is-alarm' : x.active ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
-        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}${pmMore(x)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}</div>`;
+      return `<div class="list-item${x.measure ? ' has-bar' : ''}"><span class="item-icon${haz ? ' is-alarm' : x.active ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
+        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}${pmMore(x)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}${measureBar(d, x)}</div>`;
     }).join('')}</div></div>`;
   }
   if (!eps.length && !ins.length) html += `<p class="muted">${t('The board has not said what it can do yet.')}</p>`;
@@ -2802,6 +2825,7 @@ const actions = {
   'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
   'remote-press'(btn) { runPress(btn.dataset.ieee, Number(btn.dataset.button)); },
   cover(btn) { coverCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.act); },
+  measure(btn) { measureNow(btn.dataset.ieee, Number(btn.dataset.ep), !!btn.dataset.on); },
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },
   async 'scan-map'(btn) {
