@@ -725,6 +725,7 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
             json!({
                 "ep": e.ep,
                 "kind": e.kind.as_str(),
+                "name": e.name,
                 "hazard": matches!(e.kind, EpKind::Alarm(k) if k.is_hazard()),
                 "on": st.on,
                 "active": st.active,
@@ -740,7 +741,7 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
         .eps
         .iter()
         .filter(|e| e.kind == EpKind::Switch)
-        .map(|e| json!({ "ep": e.ep, "in": [zgw_core::device::CL_ONOFF], "out": [], "on": v.state(e.ep).on }))
+        .map(|e| json!({ "ep": e.ep, "name": e.name, "in": [zgw_core::device::CL_ONOFF], "out": [], "on": v.state(e.ep).on }))
         .collect();
     json!({
         "ieee": eui64::format(&v.ieee),

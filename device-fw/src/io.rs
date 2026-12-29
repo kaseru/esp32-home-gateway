@@ -108,6 +108,7 @@ enum Kind {
 
 struct Ep {
     ep: u8,
+    pin: u8,
     info: EpKind,
     kind: Kind,
 }
@@ -144,6 +145,8 @@ pub struct Ios {
     eps: Vec<Ep>,
     buttons: Vec<Button>,
     autos: Vec<Auto>,
+    /// Names by GPIO
+    names: Vec<(u8, String)>,
     next_probe: u64,
     /// Set when a relay changed by command or button: persisted after a short delay to spare flash writes
     dirty: Vec<u8>,
@@ -159,7 +162,7 @@ impl Ios {
                 Io::Relay { pin, on_low, button } => {
                     let on = st.relay(e.ep).unwrap_or(false);
                     out_init(pin, on != on_low);
-                    eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Relay { pin, on_low, on } });
+                    eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Relay { pin, on_low, on } });
                     if let Some(b) = button {
                         buttons.push(Button { d: Debounce::new(b), ep: Some(e.ep), pressed_at: None });
                     }
@@ -173,14 +176,14 @@ impl Ios {
                     } else {
                         Kind::Dust(Dust::new(pin))
                     };
-                    eps.push(Ep { ep: e.ep, info: kind, kind: k });
+                    eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: k });
                 }
-                Io::Dht { pin } => eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Dht(Dht::new(pin)) }),
+                Io::Dht { pin } => eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Dht(Dht::new(pin)) }),
                 Io::Gas { pin } => {
-                    eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Gas(Adc::new(pin), Gas::new(crate::now_ms(), st)) });
+                    eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Gas(Adc::new(pin), Gas::new(crate::now_ms(), st)) });
                 }
                 Io::Input { pin, active_low } => {
-                    eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Input { d: Debounce::new(pin), active_low } });
+                    eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Input { d: Debounce::new(pin), active_low } });
                 }
             }
         }
@@ -215,11 +218,17 @@ impl Ios {
                 autos.push(Auto { cfg: c, found: false, votes: 0, adc });
             }
         }
-        Self { eps, buttons, autos, next_probe: 0, dirty: Vec::new() }
+        Self { eps, buttons, autos, names: cfg.names.clone(), next_probe: 0, dirty: Vec::new() }
     }
 
     pub fn ep_infos(&self) -> Vec<EpInfo> {
-        self.eps.iter().map(|e| EpInfo { ep: e.ep, kind: e.info }).collect()
+        let name = |pin| self.names.iter().find(|(p, _)| *p == pin).map(|(_, n)| n.clone()).unwrap_or_default();
+        self.eps.iter().map(|e| EpInfo { ep: e.ep, kind: e.info, name: name(e.pin) }).collect()
+    }
+
+    /// What is on each GPIO in use and its state, for the setup page
+    pub fn live(&self) -> Vec<(u8, EpKind, EpState)> {
+        self.eps.iter().filter_map(|e| Some((e.pin, e.info, self.state(e.ep)?))).collect()
     }
 
     /// Look at every auto pin; true when a sensor was fitted or removed.
@@ -250,7 +259,7 @@ impl Ios {
                     Io::Gas { .. } => Kind::Gas(a.adc.take(), Gas::new(now, st)),
                     _ => Kind::Input { d: Debounce::probed(pin), active_low: false },
                 };
-                self.eps.push(Ep { ep: a.cfg.ep, info: a.cfg.kind, kind });
+                self.eps.push(Ep { ep: a.cfg.ep, pin, info: a.cfg.kind, kind });
             } else if let Some(i) = at {
                 if let Kind::Gas(adc, _) = self.eps.remove(i).kind {
                     a.adc = adc;

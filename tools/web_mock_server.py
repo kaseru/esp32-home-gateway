@@ -276,7 +276,7 @@ def _wifi_ieee(mac):
 
 
 def _wep(ep, kind, **st):
-    e = {"ep": ep, "kind": kind, "hazard": kind in HAZARDS, "on": None, "active": None, "tamper": False,
+    e = {"ep": ep, "kind": kind, "name": "", "hazard": kind in HAZARDS, "on": None, "active": None, "tamper": False,
          "battery_low": False, "temperature": None, "humidity": None, "pm25": None}
     e.update(st)
     return e
@@ -286,7 +286,7 @@ def _wifi(mac, name, model, eps, ip, seen=8, offline=False, hw=None):
     return {"ieee": _wifi_ieee(mac), "short_addr": None, "name": name, "hidden": 0, "position": None, "manufacturer": "",
             "model": model, "type": "wifi", "power_source": 1, "interviewed": True, "interview_tries": 0,
             "last_seen_s": seen, "lqi": None, "rssi": None, "parent": None, "sensor": None,
-            "endpoints": [{"ep": e["ep"], "in": [6], "out": [], "on": e["on"]} for e in eps if e["kind"] == "switch"],
+            "endpoints": [{"ep": e["ep"], "name": e["name"], "in": [6], "out": [], "on": e["on"]} for e in eps if e["kind"] == "switch"],
             "offline": offline, "power": None, "remote": None, "alarm": None, "cover": None, "rejoin": None,
             "wifi": {"mac": mac, "ip": None if offline else ip, "fw": "0.1.0", "eps": eps, "hw": hw}}
 
@@ -367,7 +367,7 @@ def mesh_devices(name):
              alarm=_alarm("smoke")),
         # Wi-Fi boards
         _wifi("34:85:18:6b:01:2c", "Garden gate", "C3-RELAY2",
-              [_wep(1, "switch", on=True), _wep(2, "switch", on=False), _wep(3, "contact", active=True)], "192.168.1.73",
+              [_wep(1, "switch", on=True, name="Đèn cổng"), _wep(2, "switch", on=False), _wep(3, "contact", active=True, name="Cửa cổng chính")], "192.168.1.73",
               hw=_whw(48.5, -58, 266400)),
         _wifi("34:85:18:6b:44:90", "Pump room", "C3-PUMP",
               [_wep(1, "switch", on=False), _wep(2, "water", active=False), _wep(3, "climate", temperature=27.3, humidity=68.0)],

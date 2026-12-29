@@ -1694,11 +1694,12 @@ dependencies = [
 
 [[package]]
 name = "zgw_device"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "embuild",
  "esp-idf-svc",
  "log",
+ "serde_json",
  "zgw-core",
 ]
 

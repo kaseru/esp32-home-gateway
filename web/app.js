@@ -213,7 +213,8 @@ function devKind(d) {
   return n > 1 ? t('{n}-gang switch', { n }) : t('Plug or 1-gang switch');
 }
 const fmtW = (w) => `${(w && Math.abs(w) < 10 ? nf1 : nf0).format(w)} W`;
-const epLabel = (d, e) => (onoffEps(d).length > 1 ? t(d.wifi ? 'Relay {n}' : 'Button {n}', { n: onoffEps(d).indexOf(e) + 1 }) : t('On/off'));
+// A name given on the board's setup page comes first
+const epLabel = (d, e) => e.name || (onoffEps(d).length > 1 ? t(d.wifi ? 'Relay {n}' : 'Button {n}', { n: onoffEps(d).indexOf(e) + 1 }) : t('On/off'));
 // Toggle switch for one endpoint; in the device list, multi-button devices also show a label ("Button 1"…)
 function switchBtn(d, e, withLabel) {
   const key = `${d.ieee}/${e.ep}`;
@@ -284,6 +285,7 @@ function wifiKind(d) {
 }
 // Name of one input or sensor of a board: its kind, numbered when the board has several of that kind
 function wifiEpLabel(d, e) {
+  if (e.name) return e.name;
   const same = (d.wifi.eps || []).filter((x) => (ALARM[x.kind] ? !!ALARM[e.kind] : x.kind === e.kind));
   const base = t((WSENSOR[e.kind] || ALARM[e.kind])[1]);
   return same.length > 1 ? `${base} ${same.indexOf(e) + 1}` : base;
@@ -2144,7 +2146,7 @@ function wifiLiveHtml(d) {
     html += `<div class="field"><span class="section-label">${eps.length > 1 ? t('Relays') : t('On/off')}</span>
       <div class="card list">${eps.map((e) => {
         const st = e.on == null ? t('State unknown') : e.on ? t('On') : t('Off');
-        const multi = eps.length > 1;
+        const multi = eps.length > 1 || e.name;
         return `<div class="list-item"><span class="grow"><span class="title">${multi ? esc(epLabel(d, e)) : st}</span>
         <span class="sub">${multi ? `${st} · ` : ''}endpoint ${e.ep}</span></span>${switchBtn(d, e, false)}</div>`;
       }).join('')}</div></div>`;

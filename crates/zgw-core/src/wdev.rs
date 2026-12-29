@@ -14,7 +14,7 @@ use crate::ias;
 
 /// UDP port the gateway listens on
 pub const PORT: u16 = 47800;
-pub const MAX_DATAGRAM: usize = 512;
+pub const MAX_DATAGRAM: usize = 1024;
 /// Boards remembered by the gateway
 pub const MAX_BOARDS: usize = 16;
 /// Endpoints (relays, inputs, sensors) per board
@@ -271,10 +271,15 @@ impl EpKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Longest endpoint name, in bytes
+pub const EP_NAME_MAX: usize = 48;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpInfo {
     pub ep: u8,
     pub kind: EpKind,
+    /// Name given on the board's setup page ("" = none)
+    pub name: String,
 }
 
 /// Last reported state of one endpoint; fields the board did not send stay None.
@@ -489,7 +494,7 @@ impl Msg {
                     let kind = e.get("kind").and_then(Value::as_str).and_then(EpKind::parse);
                     if let (Some(ep), Some(kind)) = (ep, kind) {
                         if !eps.iter().any(|x| x.ep == ep as u8) && eps.len() < MAX_EPS {
-                            eps.push(EpInfo { ep: ep as u8, kind });
+                            eps.push(EpInfo { ep: ep as u8, kind, name: jstr(e, "name", EP_NAME_MAX) });
                         }
                     }
                 }
@@ -544,7 +549,13 @@ impl Msg {
         let v = match self {
             Msg::Hello(h) => json!({
                 "t": "hello", "dev": hex(&h.dev), "s": h.s, "n": h.n, "model": h.model, "fw": h.fw,
-                "eps": h.eps.iter().map(|e| json!({ "ep": e.ep, "kind": e.kind.as_str() })).collect::<Vec<_>>(),
+                "eps": h.eps.iter().map(|e| {
+                    let mut v = json!({ "ep": e.ep, "kind": e.kind.as_str() });
+                    if !e.name.is_empty() {
+                        v["name"] = e.name.as_str().into();
+                    }
+                    v
+                }).collect::<Vec<_>>(),
             }),
             Msg::State { dev, s, n, st, hw } => {
                 let st: Vec<Value> = st.iter().map(|x| x.to_json()).collect();
@@ -790,7 +801,8 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
 }
 
 /// [count] then per board: mac[6] key[32] hidden u16 LE, wpos (0xFF = none), model, fw, name (each: len u8 + UTF-8),
-/// endpoint count, then (ep, kind code) pairs.
+/// endpoint count, then (ep, kind code) pairs. After the last board, for each board: how many endpoints have a name, then
+/// ep and name of each. Records written before endpoint names existed end before that part; older firmware ignores it.
 pub fn encode_boards(boards: &[Board]) -> Vec<u8> {
     let mut out = vec![boards.len().min(MAX_BOARDS) as u8];
     for b in boards.iter().take(MAX_BOARDS) {
@@ -806,6 +818,14 @@ pub fn encode_boards(boards: &[Board]) -> Vec<u8> {
         for e in eps {
             out.push(e.ep);
             out.push(e.kind.code());
+        }
+    }
+    for b in boards.iter().take(MAX_BOARDS) {
+        let named: Vec<&EpInfo> = b.eps.iter().take(MAX_EPS).filter(|e| !e.name.is_empty()).collect();
+        out.push(named.len() as u8);
+        for e in named {
+            out.push(e.ep);
+            put_str(&mut out, &e.name);
         }
     }
     out
@@ -836,10 +856,28 @@ pub fn decode_boards(b: &[u8]) -> Option<Vec<Board>> {
         for _ in 0..ne {
             let e = take(2)?;
             if let Some(kind) = EpKind::from_code(e[1]) {
-                eps.push(EpInfo { ep: e[0], kind });
+                eps.push(EpInfo { ep: e[0], kind, name: String::new() });
             }
         }
         out.push(Board { mac, key, model, fw, name, eps, hidden, wpos });
+    }
+    if p == b.len() {
+        return Some(out);
+    }
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let s = b.get(p..p + n)?;
+        p += n;
+        Some(s)
+    };
+    for board in &mut out {
+        for _ in 0..take(1)?[0] {
+            let h = take(2)?;
+            let (ep, n) = (h[0], h[1] as usize);
+            let name = String::from_utf8_lossy(take(n)?).into_owned();
+            if let Some(e) = board.eps.iter_mut().find(|e| e.ep == ep) {
+                e.name = name;
+            }
+        }
     }
     Some(out)
 }
@@ -847,6 +885,10 @@ pub fn decode_boards(b: &[u8]) -> Option<Vec<Board>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn info(ep: u8, kind: EpKind) -> EpInfo {
+        EpInfo { ep, kind, name: String::new() }
+    }
 
     fn h(s: &str) -> String {
         s.to_string()
@@ -909,7 +951,7 @@ mod tests {
             n,
             model: "C3-RELAY".into(),
             fw: "0.1.0".into(),
-            eps: vec![EpInfo { ep: 1, kind: EpKind::Switch }, EpInfo { ep: 2, kind: EpKind::Alarm(ias::Kind::Contact) }],
+            eps: vec![info(1, EpKind::Switch), info(2, EpKind::Alarm(ias::Kind::Contact))],
         })
     }
 
@@ -944,11 +986,28 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_names() {
+        // The longest hello still fits in one datagram, tag included
+        let eps: Vec<EpInfo> = (100..100 + MAX_EPS as u8)
+            .map(|ep| EpInfo { name: "ề".repeat(EP_NAME_MAX / 3), ..info(ep, EpKind::Alarm(ias::Kind::Vibration)) })
+            .collect();
+        let m = Msg::Hello(Hello { dev: MAC, s: u32::MAX, n: u32::MAX, model: "M".repeat(31), fw: "1".repeat(31), eps });
+        let d = seal(&m.to_json(), Some(&KEY));
+        assert!(d.len() <= MAX_DATAGRAM, "{}", d.len());
+        assert_eq!(Msg::parse(&m.to_json()), Some(m));
+        let Some(Msg::Hello(h)) = Msg::parse(&format!(
+            r#"{{"t":"hello","dev":"010203040506","s":1,"n":1,"eps":[{{"ep":1,"kind":"switch","name":"{}"}}]}}"#,
+            "ề".repeat(40)
+        )) else { panic!() };
+        assert_eq!(h.eps[0].name, "ề".repeat(16));
+    }
+
+    #[test]
     fn unknown_kind_and_fields_ignored() {
         let j = r#"{"t":"hello","dev":"010203040506","s":1,"n":1,"model":"X","fw":"1","extra":5,
             "eps":[{"ep":1,"kind":"switch"},{"ep":2,"kind":"dimmer"},{"ep":3,"kind":"water"},{"ep":1,"kind":"contact"},{"ep":0,"kind":"switch"}]}"#;
         let Some(Msg::Hello(hl)) = Msg::parse(j) else { panic!() };
-        assert_eq!(hl.eps, vec![EpInfo { ep: 1, kind: EpKind::Switch }, EpInfo { ep: 3, kind: EpKind::Alarm(ias::Kind::Water) }]);
+        assert_eq!(hl.eps, vec![info(1, EpKind::Switch), info(3, EpKind::Alarm(ias::Kind::Water))]);
         assert_eq!(Msg::parse(r#"{"t":"party"}"#), None);
         assert_eq!(Msg::parse("not json"), None);
         assert_eq!(Msg::parse(r#"{"t":"cmd","s":1,"n":1,"c":1,"ep":1,"cmd":"dim"}"#), None);
@@ -1039,7 +1098,7 @@ mod tests {
     #[test]
     fn board_side() {
         let mut b = BoardLink::new(MAC, None, 7);
-        let hello_d = b.hello("C3", "1", &[EpInfo { ep: 1, kind: EpKind::Switch }]);
+        let hello_d = b.hello("C3", "1", &[info(1, EpKind::Switch)]);
         assert!(!hello_d.contains('\n'), "unpaired hello has no tag");
         // Gateway pairs it
         let (macs, keys, mut links) = (vec![MAC], vec![[5u8; 32]], vec![Link::default()]);
@@ -1117,9 +1176,9 @@ mod tests {
                 fw: "0.1.0".into(),
                 name: "Đèn sân".into(),
                 eps: vec![
-                    EpInfo { ep: 1, kind: EpKind::Switch },
-                    EpInfo { ep: 2, kind: EpKind::Alarm(ias::Kind::Smoke) },
-                    EpInfo { ep: 3, kind: EpKind::Climate },
+                    info(1, EpKind::Switch),
+                    info(2, EpKind::Alarm(ias::Kind::Smoke)),
+                    EpInfo { name: "Phòng khách".into(), ..info(3, EpKind::Climate) },
                 ],
                 hidden: 0x0102,
                 wpos: Some(3),
@@ -1127,7 +1186,11 @@ mod tests {
             Board { mac: [9; 6], key: [1; 32], model: String::new(), fw: String::new(), name: String::new(), eps: vec![], hidden: 0, wpos: None },
         ];
         let e = encode_boards(&b);
-        assert_eq!(decode_boards(&e), Some(b));
+        assert_eq!(decode_boards(&e), Some(b.clone()));
+        // Written by a firmware without endpoint names: 1 count byte per board, plus ep, length and 13 bytes of name
+        let mut old = b;
+        old[0].eps[2].name.clear();
+        assert_eq!(decode_boards(&e[..e.len() - 2 - 2 - "Phòng khách".len()]), Some(old));
         assert_eq!(decode_boards(&e[..e.len() - 1]), None);
         assert_eq!(decode_boards(&[0]), Some(vec![]));
     }

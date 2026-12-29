@@ -1,15 +1,17 @@
 //! Pin setup of a Wi-Fi device board (device-fw), written as text on the board's setup page so one firmware fits every
 //! board: which GPIO drives each relay, which one reads each input. One line per endpoint, endpoints numbered from 1
-//! in line order:
+//! in line order unless `ep=` says otherwise:
 //!
 //! ```text
 //! switch 8 low btn=9      relay on GPIO 8, on when the pin is low; push button on GPIO 9 toggles it
+//! switch 10 ep=3          relay kept as endpoint 3 after the line before it was removed
 //! contact 4               door contact on GPIO 4 (reed switch to GND: open door = pin high = active)
 //! water 5 low             water probe module on GPIO 5, wet = pin low
 //! dust 3                  Winsen ZPH02 fine dust sensor in PWM mode, its PM2.5 output on GPIO 3
 //! climate 4               DHT11 temperature / humidity sensor, data on GPIO 4
 //! gas 1 analog            MQ-2 module, analog output on GPIO 1 through a 10k/10k divider
 //! auto off                do not look for sensors on the free auto pins (ESP32-C3, see `auto_eps`)
+//! name 4 Front door       name of whatever is on GPIO 4, also of a sensor found by itself (optional)
 //! model Garden gate       model name shown on the gateway (optional)
 //! gateway 192.168.1.57    gateway address, when broadcast does not reach it (optional)
 //! ```
@@ -17,7 +19,7 @@
 //! Inputs use the internal pull-up. Buttons connect the pin to GND. Lines starting with `#` are comments.
 
 use crate::ias;
-use crate::wdev::{EpInfo, EpKind, MAX_EPS};
+use crate::wdev::{EpInfo, EpKind, EP_NAME_MAX, MAX_EPS};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Io {
@@ -47,11 +49,18 @@ pub struct Cfg {
     pub gateway: Option<[u8; 4]>,
     /// "auto off": only the endpoints written in the setup
     pub no_auto: bool,
+    /// Names by GPIO
+    pub names: Vec<(u8, String)>,
 }
 
 impl Cfg {
     pub fn ep_infos(&self) -> Vec<EpInfo> {
-        self.eps.iter().map(|e| EpInfo { ep: e.ep, kind: e.kind }).collect()
+        self.eps.iter().map(|e| EpInfo { ep: e.ep, kind: e.kind, name: self.name(e.io.pin()) }).collect()
+    }
+
+    /// Name of what is on a GPIO, "" when it has none
+    pub fn name(&self, pin: u8) -> String {
+        self.names.iter().find(|(p, _)| *p == pin).map(|(_, n)| n.clone()).unwrap_or_default()
     }
 
     /// Every GPIO used, for the duplicate check
@@ -137,6 +146,19 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                 c.model = Some(m.to_string());
                 continue;
             }
+            "name" => {
+                let p = pin(words.next().ok_or_else(|| err("missing GPIO number".into()))?).map_err(err)?;
+                let n = words.collect::<Vec<_>>().join(" ");
+                // Quotes and backslashes would grow in JSON, past the size of a datagram
+                if n.is_empty() || n.len() > EP_NAME_MAX || n.contains(|c: char| c == '"' || c == '\\' || c.is_control()) {
+                    return Err(err(format!("a name must be 1–{EP_NAME_MAX} bytes, without quotes or \\")));
+                }
+                if c.names.iter().any(|(q, _)| *q == p) {
+                    return Err(err(format!("GPIO {p} already has a name")));
+                }
+                c.names.push((p, n));
+                continue;
+            }
             "gateway" => {
                 let ip: Vec<u8> = words.next().unwrap_or("").split('.').filter_map(|x| x.parse().ok()).collect();
                 let ip: [u8; 4] = ip.try_into().map_err(|_| err("gateway must be an IPv4 address like 192.168.1.57".into()))?;
@@ -158,12 +180,16 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
             return Err(err(format!("at most {MAX_EPS} endpoints")));
         }
         let p = pin(words.next().ok_or_else(|| err("missing GPIO number".into()))?).map_err(err)?;
-        let (mut low, mut high, mut analog, mut button) = (false, false, false, None);
+        let (mut low, mut high, mut analog, mut button, mut ep) = (false, false, false, None, None);
         for w in words {
             match w {
                 "low" => low = true,
                 "high" => high = true,
                 "analog" => analog = true,
+                _ if w.starts_with("ep=") => {
+                    let n = w[3..].parse::<u8>().ok().filter(|n| (1..=MAX_EPS as u8).contains(n));
+                    ep = Some(n.ok_or_else(|| err(format!("ep= must be 1 to {MAX_EPS}")))?);
+                }
                 _ => match w.strip_prefix("btn=") {
                     Some(b) => button = Some(pin(b).map_err(err)?),
                     None => return Err(err(format!("unknown option “{w}” (low, high, analog, btn=<GPIO>)"))),
@@ -201,7 +227,11 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                 Io::Dht { pin: p }
             }
         };
-        c.eps.push(EpCfg { ep: c.eps.len() as u8 + 1, kind, io });
+        let ep = ep.unwrap_or(c.eps.len() as u8 + 1);
+        if c.eps.iter().any(|e| e.ep == ep) {
+            return Err(err(format!("endpoint {ep} is used twice")));
+        }
+        c.eps.push(EpCfg { ep, kind, io });
     }
     let mut pins = c.pins();
     pins.sort_unstable();
@@ -219,7 +249,7 @@ mod tests {
     fn default_board() {
         let c = parse(DEFAULT).unwrap();
         assert_eq!(c.eps, vec![EpCfg { ep: 1, kind: EpKind::Switch, io: Io::Relay { pin: 8, on_low: true, button: Some(9) } }]);
-        assert_eq!(c.ep_infos(), vec![EpInfo { ep: 1, kind: EpKind::Switch }]);
+        assert_eq!(c.ep_infos(), vec![EpInfo { ep: 1, kind: EpKind::Switch, name: String::new() }]);
     }
 
     #[test]
@@ -267,6 +297,22 @@ mod tests {
         assert_eq!(nums("auto off"), [0u8; 0]);
         let seven: String = [0, 2, 5, 6, 7, 8, 10].iter().map(|p| format!("contact {p}\n")).collect();
         assert_eq!(nums(&seven), [11]);
+    }
+
+    #[test]
+    fn names_and_numbers() {
+        let c = parse("switch 8 low btn=9\ncontact 5 ep=3\nname 5 Cửa  trước # front\nname 4 Phòng khách").unwrap();
+        assert_eq!(c.eps[1].ep, 3);
+        assert_eq!(c.ep_infos()[1].name, "Cửa trước");
+        assert_eq!(c.ep_infos()[0].name, "");
+        assert_eq!(c.name(4), "Phòng khách"); // a sensor found by itself
+        assert_eq!(c.auto_eps().len(), 3); // a name does not take the pin
+        assert!(parse("name 4").unwrap_err().contains("1–48 bytes"));
+        assert!(parse("name 4 a\"b").unwrap_err().contains("quotes"));
+        assert!(parse(&format!("name 4 {}", "a".repeat(49))).unwrap_err().contains("1–48 bytes"));
+        assert!(parse("name 4 a\nname 4 b").unwrap_err().contains("already"));
+        assert!(parse("contact 4 ep=2\ncontact 5").unwrap_err().contains("used twice"));
+        assert!(parse("contact 4 ep=9").unwrap_err().contains("1 to 8"));
     }
 
     #[test]

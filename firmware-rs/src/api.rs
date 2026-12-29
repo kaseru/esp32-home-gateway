@@ -275,7 +275,7 @@ impl Found {
 fn find(id: &str) -> Option<Found> {
     let (ieee, ep) = core_api::parse_thing_id(id)?;
     if let Some(v) = wdev::snapshot().into_iter().find(|v| v.ieee == ieee) {
-        let e = *v.board.eps.iter().find(|e| e.ep == ep)?;
+        let e = v.board.eps.iter().find(|e| e.ep == ep)?.clone();
         return Some(Found::Wifi(v, e));
     }
     let d = devices::snapshot().into_iter().find(|d| d.ieee == ieee && d.short_addr != NO_ADDR)?;

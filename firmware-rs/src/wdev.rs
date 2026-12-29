@@ -142,7 +142,7 @@ pub fn start() {
         s.live = vec![Live::default(); n];
         info!(target: TAG, "Loaded {n} Wi-Fi devices");
     }
-    crate::util::spawn(c"wdev", 6144, 5, rx_task);
+    crate::util::spawn(c"wdev", 7168, 5, rx_task);
     sched::after(TICK_MS, tick);
 }
 

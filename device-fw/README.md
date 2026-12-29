@@ -2,7 +2,7 @@
 
 Turns an ESP32-C3, C6 or S3 board into a Wi-Fi device of the Zigbee gateway: relays, push buttons and sensors on plain
 GPIOs, paired on the gateway web and shown there like Zigbee devices. One firmware for every board: which pin does
-what is text set on the board's setup page. Protocol: [docs/WIFI_DEVICE_PROTOCOL.md](../docs/WIFI_DEVICE_PROTOCOL.md).
+what is set on the board's setup page. Protocol: [docs/WIFI_DEVICE_PROTOCOL.md](../docs/WIFI_DEVICE_PROTOCOL.md).
 
 ## Build and flash
 
@@ -23,8 +23,9 @@ flashed at `0x0` (ESP web flasher, `esptool.py write_flash 0x0 …`) works too, 
 3. On the gateway web: **Devices → Add Wi-Fi device**, then **Add** next to the board.
 
 Later changes need no button: open `http://<board address>` on the home WiFi (the address is in the device's details on the
-gateway web). It asks for a login: any user name, and the home WiFi password. Saving restarts the board once. The page is
-off when the home WiFi has no password.
+gateway web). It asks for a login: user `admin`, password `admin` until you set another one on the page (do that: anyone on
+the home WiFi can try the default). Saving restarts the board once. Forgot the password? Setup mode (hold a button for
+5 s) opens the page without one.
 
 Buttons (the BOOT button, or any button in the pin setup):
 
@@ -34,7 +35,9 @@ Buttons (the BOOT button, or any button in the pin setup):
 
 ## Pin setup
 
-One endpoint per line, numbered in order (endpoint 1, 2, …):
+The page has one row per GPIO: a name (up to 48 bytes, also shown on the gateway), what is wired to it, and its reading
+right now. **Edit as text** shows the same setup as text, one endpoint per line, numbered in order (endpoint 1, 2, …)
+unless `ep=` says otherwise:
 
 ```
 switch 8 low btn=9     relay on GPIO 8, on when the pin is low; push button to GND on GPIO 9 toggles it
@@ -46,6 +49,8 @@ dust 3                 Winsen ZPH02 fine dust sensor (PM2.5) on GPIO 3, see belo
 climate 5              DHT11 temperature / humidity sensor, data on GPIO 5
 gas 0 analog           MQ-2 gas sensor, AO on GPIO 0 through a divider, see below
 auto off               optional: do not look for sensors by itself, see below
+switch 7 ep=5          stays endpoint 5 when lines before it are removed (the page writes this by itself)
+name 4 Front door      optional: name of what is on GPIO 4, also for sensors found by themselves
 model Garden-Pump      optional: model name shown on the gateway
 gateway 192.168.1.2    optional: gateway address, when broadcast does not reach it
 ```

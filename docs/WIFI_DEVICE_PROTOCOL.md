@@ -11,7 +11,8 @@ Ready-made implementations:
 
 ## Transport
 
-- UDP, gateway port **47800**. One message per datagram, at most 512 bytes.
+- UDP, gateway port **47800**. One message per datagram, at most 1024 bytes (gateways before endpoint names
+  existed read only 512).
 - The board sends from any local port. The gateway answers to the address and port the board's last authentic packet
   came from.
 - Finding the gateway: the board sends its hello to the broadcast address `255.255.255.255:47800`, or to a fixed
@@ -50,10 +51,11 @@ until a welcome comes back.
 
 ```json
 {"t":"hello","dev":"a0b1c2d3e4f5","s":305419896,"n":1,"model":"ESP32C3-DEV","fw":"0.1.0",
- "eps":[{"ep":1,"kind":"switch"},{"ep":2,"kind":"contact"}]}
+ "eps":[{"ep":1,"kind":"switch"},{"ep":2,"kind":"contact","name":"Front door"}]}
 ```
 
-`eps` lists the endpoints (at most 8), numbered from 1. `kind` is one of:
+`eps` lists the endpoints (at most 8), numbered from 1. `name` (optional, up to 48 bytes) is shown on the web instead of the
+kind. `kind` is one of:
 
 | kind | What it is | State fields |
 |---|---|---|
@@ -72,7 +74,7 @@ endpoint every 30 s as a heartbeat. Only the fields that apply to the endpoint's
 `hw` (optional, best in the 30 s heartbeat) is the status of the board itself, shown in its details on the web. Every
 field is optional: `temp` chip temperature (°C), `rssi` WiFi signal (dBm), `up` seconds since boot, `heap` and
 `heap_total` free and total RAM (bytes), `reset` why it last started (e.g. `Power on`, `Brownout`, up to 31 bytes). The
-whole datagram must stay within 512 bytes.
+whole datagram must stay within 1024 bytes.
 
 ```json
 {"t":"state","dev":"a0b1c2d3e4f5","s":305419896,"n":3,"st":[{"ep":1,"on":true}],

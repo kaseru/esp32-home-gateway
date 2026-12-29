@@ -3,7 +3,8 @@
 //! - Which GPIO does what is text set on the board's setup page (zgw_core::devcfg), so one firmware fits every board.
 //! - Talks to the gateway over UDP as in docs/WIFI_DEVICE_PROTOCOL.md; message and auth logic is zgw_core::wdev.
 //! - Setup mode (own WiFi "zgw-dev-XXXX", page at http://192.168.4.1): when no home WiFi is saved, or after holding a
-//!   button for 5 s. The same page is on the board's own address in the home WiFi, behind the WiFi password. Holding it for 10 s forgets the gateway (the board asks to join again).
+//!   button for 5 s. The same page is on the board's own address in the home WiFi, behind its own password
+//!   ("admin" until it is changed there). Holding the button for 10 s forgets the gateway (the board asks to join again).
 
 mod dht;
 mod dust;
@@ -108,12 +109,12 @@ fn main() {
     unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_MIN_MODEM) };
     let _ = wifi.connect();
     info!(target: TAG, "Connecting to WiFi “{ssid}”");
-    // Setup page on the home WiFi; an open network has no password to protect it with
-    let _web = if pass.is_empty() { None } else { setup::serve(st.clone(), Vec::new(), Some(pass)) };
+    let _web = setup::serve(st.clone(), Vec::new(), true);
 
     let mut ios = io::Ios::new(&cfg, &st);
     let mut link = net::Net::new(&cfg, ios.ep_infos(), &st);
     let mut next_wifi_check = now_ms() + 10_000;
+    let mut next_live = 0;
     loop {
         let now = now_ms();
         let up = wifi.is_connected().unwrap_or(false)
@@ -141,6 +142,10 @@ fn main() {
                     restart_soon(200);
                 }
             }
+        }
+        if now >= next_live {
+            next_live = now + 1_000;
+            setup::set_live(ios.live());
         }
         if up {
             link.step(now, &mut ios, &st);

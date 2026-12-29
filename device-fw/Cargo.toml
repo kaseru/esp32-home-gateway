@@ -1,6 +1,6 @@
 [package]
 name = "zgw_device"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.82"
 description = "Wi-Fi device for the Zigbee gateway: relays and inputs on any ESP32 (C3, C6, S3), paired on the gateway web"
@@ -23,6 +23,7 @@ opt-level = "z"
 [dependencies]
 log = "0.4"
 esp-idf-svc = { version = "0.54", features = ["experimental"] }
+serde_json = "1"
 zgw-core = { path = "../crates/zgw-core" }
 
 [build-dependencies]

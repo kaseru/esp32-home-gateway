@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Wi-Fi board setup</title>
+<style>
+/* Colors and radii follow the gateway web (web/app.css) */
+:root{--bg:#FAFAF9;--fg:#18181B;--card:#FFF;--muted:#F4F4F2;--mfg:#6B6B73;--border:#E6E5E1;--input:#D4D3CE;--primary:#0F766E;--pfg:#FFF;--soft:rgb(15 118 110/.09);--err:#C43C3C;--errsoft:rgb(196 60 60/.1);--warn:#9A6412;--warnsoft:rgb(154 100 18/.12)}
+@media (prefers-color-scheme:dark){:root{--bg:#0E1015;--fg:#ECEDF0;--card:#151821;--muted:#1C2030;--mfg:#9097A6;--border:#262B38;--input:#343A4A;--primary:#3CC8B4;--pfg:#0E1015;--soft:rgb(60 200 180/.12);--err:#F07171;--errsoft:rgb(240 113 113/.13);--warn:#E3A946;--warnsoft:rgb(227 169 70/.13)}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 "Be Vietnam Pro",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:880px;margin:0 auto;padding:24px 16px 0}
+header{display:flex;align-items:flex-start;gap:16px;margin-bottom:20px}
+header>div{flex:1;min-width:0}
+h1{font-size:22px;line-height:1.3;font-weight:600;margin:0;overflow-wrap:anywhere}
+h2{font-size:16px;font-weight:600;margin:0}
+p{margin:0}
+.sub{color:var(--mfg);font-size:14px}
+form{display:flex;flex-direction:column}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;margin-bottom:16px;overflow:hidden}
+.head{padding:16px;border-bottom:1px solid var(--border)}
+.body{padding:16px;display:grid;gap:16px}
+.two{display:grid;gap:16px}
+label.f{display:grid;gap:6px;font-size:14px;font-weight:500;align-content:start}
+label.f .sub{font-weight:400}
+input,select,textarea{width:100%;min-height:40px;font:inherit;font-weight:400;color:var(--fg);background:var(--card);padding:8px 12px;border:1px solid var(--input);border-radius:8px}
+textarea{font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;min-height:160px;resize:vertical}
+::placeholder{color:var(--mfg);opacity:1}
+:focus-visible{outline:2px solid var(--primary);outline-offset:1px}
+[aria-invalid=true]{border-color:var(--err)}
+.check{display:flex;gap:10px;align-items:flex-start;font-size:14px;cursor:pointer}
+.check input{width:18px;height:18px;min-height:0;margin:2px 0 0;flex:none;accent-color:var(--primary)}
+.pin{display:flex;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border)}
+.set{flex:1;min-width:0;display:grid;align-content:center;align-items:start;gap:8px 12px}
+.tag{flex:none;width:52px;display:flex;flex-direction:column;align-items:center;justify-content:center;height:52px;border-radius:10px;background:var(--muted);color:var(--mfg);font-size:12px;line-height:1.2}
+.tag b{font-size:18px;font-weight:600;color:var(--fg)}
+.used .tag{background:var(--soft);color:var(--primary)}
+.used .tag b{color:var(--primary)}
+.opts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:14px}
+.opts select{width:auto;max-width:100%}
+.note{font-size:13px;color:var(--mfg)}
+.now{color:var(--primary);font-weight:500}
+.alert{border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:14px;background:var(--errsoft);color:var(--err)}
+.alert.warn{background:var(--warnsoft);color:var(--warn)}
+dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 16px;margin:0;font-size:14px}
+dt{color:var(--mfg)}dd{margin:0}
+summary{padding:16px;font-weight:600;cursor:pointer}
+details[open] summary{border-bottom:1px solid var(--border)}
+pre{margin:0;background:var(--muted);border-radius:8px;padding:12px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap}
+button{font:inherit;font-weight:500;cursor:pointer;border-radius:8px;min-height:40px;padding:8px 16px}
+.save{background:var(--primary);color:var(--pfg);border:0;width:100%}
+.save:disabled{opacity:.6;cursor:default}
+.lang{background:none;color:var(--fg);border:1px solid var(--input);flex:none;font-size:14px}
+.bar{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--border);margin:0 -16px;padding:12px 16px}
+.bar .alert{margin-bottom:12px}
+@media (min-width:640px){
+.two{grid-template-columns:1fr 1fr}
+.set{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.note,.opts{grid-column:1/3}
+.save{width:auto;min-width:200px;display:block;margin-left:auto}
+}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1 id="title"></h1><p class="sub" id="sub"></p></div><button type="button" class="lang" id="lang"></button></header>
+<div class="card" id="done" hidden><div class="body"><h2 data-t>Saved, the board is restarting</h2><p id="next"></p></div></div>
+<form method="post" action="/save" id="form" novalidate>
+<div class="alert warn" id="weak" hidden data-t>This page still uses the default password “admin”. Anyone on your WiFi can open it. Set your own below.</div>
+
+<section class="card" id="pins">
+<div class="head"><h2 data-t>GPIO pins</h2><p class="sub" data-t>Name each pin and pick what is wired to it. The names also show on the gateway.</p></div>
+<div id="rows"></div>
+<div class="body"><label class="check"><input type="checkbox" id="auto"><span><span data-t>Find sensors by itself</span><br><span class="sub" data-t>DHT11 on GPIO 4, motion on GPIO 3, MQ-2 on GPIO 1, when those pins are free</span></span></label></div>
+</section>
+
+<section class="card" id="wifi">
+<div class="head"><h2 data-t>Home WiFi</h2></div>
+<div class="body two">
+<label class="f"><span data-t>Network name</span><input name="ssid" id="ssid" list="nets" maxlength="32" autocomplete="off"><datalist id="nets"></datalist></label>
+<label class="f"><span data-t>WiFi password</span><input name="pass" id="pass" type="password" maxlength="64" autocomplete="off"></label>
+</div>
+</section>
+
+<section class="card" id="board">
+<div class="head"><h2 data-t>Board</h2></div>
+<div class="body">
+<div class="two">
+<label class="f"><span data-t>Board name</span><input id="model" maxlength="31" autocomplete="off"><span class="sub" data-t>Shown on the gateway until you rename it there</span></label>
+<label class="f"><span data-t>New password for this page</span><input name="login" id="login" type="password" maxlength="32" autocomplete="new-password"><span class="sub" data-t>User name admin. Leave empty to keep the current password</span></label>
+</div>
+<dl><dt data-t>Chip</dt><dd id="chip"></dd><dt data-t>Firmware</dt><dd id="fw"></dd><dt data-t>Gateway</dt><dd id="paired"></dd></dl>
+<label class="check" id="airbox"><input type="checkbox" name="air" value="1"><span><span data-t>Learn clean air again</span><br><span class="sub" data-t>For the MQ-2 gas sensor, after swapping it. Do this in a room without gas</span></span></label>
+<label class="check"><input type="checkbox" name="forget" value="1"><span><span data-t>Forget the gateway</span><br><span class="sub" data-t>The board has to be added again on the gateway web</span></span></label>
+</div>
+</section>
+
+<details class="card" id="adv">
+<summary data-t>Edit as text</summary>
+<div class="body"><textarea name="cfg" id="cfg" spellcheck="false" aria-label="Pin setup"></textarea>
+<pre>switch 8 low btn=9   relay on GPIO 8, on when low, button on GPIO 9
+contact 5            contact water smoke gas co motion vibration other
+water 6 low          low / high: level of the pin when triggered
+climate 4            DHT11
+dust 3               ZPH02, PM2.5 output
+gas 1 analog         MQ-2, AO through a 10k/10k divider
+name 5 Front door    name of a pin
+auto off             do not look for sensors
+model My board       board name
+gateway 192.168.1.10 gateway address, when it is not found by itself</pre></div>
+</details>
+
+<div class="bar"><div class="alert" id="err" role="alert" tabindex="-1" hidden></div><button class="save" id="save" data-t>Save and restart</button></div>
+</form>
+</main>
+<script>
+const D = /*DATA*/null;
+const VI = {
+'Wi-Fi board setup':'Cài đặt mạch Wi-Fi','GPIO pins':'Các chân GPIO',
+'Name each pin and pick what is wired to it. The names also show on the gateway.':'Đặt tên từng chân và chọn thứ đang nối vào chân đó. Tên này cũng hiện trên web gateway.',
+'This page still uses the default password “admin”. Anyone on your WiFi can open it. Set your own below.':'Trang này vẫn dùng mật khẩu mặc định “admin”, ai vào được WiFi nhà cũng mở được. Nên đặt mật khẩu riêng ở dưới.',
+'Find sensors by itself':'Tự tìm cảm biến','DHT11 on GPIO 4, motion on GPIO 3, MQ-2 on GPIO 1, when those pins are free':'DHT11 ở GPIO 4, chuyển động ở GPIO 3, MQ-2 ở GPIO 1, khi các chân đó còn trống',
+'Home WiFi':'WiFi nhà','Network name':'Tên mạng','WiFi password':'Mật khẩu WiFi','Leave empty to keep the saved one':'Để trống để giữ mật khẩu cũ','Leave empty for an open network':'Để trống nếu mạng không có mật khẩu',
+'Board':'Mạch','Board name':'Tên mạch','Shown on the gateway until you rename it there':'Hiện trên gateway cho tới khi bạn đổi tên ở đó',
+'New password for this page':'Mật khẩu mới cho trang này','User name admin. Leave empty to keep the current password':'Tài khoản admin. Để trống để giữ mật khẩu hiện tại',
+'Chip':'Chip','Firmware':'Phiên bản','Gateway':'Gateway','Paired':'Đã ghép','Not paired':'Chưa ghép',
+'Learn clean air again':'Học lại không khí sạch','For the MQ-2 gas sensor, after swapping it. Do this in a room without gas':'Cho cảm biến gas MQ-2, sau khi thay cái khác. Làm ở phòng không có gas',
+'Forget the gateway':'Quên gateway','The board has to be added again on the gateway web':'Phải thêm lại mạch trên web gateway',
+'Edit as text':'Sửa dạng chữ','Save and restart':'Lưu và khởi động lại','Saving…':'Đang lưu…',
+'Saved, the board is restarting':'Đã lưu, mạch đang khởi động lại','This page opens again in 15 seconds.':'Trang này tự mở lại sau 15 giây.',
+'The board joins your home WiFi. Then open the gateway web, Devices, Add Wi-Fi device.':'Mạch sẽ vào WiFi nhà. Sau đó mở web gateway, mục Thiết bị, bấm Thêm thiết bị Wi-Fi.','The board joins your home WiFi and connects to the gateway.':'Mạch sẽ vào WiFi nhà và nối lại với gateway.',
+'Not used':'Không dùng','Automatic ({x})':'Tự nhận ({x})','motion':'chuyển động',
+'Relay or light':'Rơ-le hoặc đèn','Push button':'Nút bấm','Door contact':'Cảm biến cửa','Water leak':'Cảm biến rò nước','Motion':'Cảm biến chuyển động','Smoke':'Cảm biến khói','Gas (on/off output)':'Cảm biến gas (ngõ ra bật/tắt)','Gas MQ-2 (analog output)':'Cảm biến gas MQ-2 (ngõ ra analog)','Carbon monoxide':'Cảm biến khí CO','Vibration':'Cảm biến rung','Temperature and humidity (DHT11)':'Nhiệt độ, độ ẩm (DHT11)','Fine dust (ZPH02)':'Bụi mịn (ZPH02)','Other sensor':'Cảm biến khác',
+'Name of GPIO {n}':'Tên của GPIO {n}','What is on GPIO {n}':'Thứ nối vào GPIO {n}','No name yet':'Chưa đặt tên',
+'Turns on when the pin is':'Bật khi chân ở mức','Triggered when the pin is':'Báo khi chân ở mức','low':'thấp','high':'cao','Turns on and off':'Bật tắt','Pick a relay':'Chọn rơ-le',
+'Now:':'Hiện tại:','on':'bật','off':'tắt','triggered':'đang báo','normal':'bình thường','open':'đang mở','closed':'đang đóng','no reading yet':'chưa có số đo',
+'Blue LED on the board. A device on this pin can stop the board from starting':'Đèn LED xanh trên mạch. Thiết bị nối vào chân này có thể làm mạch không khởi động được','BOOT button on the board':'Nút BOOT trên mạch','Read at start: a device on this pin can stop the board from starting':'Chân này được đọc lúc bật nguồn, thiết bị nối vào có thể làm mạch không khởi động được','Also the serial port (TX)':'Cũng là cổng nối tiếp (TX)','Also the serial port (RX)':'Cũng là cổng nối tiếp (RX)',
+'GPIO {n}: pick which relay the button controls.':'GPIO {n}: chọn rơ-le mà nút bấm điều khiển.','GPIO {n}: that relay already has a button.':'GPIO {n}: rơ-le đó đã có nút bấm khác.','At most 8 pins can have a relay or sensor.':'Chỉ dùng được tối đa 8 chân có rơ-le hoặc cảm biến.','GPIO {n}: the name is too long.':'GPIO {n}: tên quá dài.',
+'Enter the WiFi network name.':'Nhập tên mạng WiFi.','The WiFi password must be 8 to 64 characters.':'Mật khẩu WiFi dài từ 8 đến 64 ký tự.','The page password must be 5 to 32 characters.':'Mật khẩu trang này dài từ 5 đến 32 ký tự.','The board name is too long.':'Tên mạch quá dài.','The pin setup is too long.':'Phần cài đặt chân quá dài.'
+};
+const $ = (id) => document.getElementById(id);
+let vi = (navigator.languages || [navigator.language]).some((l) => l.startsWith('vi'));
+try { const s = localStorage.getItem('lang'); if (s) vi = s === 'vi'; } catch {}
+const t = (s, v = {}) => ((vi && VI[s]) || s).replace(/\{(\w)\}/g, (_, k) => v[k]);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const bytes = (s) => new TextEncoder().encode(s).length;
+
+// ---- Pins of each chip ----
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const CHIP = {
+  ESP32C3: { pins: [...range(0, 10), 20, 21], adc: range(0, 4), notes: { 2: 'boot', 8: 'led', 9: 'btn', 20: 'rx', 21: 'tx' } },
+  ESP32C6: { pins: [...range(0, 11), 15, ...range(18, 23)], adc: range(0, 6), notes: { 8: 'boot', 9: 'btn', 15: 'boot' } },
+  ESP32S3: { pins: [...range(0, 18), 21, ...range(38, 48)], adc: range(1, 10), notes: { 0: 'btn', 3: 'boot', 43: 'tx', 44: 'rx', 45: 'boot', 46: 'boot' } },
+}[D.chip] || { pins: range(0, 21), adc: range(0, 21), notes: {} };
+const NOTE = {
+  boot: 'Read at start: a device on this pin can stop the board from starting',
+  led: 'Blue LED on the board. A device on this pin can stop the board from starting',
+  btn: 'BOOT button on the board', rx: 'Also the serial port (RX)', tx: 'Also the serial port (TX)',
+};
+const AUTO = D.chip === 'ESP32C3' ? { 4: 'DHT11', 3: 'motion', 1: 'MQ-2' } : {};
+const FN = [['switch', 'Relay or light'], ['btn', 'Push button'], ['contact', 'Door contact'], ['motion', 'Motion'], ['water', 'Water leak'], ['smoke', 'Smoke'],
+  ['gas', 'Gas (on/off output)'], ['analog', 'Gas MQ-2 (analog output)'], ['co', 'Carbon monoxide'], ['vibration', 'Vibration'], ['climate', 'Temperature and humidity (DHT11)'],
+  ['dust', 'Fine dust (ZPH02)'], ['other', 'Other sensor']];
+const LEVEL = ['contact', 'motion', 'water', 'smoke', 'gas', 'co', 'vibration', 'other'];
+const lowByDefault = (fn) => LEVEL.includes(fn) && !['contact', 'motion', 'vibration'].includes(fn);
+
+// ---- Text <-> pins ----
+// pins: { gpio: { fn, low, ep, to (relay of a button), name } }
+let C;
+function read(text) {
+  const c = { pins: {}, auto: true, model: '', gateway: '' };
+  const at = (n) => (c.pins[n] ||= { fn: '', low: false, ep: 0, to: '', name: '' });
+  let count = 0;
+  for (const raw of text.split('\n')) {
+    const w = raw.split('#')[0].trim().split(/\s+/);
+    if (!w[0]) continue;
+    if (w[0] === 'model') c.model = w.slice(1).join(' ');
+    else if (w[0] === 'gateway') c.gateway = w[1] || '';
+    else if (w[0] === 'auto') c.auto = w[1] !== 'off';
+    else if (!/^\d+$/.test(w[1] || '')) continue;
+    else if (w[0] === 'name') at(+w[1]).name = w.slice(2).join(' ');
+    else {
+      const o = w.slice(2), p = at(+w[1]), get = (k) => (o.find((x) => x.startsWith(k)) || '').slice(k.length);
+      count++;
+      p.fn = o.includes('analog') ? 'analog' : w[0];
+      p.low = o.includes('low') || (!o.includes('high') && lowByDefault(p.fn));
+      p.ep = +get('ep=') || count;
+      if (get('btn=')) Object.assign(at(+get('btn=')), { fn: 'btn', to: w[1] });
+    }
+  }
+  return c;
+}
+const used = () => Object.entries(C.pins).filter(([, p]) => p.fn && p.fn !== 'btn');
+function write() {
+  // A sensor or relay keeps its endpoint number: the gateway's rules and widgets go by it
+  const eps = used();
+  for (const [, p] of eps) {
+    if (!p.ep) p.ep = range(1, 99).find((n) => !eps.some(([, q]) => q.ep === n));
+  }
+  const out = eps.sort((a, b) => a[1].ep - b[1].ep).map(([n, p], i) => {
+    const btn = Object.entries(C.pins).find(([, b]) => b.fn === 'btn' && b.to === n);
+    let l = p.fn === 'analog' ? `gas ${n} analog` : `${p.fn} ${n}`;
+    if (p.fn === 'switch' ? p.low : LEVEL.includes(p.fn) && p.low !== lowByDefault(p.fn)) l += p.low ? ' low' : ' high';
+    if (btn && p.fn === 'switch') l += ` btn=${btn[0]}`;
+    return p.ep === i + 1 ? l : `${l} ep=${p.ep}`;
+  });
+  for (const [n, p] of Object.entries(C.pins)) if (p.name.trim()) out.push(`name ${n} ${p.name.trim()}`);
+  if (!C.auto) out.push('auto off');
+  if (C.model.trim()) out.push(`model ${C.model.trim()}`);
+  if (C.gateway) out.push(`gateway ${C.gateway}`);
+  $('cfg').value = out.join('\n') + '\n';
+}
+
+// ---- Drawing ----
+const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label)}</option>`;
+const pinName = (n) => (C.pins[n]?.name.trim() ? `${C.pins[n].name.trim()} (GPIO ${n})` : `GPIO ${n}`);
+let live = {};
+const isUsed = (n) => !!(C.pins[n]?.fn || live[n]);
+function nowText(n) {
+  const x = live[n];
+  if (!x) return '';
+  const f = (v, d) => v.toLocaleString(vi ? 'vi' : 'en', { maximumFractionDigits: d });
+  let s;
+  if (x.on != null) s = t(x.on ? 'on' : 'off');
+  else if (x.active != null) s = t(x.kind === 'contact' ? (x.active ? 'open' : 'closed') : x.active ? 'triggered' : 'normal');
+  else if (x.temperature != null) s = `${f(x.temperature, 1)}°C, ${f(x.humidity, 0)}%`;
+  else if (x.pm25 != null) s = `${f(x.pm25, 0)} µg/m³`;
+  else s = t('no reading yet');
+  return `${t('Now:')} ${s}`;
+}
+function optsHtml(n, p) {
+  if (p.fn === 'btn') {
+    const rel = used().filter(([, q]) => q.fn === 'switch');
+    const to = rel.some(([k]) => k === p.to) ? p.to : '';
+    return `<label for="to${n}">${t('Turns on and off')}</label><select id="to${n}" data-k="to">${to ? '' : opt('', t('Pick a relay'), '')}${rel.map(([k]) => opt(k, pinName(k), to)).join('')}</select>`;
+  }
+  if (p.fn !== 'switch' && !LEVEL.includes(p.fn)) return '';
+  return `<label for="lv${n}">${t(p.fn === 'switch' ? 'Turns on when the pin is' : 'Triggered when the pin is')}</label><select id="lv${n}" data-k="low">${opt('0', t('high'), p.low ? '1' : '0')}${opt('1', t('low'), p.low ? '1' : '0')}</select>`;
+}
+function draw() {
+  const pins = [...new Set([...CHIP.pins, ...Object.keys(C.pins).map(Number)])].sort((a, b) => a - b);
+  $('rows').innerHTML = pins.map((n) => {
+    const p = C.pins[n] || { fn: '', name: '' };
+    const none = C.auto && AUTO[n] ? t('Automatic ({x})', { x: t(AUTO[n]) }) : t('Not used');
+    const fns = FN.filter(([f]) => f !== 'analog' || CHIP.adc.includes(n) || p.fn === f);
+    const o = optsHtml(n, p), note = CHIP.notes[n];
+    return `<div class="pin${isUsed(n) ? ' used' : ''}" data-n="${n}"><div class="tag">GPIO<b>${n}</b></div><div class="set">
+      <input data-k="name" value="${esc(p.name)}" maxlength="48" autocomplete="off" placeholder="${t('No name yet')}" aria-label="${t('Name of GPIO {n}', { n })}">
+      <select data-k="fn" aria-label="${t('What is on GPIO {n}', { n })}">${opt('', none, p.fn)}${fns.map(([f, l]) => opt(f, t(l), p.fn)).join('')}</select>
+      ${o ? `<div class="opts">${o}</div>` : ''}<p class="note now"${live[n] ? '' : ' hidden'}>${esc(nowText(n))}</p>${note ? `<p class="note">${t(NOTE[note])}</p>` : ''}</div></div>`;
+  }).join('');
+  $('auto').checked = C.auto;
+  $('model').value = C.model;
+  $('airbox').hidden = !(used().some(([, p]) => p.fn === 'analog') || live[1]?.kind === 'gas');
+}
+function drawLive() {
+  document.querySelectorAll('.pin').forEach((r) => {
+    const n = r.dataset.n, e = r.querySelector('.now');
+    r.classList.toggle('used', isUsed(n));
+    e.hidden = !live[n];
+    e.textContent = nowText(n);
+  });
+}
+function words() {
+  document.documentElement.lang = vi ? 'vi' : 'en';
+  document.querySelectorAll('[data-t]').forEach((e) => { e.dataset.s ||= e.textContent; e.textContent = t(e.dataset.s); });
+  document.title = $('title').textContent = t('Wi-Fi board setup');
+  $('sub').textContent = `${C.model || D.chip}, MAC ${D.mac}`;
+  $('lang').textContent = vi ? 'English' : 'Tiếng Việt';
+  $('pass').placeholder = t(D.ssid ? 'Leave empty to keep the saved one' : 'Leave empty for an open network');
+  $('chip').textContent = D.chip;
+  $('fw').textContent = D.fw;
+  $('paired').textContent = t(D.paired ? 'Paired' : 'Not paired');
+  $('next').textContent = t(D.back ? 'This page opens again in 15 seconds.' : D.paired ? 'The board joins your home WiFi and connects to the gateway.' : 'The board joins your home WiFi. Then open the gateway web, Devices, Add Wi-Fi device.');
+  draw();
+}
+function fail(msg, el) {
+  $('err').textContent = msg;
+  $('err').hidden = !msg;
+  document.querySelectorAll('[aria-invalid]').forEach((e) => e.removeAttribute('aria-invalid'));
+  if (el) { el.setAttribute('aria-invalid', 'true'); el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); }
+}
+function check() {
+  const row = (n, k) => document.querySelector(`.pin[data-n="${n}"] [data-k="${k}"]`);
+  const taken = [];
+  for (const [n, p] of Object.entries(C.pins)) {
+    if (bytes(p.name.trim()) > 48) return [t('GPIO {n}: the name is too long.', { n }), row(n, 'name')];
+    if (p.fn !== 'btn') continue;
+    if (C.pins[p.to]?.fn !== 'switch') return [t('GPIO {n}: pick which relay the button controls.', { n }), row(n, 'to')];
+    if (taken.includes(p.to)) return [t('GPIO {n}: that relay already has a button.', { n }), row(n, 'to')];
+    taken.push(p.to);
+  }
+  if (used().length > 8) return [t('At most 8 pins can have a relay or sensor.'), row(used()[8][0], 'fn')];
+  if (bytes(C.model.trim()) > 31) return [t('The board name is too long.'), $('model')];
+  if (!$('ssid').value.trim()) return [t('Enter the WiFi network name.'), $('ssid')];
+  if ($('pass').value && $('pass').value.length < 8) return [t('The WiFi password must be 8 to 64 characters.'), $('pass')];
+  if ($('login').value && $('login').value.length < 5) return [t('The page password must be 5 to 32 characters.'), $('login')];
+  return null;
+}
+
+// ---- Events ----
+const clean = (s) => s.replace(/["\\#]/g, '');
+$('rows').addEventListener('input', (ev) => {
+  const k = ev.target.dataset.k, n = ev.target.closest('.pin').dataset.n;
+  const p = (C.pins[n] ||= { fn: '', low: false, ep: 0, to: '', name: '' });
+  if (k === 'name') p.name = clean(ev.target.value);
+  else if (k === 'low') p.low = ev.target.value === '1';
+  else if (k === 'to') p.to = ev.target.value;
+  else {
+    p.fn = ev.target.value;
+    p.low = lowByDefault(p.fn);
+    if (!p.fn || p.fn === 'btn') p.ep = 0;
+    const rel = used().filter(([, q]) => q.fn === 'switch');
+    p.to = p.fn === 'btn' && rel.length === 1 ? rel[0][0] : '';
+  }
+  write();
+  if (k === 'fn') { draw(); document.querySelector(`.pin[data-n="${n}"] [data-k="fn"]`).focus(); }
+});
+// Buttons list relays by name
+$('rows').addEventListener('change', (ev) => {
+  if (ev.target.dataset.k !== 'name') return;
+  document.querySelectorAll('.pin [data-k="to"]').forEach((s) => [...s.options].forEach((o) => { if (o.value) o.textContent = pinName(o.value); }));
+});
+$('auto').addEventListener('change', (ev) => { C.auto = ev.target.checked; write(); draw(); });
+$('model').addEventListener('input', (ev) => { C.model = clean(ev.target.value); write(); });
+$('cfg').addEventListener('change', () => { C = read($('cfg').value); draw(); });
+$('lang').addEventListener('click', () => { vi = !vi; try { localStorage.setItem('lang', vi ? 'vi' : 'en'); } catch {} words(); });
+$('form').addEventListener('submit', (ev) => {
+  const e = check();
+  fail(e ? e[0] : '', e && e[1]);
+  if (e) { ev.preventDefault(); return; }
+  $('save').disabled = true;
+  $('save').textContent = t('Saving…');
+});
+addEventListener('pageshow', () => { $('save').disabled = false; });
+
+async function poll() {
+  try {
+    const r = await fetch('/live');
+    if (r.ok) { live = Object.fromEntries((await r.json()).map((x) => [x.pin, x])); drawLive(); }
+  } catch {}
+  setTimeout(poll, 3000);
+}
+
+live = Object.fromEntries(D.live.map((x) => [x.pin, x]));
+C = read(D.cfg);
+$('cfg').value = D.cfg;
+$('ssid').value = D.ssid;
+$('nets').innerHTML = D.nets.map((n) => `<option value="${esc(n)}">`).join('');
+$('weak').hidden = !D.weak;
+if (D.setup) $('pins').before($('wifi')); // a new board needs its WiFi first
+words();
+if (D.err) fail(t(D.err));
+if (D.done) {
+  $('form').hidden = true;
+  $('done').hidden = false;
+  if (D.back) setTimeout(() => { location.href = '/'; }, 15000);
+} else if (!D.setup) setTimeout(poll, 3000);
+</script>
+</body>
+</html>

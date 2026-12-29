@@ -1,4 +1,4 @@
-//! Settings kept in flash (NVS namespace "dev"): home WiFi, pin setup text, gateway key, relay states.
+//! Settings kept in flash (NVS namespace "dev"): home WiFi, setup page password, pin setup text, gateway key, relay states.
 
 use std::sync::Mutex;
 
@@ -6,6 +6,11 @@ use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use log::warn;
 use zgw_core::devcfg;
 use zgw_core::wdev::KEY_LEN;
+
+/// Longest pin setup text, in bytes (NVS strings: 4000)
+pub const CFG_MAX: usize = 2047;
+/// Password of the setup page until it is changed there
+pub const DEFAULT_LOGIN: &str = "admin";
 
 pub struct Store(Mutex<EspNvs<NvsDefault>>);
 
@@ -15,7 +20,7 @@ impl Store {
     }
 
     fn get_str(&self, k: &str) -> Option<String> {
-        let mut buf = [0u8; 600];
+        let mut buf = vec![0u8; CFG_MAX + 1];
         self.0.lock().unwrap().get_str(k, &mut buf).ok().flatten().map(str::to_string)
     }
 
@@ -33,6 +38,15 @@ impl Store {
     pub fn set_wifi(&self, ssid: &str, pass: &str) {
         self.put_str("ssid", ssid);
         self.put_str("pass", pass);
+    }
+
+    /// Password of the setup page on the home WiFi
+    pub fn login(&self) -> String {
+        self.get_str("login").filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_LOGIN.to_string())
+    }
+
+    pub fn set_login(&self, p: &str) {
+        self.put_str("login", p);
     }
 
     pub fn cfg_text(&self) -> String {
