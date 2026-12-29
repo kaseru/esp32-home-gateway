@@ -237,12 +237,12 @@ def cover_later(dev, act, pos):
 
 
 def _dev(sa, ieee, name, manuf, model, typ, power, lqi, parent, rssi=None, seen=30, interviewed=True, tries=1, sensor=None,
-         endpoints=None, offline=False, meter=None, remote=None, alarm=None, cover=None, hw=None):
+         endpoints=None, offline=False, meter=None, remote=None, alarm=None, cover=None, hw=None, saved=None):
     return {"ieee": ieee, "short_addr": sa, "name": name, "manufacturer": manuf if interviewed else "",
             "model": model if interviewed else "", "type": typ, "power_source": power, "interviewed": interviewed,
             "interview_tries": tries, "last_seen_s": seen, "lqi": lqi, "rssi": rssi, "parent": parent, "sensor": sensor,
             "endpoints": endpoints, "offline": offline, "power": meter, "remote": remote, "alarm": alarm, "cover": cover,
-            "rejoin": None, "hidden": 0, "position": None, "hw": hw}
+            "rejoin": None, "hidden": 0, "position": None, "hw": hw, "saved": saved}
 
 
 # Alarm sensor (IAS zone): kind, state; active None = no report yet
@@ -332,6 +332,9 @@ def mesh_devices(name):
              alarm=_alarm("motion", False, 95, battery_low=True)),
         _dev(0x2211, "a4:c1:38:11:22:33:44:13", "Kitchen sink leak sensor", "_TZ3000_k4ej3ww2", "TS0207", "end_device", 3, 150, R2, None, 25,
              alarm=_alarm("water", True, 25, actions=[{"button": 1, "press": "alarm", "target": "a4:c1:38:11:22:33:44:01", "ep": 1, "cmd": "off"}])),
+        # Not heard since the gateway restarted: only the values it kept
+        _dev(0x2214, "a4:c1:38:11:22:33:44:16", "Back window sensor", "_TZ3000_au1rjicn", "TS0203", "end_device", 3, None, None, None, -1,
+             alarm=_alarm("contact"), saved={"active": False, "battery": 80}),
         _dev(0x2212, "a4:c1:38:11:22:33:44:14", "Bathroom leak sensor", "_TZ3000_upgcbody", "TS0207", "end_device", 3, 140, R1, None, 600,
              alarm=_alarm("water", False, 86000, tamper=True)),
         _dev(0x2213, "a4:c1:38:11:22:33:44:15", "Garage roller door", "_TZ3000_vd43bbfq", "TS130F", "router", 1, 170, 0, -55, 10,
@@ -341,7 +344,8 @@ def mesh_devices(name):
              sensor={"temperature": 27.84, "humidity": 71.3, "battery": 12, "voltage": 2.4, "updated_s": 1260}),
         _dev(0x220A, "a4:c1:38:11:22:33:44:0d", "Living room temp/humidity", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 132, R1, None, 95,
              sensor={"temperature": 24.5, "humidity": 58.06, "battery": 87, "voltage": 3.0, "updated_s": 95}),
-        _dev(0x220B, "a4:c1:38:11:22:33:44:0e", "", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 110, R2, None, 40),
+        _dev(0x220B, "a4:c1:38:11:22:33:44:0e", "Attic temp/humidity", "_TZ3000_xr3htd96", "TS0201", "end_device", 3, 110, R2, None, -1,
+             saved={"temperature": 21.22, "humidity": 58.1, "battery": 90}),
         _dev(0x2204, "a4:c1:38:11:22:33:44:07", "", "_TZE200_cwbvmsar", "TS0601", "end_device", 3, 103, R2, None, 610),
         _dev(0x2205, "a4:c1:38:11:22:33:44:08", "Living room curtain", "_TZE200_zah67ekd", "TS0601", "router", 1, 150, 0, -59, 15),
         _dev(0x2206, "a4:c1:38:11:22:33:44:09", "Kitchen ceiling light", "_TZ3210_mja6r5ix", "TS0505B", "router", 1, 133, R2, None, 40),

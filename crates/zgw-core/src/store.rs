@@ -7,12 +7,15 @@
 //! - Key "hide" (version "hide_ver" = 1): 10-byte records ieee[8], hidden widgets u16 LE, only for devices with
 //!   hidden widgets.
 //! - Key "wpos" (version "wpos_ver" = 1): 9-byte records ieee[8], place on the Widgets page u8, only for placed devices.
+//! - Key "last" (version "last_ver" = 1): 17-byte records of the last sensor values: ieee[8], flags u8 (bit = value
+//!   present, in the order that follows), temperature i16 LE, humidity u16 LE, battery u8, battery voltage u8,
+//!   zone status u16 LE. Only for devices that have any.
 //! - Namespace "auth", key "sess": 4 sessions, 40 bytes each: token[33] (hex string with terminator),
 //!   3 padding bytes, last_used_s u32 LE.
 //! - Namespace "auth", key "keys": API keys for other controllers (Rust build only): version byte 1, then up to 4
 //!   records of 72 bytes: label[32] (UTF-8, NUL padded), SHA-256 of the key[32], created_s u32 LE, used_s u32 LE.
 
-use crate::device::{DevType, Device, Ep, DEV_MAX, EP_CL_MAX, EP_MAX};
+use crate::device::{DevType, Device, Last, Ep, DEV_MAX, EP_CL_MAX, EP_MAX};
 
 pub const DEVS_VERSION: u8 = 1;
 pub const EPS_VERSION: u8 = 1;
@@ -157,6 +160,50 @@ pub fn decode_wpos(b: &[u8]) -> Option<Vec<([u8; 8], u8)>> {
     Some(b.chunks_exact(WPOS_REC).map(|r| (r[0..8].try_into().unwrap(), r[8])).collect())
 }
 
+pub const LAST_VERSION: u8 = 1;
+const LAST_REC: usize = 17;
+
+/// Last sensor values of the devices that have any → "last" blob.
+pub fn encode_last(devs: &[Device]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for d in devs {
+        let l = d.last();
+        if l == Last::default() {
+            continue;
+        }
+        let has = [l.temp_c100.is_some(), l.hum_c100.is_some(), l.batt_pct2.is_some(), l.batt_mv100.is_some(), l.zone_status.is_some()];
+        out.extend_from_slice(&d.ieee);
+        out.push(has.iter().enumerate().fold(0, |f, (i, &h)| f | (h as u8) << i));
+        out.extend_from_slice(&l.temp_c100.unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&l.hum_c100.unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&[l.batt_pct2.unwrap_or(0), l.batt_mv100.unwrap_or(0)]);
+        out.extend_from_slice(&l.zone_status.unwrap_or(0).to_le_bytes());
+    }
+    out
+}
+
+/// "last" blob → list of (ieee, values). None on a wrong length.
+pub fn decode_last(b: &[u8]) -> Option<Vec<([u8; 8], Last)>> {
+    if b.len() % LAST_REC != 0 || b.len() / LAST_REC > DEV_MAX {
+        return None;
+    }
+    Some(
+        b.chunks_exact(LAST_REC)
+            .map(|r| {
+                let has = |i: u8| r[8] >> i & 1 != 0;
+                let l = Last {
+                    temp_c100: has(0).then(|| i16::from_le_bytes([r[9], r[10]])),
+                    hum_c100: has(1).then(|| u16::from_le_bytes([r[11], r[12]])),
+                    batt_pct2: has(2).then_some(r[13]),
+                    batt_mv100: has(3).then_some(r[14]),
+                    zone_status: has(4).then(|| u16::from_le_bytes([r[15], r[16]])),
+                };
+                (r[0..8].try_into().unwrap(), l)
+            })
+            .collect(),
+    )
+}
+
 pub const SESSIONS: usize = 4;
 pub const TOKEN_LEN: usize = 32;
 const SESSION_REC: usize = 40;
@@ -266,6 +313,30 @@ mod tests {
         assert_eq!(blob.len(), 9);
         assert_eq!(decode_wpos(&blob).unwrap(), vec![([1; 8], 3)]);
         assert!(decode_wpos(&blob[..8]).is_none());
+    }
+
+    #[test]
+    fn last_roundtrip() {
+        let mut a = Device::new([1; 8], 0x1234);
+        a.temp_c100 = Some(-523);
+        a.saved = Last { temp_c100: Some(100), hum_c100: Some(5500), ..Default::default() }; // live wins, the rest is kept
+        let b = Device::new([2; 8], 0x2345); // nothing known: not stored
+        let mut c = Device::new([3; 8], 0x3456);
+        c.zone_type = Some(0x0015); // contact
+        c.zone_status = Some(0);
+        let mut m = Device::new([4; 8], 0x4567);
+        m.zone_type = Some(0x000D); // motion: state not stored
+        m.zone_status = Some(1);
+        let blob = encode_last(&[a, b, c, m]);
+        assert_eq!(blob.len(), 2 * 17);
+        assert_eq!(
+            decode_last(&blob).unwrap(),
+            vec![
+                ([1; 8], Last { temp_c100: Some(-523), hum_c100: Some(5500), ..Default::default() }),
+                ([3; 8], Last { zone_status: Some(0), ..Default::default() }),
+            ]
+        );
+        assert!(decode_last(&blob[..16]).is_none());
     }
 
     #[test]

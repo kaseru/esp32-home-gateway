@@ -8,7 +8,7 @@
 //!   Lock order is always: Zigbee first, then `ST`.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use log::{info, warn};
@@ -242,6 +242,46 @@ fn save() {
     }
 }
 
+/// Sensor values are kept in flash this often, if they changed. Alarm sensors (door, leak…) sooner after a change, as
+/// they may not report again for days.
+const LAST_PERIOD_MS: u64 = 30 * 60 * 1000;
+const LAST_ALARM_MS: u64 = 10_000;
+/// What is in flash now
+static LAST_SAVED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+static LAST_SOON: AtomicBool = AtomicBool::new(false);
+
+/// Keep the last sensor values in flash, to show them after a restart. Also called right before a planned restart.
+pub fn save_last() {
+    let b = store::encode_last(&st().devs);
+    let mut saved = LAST_SAVED.lock().unwrap();
+    if *saved == b {
+        return;
+    }
+    let Ok(h) = Nvs::open(NS, true) else { return };
+    let r = h
+        .set_u8("last_ver", store::LAST_VERSION)
+        .and_then(|_| if b.is_empty() { h.erase_key("last") } else { h.set_blob("last", &b) })
+        .and_then(|_| h.commit());
+    match r {
+        Ok(()) => *saved = b,
+        Err(e) => warn!(target: TAG, "Failed to save the last sensor values: {e}"),
+    }
+}
+
+fn save_last_soon() {
+    if !LAST_SOON.swap(true, Ordering::SeqCst) {
+        sched::after(LAST_ALARM_MS, || {
+            LAST_SOON.store(false, Ordering::SeqCst);
+            save_last();
+        });
+    }
+}
+
+fn save_last_timer() {
+    save_last();
+    sched::after(LAST_PERIOD_MS, save_last_timer);
+}
+
 /// Call before starting Zigbee: load the saved list.
 pub fn init() {
     let mut s = st();
@@ -288,11 +328,21 @@ pub fn init() {
                 }
             }
         }
+        if h.get_u8("last_ver") == Some(store::LAST_VERSION) {
+            let b = h.get_blob("last").unwrap_or_default();
+            for (ieee, l) in store::decode_last(&b).unwrap_or_default() {
+                if let Some(d) = s.devs.iter_mut().find(|d| d.ieee == ieee) {
+                    d.saved = l;
+                }
+            }
+            *LAST_SAVED.lock().unwrap() = b;
+        }
         if h.get_u8("rules_ver") == Some(remote::RULES_VERSION) {
             s.rules = h.get_blob("rules").and_then(|b| remote::decode_rules(&b)).unwrap_or_default();
         }
     }
     info!(target: TAG, "Loaded {} saved devices, {} button actions", s.devs.len(), s.rules.len());
+    sched::after(LAST_PERIOD_MS, save_last_timer);
 }
 
 // ---------- Device table ----------
@@ -1004,6 +1054,9 @@ pub fn on_frame(f: &Frame) {
         emit_onoff_result(&c.ieee, ep, ok, &err);
     }
     if let Some((ieee, kind, bits)) = zone {
+        if !matches!(kind, Some(ias::Kind::Motion | ias::Kind::Vibration)) {
+            save_last_soon();
+        }
         let st = ias::decode_status(bits);
         zigbee::emit(
             &serde_json::json!({

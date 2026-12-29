@@ -126,6 +126,17 @@ pub enum MsState {
     Failed,
 }
 
+/// Last sensor values, kept in flash to show something after a restart until the sensor reports again. Same units as the
+/// fields of `Device`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Last {
+    pub temp_c100: Option<i16>,
+    pub hum_c100: Option<u16>,
+    pub batt_pct2: Option<u8>,
+    pub batt_mv100: Option<u8>,
+    pub zone_status: Option<u16>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Device {
     // Stored in flash
@@ -152,6 +163,9 @@ pub struct Device {
     /// Place of the device's group on the Widgets page (0 = first), None = after the placed ones, by name.
     /// Stored in flash under its own key.
     pub wpos: Option<u8>,
+    /// Values from before the restart (own key in flash). Only for display: rules, events and the external API use the
+    /// live fields below.
+    pub saved: Last,
 
     // RAM only
     /// 0 = not heard since boot
@@ -317,6 +331,20 @@ impl Device {
         }
         self.zone_status = Some(bits);
         true
+    }
+
+    /// Newest known values, from this run or from before the restart: what to keep in flash. Motion and vibration are
+    /// left out, their state means nothing a moment later.
+    pub fn last(&self) -> Last {
+        let s = &self.saved;
+        let passing = matches!(self.ias_kind(), Some(ias::Kind::Motion | ias::Kind::Vibration));
+        Last {
+            temp_c100: self.temp_c100.or(s.temp_c100),
+            hum_c100: self.hum_c100.or(s.hum_c100),
+            batt_pct2: self.batt_pct2.or(s.batt_pct2),
+            batt_mv100: self.batt_mv100.or(s.batt_mv100),
+            zone_status: self.zone_status.or(s.zone_status).filter(|_| !passing),
+        }
     }
 
     pub fn has_cover(&self) -> bool {

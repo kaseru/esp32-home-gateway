@@ -176,12 +176,20 @@ function devIcon(d) {
   return 'cable';
 }
 /* Sensor readings */
-const isClimate = (d) => !!(d.sensor && (d.sensor.temperature != null || d.sensor.humidity != null)) || /^TS0201|^SNZB-02|weather|sensor_ht/.test(d.model || '');
-const lowBattery = (d) => d.sensor?.battery != null && d.sensor.battery <= 20;
+const isClimate = (d) => !!(d.sensor && (d.sensor.temperature != null || d.sensor.humidity != null)) || d.saved?.temperature != null || d.saved?.humidity != null || /^TS0201|^SNZB-02|weather|sensor_ht/.test(d.model || '');
+// After a restart the gateway shows the values it kept (d.saved) until the sensor reports again. old: some are such values
+function sensorNow(d) {
+  if (!d.saved) return d.sensor;
+  const { active, ...kept } = d.saved;
+  if (!Object.keys(kept).length) return d.sensor;
+  return { ...kept, ...d.sensor, old: kept.temperature != null || kept.humidity != null };
+}
+const batteryPct = (d) => sensorNow(d)?.battery;
+const lowBattery = (d) => batteryPct(d) != null && batteryPct(d) <= 20;
 function readingRow(d) {
-  const v = d.sensor;
+  const v = sensorNow(d);
   if (!v || (v.temperature == null && v.humidity == null)) return '';
-  return `<span class="reading" aria-label="${t('Readings')}">${v.temperature != null ? `<span class="reading-main num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>`;
+  return `<span class="reading${v.old ? ' is-old' : ''}" aria-label="${t('Readings')}">${v.temperature != null ? `<span class="reading-main num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="reading-sub num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>`;
 }
 /* Switches, plugs: endpoints with On/Off (0x0006), metering (0x0B04 / 0x0702) */
 // Cluster names, translated at use: t(CLUSTERS[c])
@@ -244,8 +252,11 @@ function alarmBadge(d) {
   const cls = !a.known ? '' : a.active ? (a.hazard ? 'badge-error' : 'badge-primary') : 'badge-success';
   return `<span class="badge alarm-badge ${cls}">${alarmText(d)}</span>`;
 }
+// Alarm state kept from before the restart: told apart from the current state, which is unknown
+const alarmBefore = (d) => (!d.alarm.known && d.saved?.active != null ? t('before the restart: {state}', { state: t(alarmInfo(d)[d.saved.active ? 2 : 3]) }) : '');
 function alarmWhen(d) {
   const a = d.alarm;
+  if (alarmBefore(d)) return alarmBefore(d);
   return a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : lastSeen(d);
 }
 // A sensor changed state (WebSocket): update right away and tell the user
@@ -830,7 +841,7 @@ function deviceRow(d) {
     <span class="grow">
       <span class="title">${esc(devName(d))}${status}</span>
       <span class="sub">${d.remote ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.alarm ? esc(devKind(d)) + (nAct ? ` · ${tn(nAct, '{n} action', '{n} actions')}` : '') : d.cover ? esc(devKind(d)) : deviceSub(d)}</span>
-      <span class="sub">${d.remote ? `<span class="${flash ? 'text-primary' : ''}">${lastPress(d)}</span>` : d.alarm ? alarmWhen(d) : lastSeen(d)}${d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>` : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : ''}</span>
+      <span class="sub">${d.remote ? `<span class="${flash ? 'text-primary' : ''}">${lastPress(d)}</span>` : d.alarm ? alarmWhen(d) : sensorNow(d)?.old ? t('from before the restart') : lastSeen(d)}${batteryPct(d) != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(batteryPct(d)) })}</span>` : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : ''}</span>
     </span>
     ${readingRow(d)}${powerReading(d)}${alarmBadge(d)}
     ${signalBadge(d.lqi)}`;
@@ -985,13 +996,13 @@ function widgetHtml(d, w) {
   if (w.kind === 'alarm') {
     const a = d.alarm, haz = hazardOn(d);
     return wrow(wicon(w.icon, haz ? 'is-alarm' : a.active ? 'is-on' : ''), `<span class="${haz ? 'text-destructive' : ''}">${alarmText(d)}</span>`,
-      a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : '', '', haz ? 'is-alarm' : '');
+      a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : alarmBefore(d), '', haz ? 'is-alarm' : '');
   }
   if (w.kind === 'climate') {
-    const v = d.sensor || {};
+    const v = sensorNow(d) || {};
     const has = v.temperature != null || v.humidity != null;
-    return wrow(wicon('thermometer'), t('Temperature and humidity'), has && v.updated_s >= 0 ? timeAgo(v.updated_s) : t('No readings yet'),
-      has ? `<span class="w-reading">${v.temperature != null ? `<span class="w-big num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="w-small num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>` : '');
+    return wrow(wicon('thermometer'), t('Temperature and humidity'), v.old ? t('from before the restart') : has && v.updated_s >= 0 ? timeAgo(v.updated_s) : t('No readings yet'),
+      has ? `<span class="w-reading${v.old ? ' is-old' : ''}">${v.temperature != null ? `<span class="w-big num">${nf1.format(v.temperature)}°</span>` : ''}${v.humidity != null ? `<span class="w-small num">${ic('droplet')}${nf0.format(v.humidity)}%</span>` : ''}</span>` : '');
   }
   if (w.kind === 'power') {
     const p = d.power;
@@ -1019,7 +1030,7 @@ function widgetHtml(d, w) {
 function widgetGroup(d) {
   const shown = deviceWidgets(d).filter((w) => !widgetHidden(d, w));
   if (!shown.length) return '';
-  const bat = d.sensor?.battery != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(d.sensor.battery) })}</span>`
+  const bat = batteryPct(d) != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(batteryPct(d)) })}</span>`
     : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : '';
   const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>` : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
   const on = onoffEps(d).some((e) => e.on) || d.alarm?.active || wifiInputs(d).some((e) => e.active);
@@ -2104,7 +2115,7 @@ function deviceLiveHtml(d) {
     if (hazardOn(d)) html += alertBox('error', t('<strong>{state}.</strong> Check the place where the sensor is right away.', { state: alarmText(d) }));
     html += `<div class="field"><span class="section-label">${t(alarmInfo(d)[1])}</span>
       <div class="card list"><div class="list-item"><span class="item-icon${hazardOn(d) ? ' is-alarm' : a.active ? ' is-on' : ''}">${ic(alarmInfo(d)[0])}</span>
-      <span class="grow"><span class="title${hazardOn(d) ? ' text-destructive' : ''}">${alarmText(d)}</span><span class="sub">${a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : t('no change since the gateway restarted')}</span></span></div></div></div>`;
+      <span class="grow"><span class="title${hazardOn(d) ? ' text-destructive' : ''}">${alarmText(d)}</span><span class="sub">${a.changed_s >= 0 ? t('changed {ago}', { ago: timeAgo(a.changed_s) }) : alarmBefore(d) || t('no change since the gateway restarted')}</span></span></div></div></div>`;
     if (!a.known) html += `<p class="hint">${t('The sensor reports when its state changes. Trigger it once to see it here: open the door, touch the probes with a wet finger, or press its test button.')}</p>`;
     if (a.tamper) html += alertBox('warning', t('The sensor cover is open or it was taken off its mount.'));
     if (a.battery_low && !lowBattery(d)) html += alertBox('warning', t('The sensor battery is low, replace it soon.'));
@@ -2265,16 +2276,16 @@ function dialogHtml(name) {
     if (d.wifi) return wifiDialogHtml(d);
     const l = lqiLevel(d.lqi);
     const via = viaHtml(d);
-    const v = d.sensor;
+    const v = sensorNow(d);
     const tile = (icon, label, value, extra = '') => `<div class="metric"><span class="metric-label">${ic(icon)}${label}</span><span class="metric-value num">${value}</span>${extra}</div>`;
     const readings = isClimate(d) || v ? `<div class="field">
           <span class="section-label">${t('Readings')}</span>
-          ${v ? `<div class="metrics">
+          ${v ? `<div class="metrics${v.old ? ' is-old' : ''}">
             ${v.temperature != null ? tile('thermometer', t('Temperature'), `${nf1.format(v.temperature)} °C`) : ''}
             ${v.humidity != null ? tile('droplet', t('Humidity'), `${nf0.format(v.humidity)} %`) : ''}
             ${v.battery != null || v.voltage != null ? tile(lowBattery(d) ? 'battery-low' : 'battery', t('Battery'), v.battery != null ? `${nf0.format(v.battery)} %` : `${nf1.format(v.voltage)} V`, lowBattery(d) ? `<span class="badge badge-warning">${t('Battery low')}</span>` : v.voltage != null && v.battery != null ? `<span class="muted num">${nf1.format(v.voltage)} V</span>` : '') : ''}
           </div>
-          <p class="hint">${d.remote ? t('Updated {ago}.', { ago: timeAgo(v.updated_s) }) : t('Updated {ago}. The sensor reports when readings change, usually every few minutes.', { ago: timeAgo(v.updated_s) })}</p>`
+          <p class="hint">${v.old ? t('Readings from before the gateway restarted. They update when the sensor reports again.') : !(v.updated_s >= 0) ? '' : d.remote ? t('Updated {ago}.', { ago: timeAgo(v.updated_s) }) : t('Updated {ago}. The sensor reports when readings change, usually every few minutes.', { ago: timeAgo(v.updated_s) })}</p>`
           : `<p class="muted">${t('No readings yet. The gateway has subscribed; the sensor will report within a few minutes.')}</p>`}
         </div>` : '';
     return `${dlgHead(esc(devName(d)), d.interviewed ? esc([d.manufacturer, d.model].filter(Boolean).join(' · ')) : t('Could not read the manufacturer and model yet'))}

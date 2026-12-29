@@ -687,6 +687,8 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .w-big { font-size: 20px; font-weight: 600; }
 .w-small { display: inline-flex; align-items: center; gap: 2px; font-size: 13px; color: var(--muted-foreground); }
 .w-small .icon { width: 13px; height: 13px; color: var(--info); }
+/* Readings kept from before a gateway restart, not reported again yet */
+.is-old :is(.reading-main, .w-big, .metric-value, .icon) { color: var(--muted-foreground); }
 /* On/off row: the whole row is the switch */
 .w-toggle[aria-checked="true"] .title { color: var(--primary); }
 .w-toggle[aria-checked="true"] .switch { background: var(--primary); }

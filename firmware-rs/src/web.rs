@@ -548,6 +548,7 @@ fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
             Value::Null
         },
     );
+    j.insert("saved".into(), saved_json(d));
     // Endpoints, clusters and on/off state (switches, plugs)
     j.insert(
         "endpoints".into(),
@@ -632,6 +633,27 @@ fn device_json(d: &zgw_core::device::Device, rules: &[Rule]) -> Value {
         },
     );
     Value::Object(j)
+}
+
+/// Values from before the restart that the device has not reported again yet; null when there are none.
+fn saved_json(d: &zgw_core::device::Device) -> Value {
+    let (l, mut m) = (&d.saved, Map::new());
+    if let Some(t) = l.temp_c100.filter(|_| d.temp_c100.is_none()) {
+        m.insert("temperature".into(), (t as f64 / 100.0).into());
+    }
+    if let Some(h) = l.hum_c100.filter(|_| d.hum_c100.is_none()) {
+        m.insert("humidity".into(), (h as f64 / 100.0).into());
+    }
+    if let Some(p) = l.batt_pct2.filter(|_| d.batt_pct2.is_none()) {
+        m.insert("battery".into(), (p / 2).min(100).into());
+    }
+    if let Some(v) = l.batt_mv100.filter(|_| d.batt_mv100.is_none()) {
+        m.insert("voltage".into(), (v as f64 / 10.0).into());
+    }
+    if let Some(z) = l.zone_status.filter(|_| d.zone_status.is_none()) {
+        m.insert("active".into(), zgw_core::ias::decode_status(z).alarm.into());
+    }
+    if m.is_empty() { Value::Null } else { Value::Object(m) }
 }
 
 /// Wireless buttons: number of buttons, press kinds to offer, last press, assigned actions.

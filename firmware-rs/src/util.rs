@@ -101,7 +101,10 @@ pub fn timer(f: impl FnMut() + Send + 'static) -> EspTimer<'static> {
 
 /// Restart after `ms` milliseconds (leaving time to send the web response).
 pub fn restart_after(ms: u64) {
-    crate::sched::after(ms, || unsafe { sys::esp_restart() });
+    crate::sched::after(ms, || {
+        crate::devices::save_last();
+        unsafe { sys::esp_restart() }
+    });
 }
 
 /// Create a FreeRTOS thread with a name, stack size and priority.
