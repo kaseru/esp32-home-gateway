@@ -114,6 +114,55 @@ impl Req {
     }
 }
 
+/// Response body sent piece by piece, so a long answer never has to fit in memory. One that fits in a single piece goes
+/// out as a plain response. Call `finish` at the end.
+pub struct Body<'a> {
+    r: &'a mut Req,
+    buf: Vec<u8>,
+    chunked: bool,
+}
+
+impl<'a> Body<'a> {
+    const PIECE: usize = 2048;
+
+    pub fn new(r: &'a mut Req) -> Self {
+        Self { r, buf: Vec::with_capacity(Self::PIECE), chunked: false }
+    }
+
+    fn send_piece(&mut self) -> std::io::Result<()> {
+        self.chunked = true;
+        let e = unsafe { sys::httpd_resp_send_chunk(self.r.r, self.buf.as_ptr() as *const _, self.buf.len() as isize) };
+        self.buf.clear();
+        if e == sys::ESP_OK { Ok(()) } else { Err(std::io::ErrorKind::ConnectionAborted.into()) }
+    }
+
+    pub fn finish(mut self) -> sys::esp_err_t {
+        if !self.chunked {
+            return self.r.send(&self.buf);
+        }
+        // An empty piece ends the response, so only send the rest if there is any
+        if !self.buf.is_empty() && self.send_piece().is_err() {
+            return sys::ESP_FAIL;
+        }
+        unsafe { sys::httpd_resp_send_chunk(self.r.r, std::ptr::null(), 0) }
+    }
+}
+
+impl std::io::Write for Body<'_> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len() == Self::PIECE {
+            self.send_piece()?;
+        }
+        let n = data.len().min(Self::PIECE - self.buf.len());
+        self.buf.extend_from_slice(&data[..n]);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 unsafe extern "C" fn trampoline(r: *mut sys::httpd_req_t) -> sys::esp_err_t {
     let h: Handler = std::mem::transmute((*r).user_ctx);
     let mut req = Req { r, keep: Vec::new() };

@@ -48,12 +48,40 @@ fn status_line(status: u16) -> &'static str {
     }
 }
 
-pub(crate) fn send_json(r: &mut Req, status: u16, v: &Value) -> R {
+fn json_head(r: &mut Req, status: u16) {
     r.set_status(status_line(status));
     r.set_type("application/json");
     r.set_header("Cache-Control", "no-store");
-    let body = v.to_string();
-    r.send(body.as_bytes())
+}
+
+pub(crate) fn send_json(r: &mut Req, status: u16, v: &Value) -> R {
+    json_head(r, status);
+    let mut b = httpd::Body::new(r);
+    match serde_json::to_writer(&mut b, v) {
+        Ok(()) => b.finish(),
+        Err(_) => sys::ESP_FAIL, // connection lost
+    }
+}
+
+/// Send {key: [items…]}. `each` hands over the items one at a time and each is freed once written: with many devices the
+/// whole list does not fit in memory.
+pub(crate) fn send_list(r: &mut Req, key: &str, each: impl FnOnce(&mut dyn FnMut(Value))) -> R {
+    use std::io::Write;
+    json_head(r, 200);
+    let mut b = httpd::Body::new(r);
+    let mut res = write!(b, "{{\"{key}\":[");
+    let mut first = true;
+    each(&mut |v| {
+        if res.is_ok() {
+            let sep: &[u8] = if first { b"" } else { b"," };
+            first = false;
+            res = b.write_all(sep).and_then(|_| serde_json::to_writer(&mut b, &v).map_err(Into::into));
+        }
+    });
+    match res.and_then(|_| b.write_all(b"]}")) {
+        Ok(()) => b.finish(),
+        Err(_) => sys::ESP_FAIL, // connection lost
+    }
 }
 
 pub(crate) fn ok(r: &mut Req, status: u16) -> R {
@@ -724,19 +752,19 @@ fn h_devices(r: &mut Req) -> R {
     require_auth!(r);
     let rules = devices::rules();
     let rejoins = devices::rejoins();
-    let mut devs: Vec<Value> = devices::snapshot()
-        .iter()
-        .filter(|d| d.short_addr != zgw_core::device::NO_ADDR) // left the network / changed address
-        .map(|d| {
+    send_list(r, "devices", |out| {
+        // NO_ADDR: left the network / changed address
+        for d in devices::snapshot().iter().filter(|d| d.short_addr != zgw_core::device::NO_ADDR) {
             let mut v = device_json(d, &rules);
             if let Value::Object(o) = &mut v {
                 o.insert("rejoin".into(), rejoins.iter().find(|r| r.ieee == d.ieee).map_or(Value::Null, rejoin_json));
             }
-            v
-        })
-        .collect();
-    devs.extend(crate::wdev::snapshot().iter().map(wdev_json));
-    send_json(r, 200, &json!({ "devices": devs }))
+            out(v);
+        }
+        for v in &crate::wdev::snapshot() {
+            out(wdev_json(v));
+        }
+    })
 }
 
 /// Recently received ZCL packets, for debugging unknown devices over WiFi

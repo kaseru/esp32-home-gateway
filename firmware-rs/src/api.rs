@@ -176,24 +176,23 @@ fn with_hw(mut t: Value, hw: Value) -> Value {
     t
 }
 
-fn all_things(hw: bool) -> Vec<Value> {
-    let mut out = Vec::new();
+fn each_thing(hw: bool, out: &mut dyn FnMut(Value)) {
     for d in devices::snapshot().iter().filter(|d| d.short_addr != NO_ADDR) {
-        let ts = device_things(d).into_iter();
-        if hw {
-            out.extend(ts.map(|t| with_hw(t, crate::web::zigbee_hw_json(d))));
-        } else {
-            out.extend(ts);
+        for t in device_things(d) {
+            out(if hw { with_hw(t, crate::web::zigbee_hw_json(d)) } else { t });
         }
     }
     for v in wdev::snapshot() {
-        let ts = v.board.eps.iter().map(|e| wdev_thing_json(&v, e));
-        if hw {
-            out.extend(ts.map(|t| with_hw(t, crate::web::board_hw_json(&v))));
-        } else {
-            out.extend(ts);
+        for e in &v.board.eps {
+            let t = wdev_thing_json(&v, e);
+            out(if hw { with_hw(t, crate::web::board_hw_json(&v)) } else { t });
         }
     }
+}
+
+fn all_things() -> Vec<Value> {
+    let mut out = Vec::new();
+    each_thing(false, &mut |t| out.push(t));
     out
 }
 
@@ -229,7 +228,7 @@ fn h_system(r: &mut Req) -> R {
 
 fn h_things(r: &mut Req) -> R {
     let _ = require_caller!(r);
-    send_json(r, 200, &json!({ "things": all_things(true) }))
+    crate::web::send_list(r, "things", |out| each_thing(true, out))
 }
 
 /// `/api/v1/things/<id>` (GET) and `/api/v1/things/<id>/command` (POST).
@@ -415,7 +414,7 @@ fn send_all(fds: &[i32], msg: &Value) {
 /// Compare things with what clients last got and send the differences (in the web server task). `skip`: a client
 /// that just connected and gets a full snapshot instead.
 fn diff_and_send(skip: Option<i32>) {
-    let now = all_things(false);
+    let now = all_things();
     let fds = client_fds(skip);
     let mut last = LAST.lock().unwrap();
     if !fds.is_empty() {
