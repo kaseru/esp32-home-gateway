@@ -1,4 +1,4 @@
-//! Fine dust sensor Winsen ZPH02 in PWM mode (MOD pin left open): once a second the output goes low, for longer the
+//! Fine dust sensors: the messages of a Plantower PMS7003 (`Pms`), and the Winsen ZPH02 in PWM mode (MOD pin left open): once a second the output goes low, for longer the
 //! more dust there is. Turns that low time into µg/m³ of PM2.5.
 
 /// (low time in % of the period, µg/m³), read off the curve "PM2.5 low pulse rate" (figure 8) in the ZPH02 manual.
@@ -49,9 +49,59 @@ pub fn zph02_reading(low_us: u32, pulses: u32, window_ms: u64) -> Option<f32> {
     (low_pct <= 55.0).then(|| zph02_ugm3(low_pct))
 }
 
+/// Length of a PMS7003 message
+const PMS_LEN: usize = 32;
+
+/// Finds the PMS7003 messages in its serial output (9600 baud): "BM", length 28, 13 values, checksum, all big endian.
+#[derive(Default)]
+pub struct Pms([u8; PMS_LEN]);
+
+impl Pms {
+    /// Take the next byte; PM2.5 in µg/m³ (the "atmospheric environment" value) when it completes a valid message.
+    pub fn feed(&mut self, b: u8) -> Option<u16> {
+        // Always the last 32 bytes, so a lost or extra byte costs one message only
+        self.0.rotate_left(1);
+        self.0[PMS_LEN - 1] = b;
+        let word = |i: usize| u16::from_be_bytes([self.0[i], self.0[i + 1]]);
+        if !self.0.starts_with(&[0x42, 0x4d, 0, 28]) {
+            return None;
+        }
+        let sum: u16 = self.0[..PMS_LEN - 2].iter().map(|&x| x as u16).sum();
+        (sum == word(PMS_LEN - 2)).then(|| word(12))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pms_msg(pm25: u16) -> Vec<u8> {
+        let mut m = vec![0x42, 0x4d, 0, 28];
+        for v in [140, 208, 245, 95, pm25, 164, 26238, 7000, 1500, 90, 20, 5, 0x9700] {
+            m.extend(u16::to_be_bytes(v));
+        }
+        let sum: u16 = m.iter().map(|&x| x as u16).sum();
+        m.extend(sum.to_be_bytes());
+        m
+    }
+
+    #[test]
+    fn pms_messages() {
+        let run = |bytes: &[u8]| {
+            let mut p = Pms::default();
+            bytes.iter().filter_map(|&b| p.feed(b)).collect::<Vec<_>>()
+        };
+        let (a, b) = (pms_msg(139), pms_msg(300));
+        assert_eq!(a.len(), PMS_LEN);
+        assert_eq!(run(&[&a[..], &b].concat()), [139, 300]);
+        // Starts in the middle of a message; a byte is lost; a byte is wrong
+        assert_eq!(run(&[&a[9..], &b].concat()), [300]);
+        assert_eq!(run(&[&a[..7], &a[8..], &b].concat()), [300]);
+        let mut bad = a.clone();
+        bad[13] ^= 1;
+        assert_eq!(run(&[&bad[..], &b].concat()), [300]);
+        assert_eq!(run(&[0; 100]), [0u16; 0]);
+    }
 
     #[test]
     fn curve() {

@@ -8,6 +8,7 @@ use zgw_core::wdev::{EpInfo, EpKind, EpState};
 use crate::dht::{self, Dht};
 use crate::dust::Dust;
 use crate::gas::{Adc, Gas};
+use crate::pms::Pms;
 use crate::store::Store;
 
 /// A level must stay this long to count (contact bounce)
@@ -101,6 +102,7 @@ enum Kind {
     Relay { pin: u8, on_low: bool, on: bool },
     Input { d: Debounce, active_low: bool },
     Dust(Dust),
+    Pms(Pms),
     Dht(Dht),
     /// None: the pin has no ADC
     Gas(Option<Adc>, Gas),
@@ -178,6 +180,7 @@ impl Ios {
                     };
                     eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: k });
                 }
+                Io::Pms { pin } => eps.push(Ep { ep: e.ep, pin, info: kind, kind: Kind::Pms(Pms::new(pin)) }),
                 Io::Dht { pin } => eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Dht(Dht::new(pin)) }),
                 Io::Gas { pin } => {
                     eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Gas(Adc::new(pin), Gas::new(crate::now_ms(), st)) });
@@ -312,6 +315,7 @@ impl Ios {
                     true
                 }),
                 Kind::Dust(d) => d.poll(now),
+                Kind::Pms(d) => d.poll(now),
                 Kind::Dht(d) => d.poll(now),
                 Kind::Gas(adc, g) => adc.as_ref().is_some_and(|a| g.poll(a, now, st)),
                 Kind::Relay { .. } => false,
@@ -358,6 +362,7 @@ impl Ios {
             Kind::Relay { on, .. } => s.on = Some(*on),
             Kind::Input { d, active_low } => s.active = Some(d.stable != *active_low),
             Kind::Dust(d) => s.pm25 = d.value,
+            Kind::Pms(d) => s.pm25 = d.value,
             Kind::Dht(d) => (s.temperature, s.humidity) = d.value.unzip(),
             Kind::Gas(_, g) => s.active = g.g.active,
         }

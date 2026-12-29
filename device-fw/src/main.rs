@@ -12,6 +12,7 @@ mod gas;
 mod hw;
 mod io;
 mod net;
+mod pms;
 mod setup;
 mod store;
 

@@ -106,6 +106,7 @@ contact 5            contact water smoke gas co motion vibration other
 water 6 low          low / high: level of the pin when triggered
 climate 4            DHT11
 dust 3               ZPH02, PM2.5 output
+dust 5 uart          PMS7003, TX pin
 gas 1 analog         MQ-2, AO through a 10k/10k divider
 name 5 Front door    name of a pin
 auto off             do not look for sensors
@@ -133,7 +134,7 @@ const VI = {
 'Saved, the board is restarting':'Đã lưu, mạch đang khởi động lại','This page opens again in 15 seconds.':'Trang này tự mở lại sau 15 giây.',
 'The board joins your home WiFi. Then open the gateway web, Devices, Add Wi-Fi device.':'Mạch sẽ vào WiFi nhà. Sau đó mở web gateway, mục Thiết bị, bấm Thêm thiết bị Wi-Fi.','The board joins your home WiFi and connects to the gateway.':'Mạch sẽ vào WiFi nhà và nối lại với gateway.',
 'Not used':'Không dùng','Automatic ({x})':'Tự nhận ({x})','motion':'chuyển động',
-'Relay or light':'Rơ-le hoặc đèn','Push button':'Nút bấm','Door contact':'Cảm biến cửa','Water leak':'Cảm biến rò nước','Motion':'Cảm biến chuyển động','Smoke':'Cảm biến khói','Gas (on/off output)':'Cảm biến gas (ngõ ra bật/tắt)','Gas MQ-2 (analog output)':'Cảm biến gas MQ-2 (ngõ ra analog)','Carbon monoxide':'Cảm biến khí CO','Vibration':'Cảm biến rung','Temperature and humidity (DHT11)':'Nhiệt độ, độ ẩm (DHT11)','Fine dust (ZPH02)':'Bụi mịn (ZPH02)','Other sensor':'Cảm biến khác',
+'Relay or light':'Rơ-le hoặc đèn','Push button':'Nút bấm','Door contact':'Cảm biến cửa','Water leak':'Cảm biến rò nước','Motion':'Cảm biến chuyển động','Smoke':'Cảm biến khói','Gas (on/off output)':'Cảm biến gas (ngõ ra bật/tắt)','Gas MQ-2 (analog output)':'Cảm biến gas MQ-2 (ngõ ra analog)','Carbon monoxide':'Cảm biến khí CO','Vibration':'Cảm biến rung','Temperature and humidity (DHT11)':'Nhiệt độ, độ ẩm (DHT11)','Fine dust (ZPH02)':'Bụi mịn (ZPH02)','Fine dust (PMS7003)':'Bụi mịn (PMS7003)','Only one PMS7003 per board.':'Mỗi mạch chỉ dùng được một cảm biến PMS7003.','Other sensor':'Cảm biến khác',
 'Name of GPIO {n}':'Tên của GPIO {n}','What is on GPIO {n}':'Thứ nối vào GPIO {n}','No name yet':'Chưa đặt tên',
 'Turns on when the pin is':'Bật khi chân ở mức','Triggered when the pin is':'Báo khi chân ở mức','low':'thấp','high':'cao','Turns on and off':'Bật tắt','Pick a relay':'Chọn rơ-le',
 'Now:':'Hiện tại:','on':'bật','off':'tắt','triggered':'đang báo','normal':'bình thường','open':'đang mở','closed':'đang đóng','no reading yet':'chưa có số đo',
@@ -163,7 +164,7 @@ const NOTE = {
 const AUTO = D.chip === 'ESP32C3' ? { 4: 'DHT11', 3: 'motion', 1: 'MQ-2' } : {};
 const FN = [['switch', 'Relay or light'], ['btn', 'Push button'], ['contact', 'Door contact'], ['motion', 'Motion'], ['water', 'Water leak'], ['smoke', 'Smoke'],
   ['gas', 'Gas (on/off output)'], ['analog', 'Gas MQ-2 (analog output)'], ['co', 'Carbon monoxide'], ['vibration', 'Vibration'], ['climate', 'Temperature and humidity (DHT11)'],
-  ['dust', 'Fine dust (ZPH02)'], ['other', 'Other sensor']];
+  ['dust', 'Fine dust (ZPH02)'], ['pms', 'Fine dust (PMS7003)'], ['other', 'Other sensor']];
 const LEVEL = ['contact', 'motion', 'water', 'smoke', 'gas', 'co', 'vibration', 'other'];
 const lowByDefault = (fn) => LEVEL.includes(fn) && !['contact', 'motion', 'vibration'].includes(fn);
 
@@ -185,7 +186,7 @@ function read(text) {
     else {
       const o = w.slice(2), p = at(+w[1]), get = (k) => (o.find((x) => x.startsWith(k)) || '').slice(k.length);
       count++;
-      p.fn = o.includes('analog') ? 'analog' : w[0];
+      p.fn = o.includes('analog') ? 'analog' : o.includes('uart') ? 'pms' : w[0];
       p.low = o.includes('low') || (!o.includes('high') && lowByDefault(p.fn));
       p.ep = +get('ep=') || count;
       if (get('btn=')) Object.assign(at(+get('btn=')), { fn: 'btn', to: w[1] });
@@ -202,7 +203,7 @@ function write() {
   }
   const out = eps.sort((a, b) => a[1].ep - b[1].ep).map(([n, p], i) => {
     const btn = Object.entries(C.pins).find(([, b]) => b.fn === 'btn' && b.to === n);
-    let l = p.fn === 'analog' ? `gas ${n} analog` : `${p.fn} ${n}`;
+    let l = p.fn === 'analog' ? `gas ${n} analog` : p.fn === 'pms' ? `dust ${n} uart` : `${p.fn} ${n}`;
     if (p.fn === 'switch' ? p.low : LEVEL.includes(p.fn) && p.low !== lowByDefault(p.fn)) l += p.low ? ' low' : ' high';
     if (btn && p.fn === 'switch') l += ` btn=${btn[0]}`;
     return p.ep === i + 1 ? l : `${l} ep=${p.ep}`;
@@ -294,6 +295,8 @@ function check() {
     taken.push(p.to);
   }
   if (used().length > 8) return [t('At most 8 pins can have a relay or sensor.'), row(used()[8][0], 'fn')];
+  const pms = used().filter(([, p]) => p.fn === 'pms');
+  if (pms.length > 1) return [t('Only one PMS7003 per board.'), row(pms[1][0], 'fn')];
   if (bytes(C.model.trim()) > 31) return [t('The board name is too long.'), $('model')];
   if (!$('ssid').value.trim()) return [t('Enter the WiFi network name.'), $('ssid')];
   if ($('pass').value && $('pass').value.length < 8) return [t('The WiFi password must be 8 to 64 characters.'), $('pass')];
