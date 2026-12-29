@@ -69,6 +69,19 @@ impl Store {
         let _ = self.0.lock().unwrap().set_u8(&format!("r{ep}"), on as u8);
     }
 
+    /// Gas sensor in clean air (zgw_core::gas), None = not learned yet
+    pub fn gas_clean(&self) -> Option<f32> {
+        self.0.lock().unwrap().get_u32("gasclean").ok().flatten().map(f32::from_bits)
+    }
+
+    pub fn set_gas_clean(&self, v: Option<f32>) {
+        let n = self.0.lock().unwrap();
+        let _ = match v {
+            Some(v) => n.set_u32("gasclean", v.to_bits()),
+            None => n.remove("gasclean").map(|_| ()),
+        };
+    }
+
     /// "Start in setup mode" flag, cleared when read
     pub fn take_setup_flag(&self) -> bool {
         let n = self.0.lock().unwrap();

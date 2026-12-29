@@ -39,12 +39,32 @@ contact 4              door contact on GPIO 4 (open = high, pulled up)
 water 5 low            leak sensor on GPIO 5, wet = low
 smoke 6 low            also: gas, co, motion, vibration
 dust 3                 Winsen ZPH02 fine dust sensor (PM2.5) on GPIO 3, see below
+climate 5              DHT11 temperature / humidity sensor, data on GPIO 5
+gas 0 analog           MQ-2 gas sensor, AO on GPIO 0 through a divider, see below
+auto off               optional: do not look for sensors by itself, see below
 model Garden-Pump      optional: model name shown on the gateway
 gateway 192.168.1.2    optional: gateway address, when broadcast does not reach it
 ```
 
 The default, `switch 8 low btn=9`, suits a bare ESP32-C3 SuperMini: the blue LED on GPIO 8 acts as the relay and the
 BOOT button toggles it.
+
+**Sensors found by themselves (ESP32-C3)**: on pins the setup leaves free, the board looks for these every 3 s. Each one
+shows up on the gateway about 10 s after it is fitted and goes away when it is removed; no setup needed.
+
+| Sensor | Pin | Endpoint |
+|---|---|---|
+| DHT11 | GPIO 4 | 11 |
+| Motion (AM312, HC-SR501) | GPIO 3 | 12 |
+| MQ-2, AO through the divider | GPIO 1 | 13 |
+
+A motion or gas sensor is noticed because its output holds the pin against the internal pull-up and pull-down. If one is
+not noticed, write its line in the setup. A DHT11 is also recognised at start on a pin set to `dust`.
+
+**MQ-2 gas sensor**: VCC to 5V, GND to G, AO through 10 kΩ to the GPIO and 10 kΩ from the GPIO to GND (AO can reach 5 V,
+which would damage the board). It reports nothing for the first 5 minutes (heater), then learns its level in clean air,
+so start it the first time in a room without gas. Gas = its resistance fell under 40 % of clean air for 3 s. It is a
+hobby sensor: it does not replace a certified gas or smoke alarm.
 
 **ZPH02 dust sensor**: leave MOD open (PWM mode) before powering it, +5V to 5V, GND to G. Its RXD/SDA pin is the PM2.5
 output and swings to 5 V, so bring it down with a divider: 10 kΩ from the sensor to the GPIO, 20 kΩ from the GPIO to GND.

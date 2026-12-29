@@ -7,6 +7,9 @@
 //! contact 4               door contact on GPIO 4 (reed switch to GND: open door = pin high = active)
 //! water 5 low             water probe module on GPIO 5, wet = pin low
 //! dust 3                  Winsen ZPH02 fine dust sensor in PWM mode, its PM2.5 output on GPIO 3
+//! climate 4               DHT11 temperature / humidity sensor, data on GPIO 4
+//! gas 1 analog            MQ-2 module, analog output on GPIO 1 through a 10k/10k divider
+//! auto off                do not look for sensors on the free auto pins (ESP32-C3, see `auto_eps`)
 //! model Garden gate       model name shown on the gateway (optional)
 //! gateway 192.168.1.57    gateway address, when broadcast does not reach it (optional)
 //! ```
@@ -24,6 +27,10 @@ pub enum Io {
     Input { pin: u8, active_low: bool },
     /// Winsen ZPH02 PWM output
     Dust { pin: u8 },
+    /// DHT11
+    Dht { pin: u8 },
+    /// MQ-2 analog output, halved by a divider
+    Gas { pin: u8 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +45,8 @@ pub struct Cfg {
     pub eps: Vec<EpCfg>,
     pub model: Option<String>,
     pub gateway: Option<[u8; 4]>,
+    /// "auto off": only the endpoints written in the setup
+    pub no_auto: bool,
 }
 
 impl Cfg {
@@ -54,10 +63,40 @@ impl Cfg {
                     v.push(pin);
                     v.extend(button);
                 }
-                Io::Input { pin, .. } | Io::Dust { pin } => v.push(pin),
+                Io::Input { pin, .. } | Io::Dust { pin } | Io::Dht { pin } | Io::Gas { pin } => v.push(pin),
             }
         }
         v
+    }
+
+    /// Sensors the board looks for by itself, on the pins the setup leaves free. They become endpoints once found, with
+    /// fixed numbers, so editing the setup never renumbers them.
+    pub fn auto_eps(&self) -> Vec<EpCfg> {
+        if self.no_auto {
+            return Vec::new();
+        }
+        let used = self.pins();
+        AUTO.iter()
+            .filter(|(_, _, io)| !used.contains(&io.pin()))
+            .take(MAX_EPS.saturating_sub(self.eps.len()))
+            .map(|(ep, kind, io)| EpCfg { ep: *ep, kind: *kind, io: io.clone() })
+            .collect()
+    }
+}
+
+/// Auto pins of the ESP32-C3 boards
+const AUTO: [(u8, EpKind, Io); 3] = [
+    (11, EpKind::Climate, Io::Dht { pin: 4 }),
+    (12, EpKind::Alarm(ias::Kind::Motion), Io::Input { pin: 3, active_low: false }),
+    (13, EpKind::Alarm(ias::Kind::Gas), Io::Gas { pin: 1 }),
+];
+
+impl Io {
+    /// Main GPIO
+    pub fn pin(&self) -> u8 {
+        match *self {
+            Io::Relay { pin, .. } | Io::Input { pin, .. } | Io::Dust { pin } | Io::Dht { pin } | Io::Gas { pin } => pin,
+        }
     }
 }
 
@@ -104,26 +143,38 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                 c.gateway = Some(ip);
                 continue;
             }
+            "auto" => {
+                c.no_auto = match words.next() {
+                    Some("off") => true,
+                    Some("on") => false,
+                    _ => return Err(err("auto must be on or off".into())),
+                };
+                continue;
+            }
             _ => {}
         }
-        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, contact, water, motion, smoke, gas, co, vibration, dust, other)")))?;
+        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)")))?;
         if c.eps.len() >= MAX_EPS {
             return Err(err(format!("at most {MAX_EPS} endpoints")));
         }
         let p = pin(words.next().ok_or_else(|| err("missing GPIO number".into()))?).map_err(err)?;
-        let (mut low, mut high, mut button) = (false, false, None);
+        let (mut low, mut high, mut analog, mut button) = (false, false, false, None);
         for w in words {
             match w {
                 "low" => low = true,
                 "high" => high = true,
+                "analog" => analog = true,
                 _ => match w.strip_prefix("btn=") {
                     Some(b) => button = Some(pin(b).map_err(err)?),
-                    None => return Err(err(format!("unknown option “{w}” (low, high, btn=<GPIO>)"))),
+                    None => return Err(err(format!("unknown option “{w}” (low, high, analog, btn=<GPIO>)"))),
                 },
             }
         }
         if low && high {
             return Err(err("pick low or high, not both".into()));
+        }
+        if analog && (kind != EpKind::Alarm(ias::Kind::Gas) || low || high) {
+            return Err(err("analog is for gas only, without low or high".into()));
         }
         let io = match kind {
             EpKind::Switch => Io::Relay { pin: p, on_low: low, button },
@@ -131,7 +182,11 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                 if button.is_some() {
                     return Err(err("btn= is for relays only".into()));
                 }
-                Io::Input { pin: p, active_low: if low || high { low } else { default_active_low(k) } }
+                if analog {
+                    Io::Gas { pin: p }
+                } else {
+                    Io::Input { pin: p, active_low: if low || high { low } else { default_active_low(k) } }
+                }
             }
             EpKind::Dust => {
                 if low || high || button.is_some() {
@@ -139,7 +194,12 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                 }
                 Io::Dust { pin: p }
             }
-            EpKind::Climate => return Err(err("temperature sensors are not supported by this firmware yet".into())),
+            EpKind::Climate => {
+                if low || high || button.is_some() {
+                    return Err(err("climate takes only a GPIO number".into()));
+                }
+                Io::Dht { pin: p }
+            }
         };
         c.eps.push(EpCfg { ep: c.eps.len() as u8 + 1, kind, io });
     }
@@ -179,7 +239,7 @@ mod tests {
 
     #[test]
     fn errors_name_the_line() {
-        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, contact, water, motion, smoke, gas, co, vibration, dust, other)");
+        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)");
         assert!(parse("switch").unwrap_err().contains("missing GPIO"));
         assert!(parse("switch 99").unwrap_err().contains("not a GPIO"));
         assert!(parse("switch 4 btn=x").unwrap_err().contains("not a GPIO"));
@@ -187,10 +247,26 @@ mod tests {
         assert!(parse("contact 4 btn=5").unwrap_err().contains("relays only"));
         assert!(parse("contact 4 low high").unwrap_err().contains("not both"));
         assert!(parse("dust 4 low").unwrap_err().contains("only a GPIO"));
-        assert!(parse("climate 4").unwrap_err().contains("not supported"));
+        assert!(parse("climate 4 low").unwrap_err().contains("only a GPIO"));
+        assert!(parse("smoke 1 analog").unwrap_err().contains("gas only"));
+        assert!(parse("auto maybe").unwrap_err().contains("on or off"));
         assert!(parse("gateway zgw.local").unwrap_err().contains("IPv4"));
         assert_eq!(parse("switch 4 btn=5\ncontact 5").unwrap_err(), "GPIO 5 is used twice");
         assert!(parse(&"contact 1\n".repeat(9).lines().enumerate().map(|(i, _)| format!("contact {i}\n")).collect::<String>()).unwrap_err().contains("at most 8"));
+    }
+
+    #[test]
+    fn auto_sensors() {
+        assert_eq!(parse("climate 4").unwrap().eps[0].io, Io::Dht { pin: 4 });
+        assert_eq!(parse("gas 1 analog").unwrap().eps[0].io, Io::Gas { pin: 1 });
+        assert_eq!(parse("gas 1").unwrap().eps[0].io, Io::Input { pin: 1, active_low: true });
+        let nums = |t: &str| parse(t).unwrap().auto_eps().iter().map(|e| e.ep).collect::<Vec<_>>();
+        assert_eq!(nums(DEFAULT), [11, 12, 13]);
+        assert_eq!(nums("switch 8 low btn=9\ndust 4"), [12, 13]);
+        assert_eq!(nums("switch 8 btn=3"), [11, 13]);
+        assert_eq!(nums("auto off"), [0u8; 0]);
+        let seven: String = [0, 2, 5, 6, 7, 8, 10].iter().map(|p| format!("contact {p}\n")).collect();
+        assert_eq!(nums(&seven), [11]);
     }
 
     #[test]

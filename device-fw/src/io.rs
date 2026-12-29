@@ -1,14 +1,20 @@
-//! Relays, push buttons and inputs on plain GPIOs, with debouncing.
+//! Relays, push buttons and inputs on plain GPIOs, with debouncing. On the ESP32-C3 also looks for sensors on the free
+//! auto pins (devcfg::auto_eps): each becomes an endpoint when it is fitted and goes away when it is removed.
 
 use esp_idf_svc::sys;
-use zgw_core::devcfg::{Cfg, Io};
-use zgw_core::wdev::{EpKind, EpState};
+use zgw_core::devcfg::{Cfg, EpCfg, Io};
+use zgw_core::wdev::{EpInfo, EpKind, EpState};
 
+use crate::dht::{self, Dht};
 use crate::dust::Dust;
+use crate::gas::{Adc, Gas};
 use crate::store::Store;
 
 /// A level must stay this long to count (contact bounce)
 const DEBOUNCE_MS: u64 = 50;
+/// Look for auto sensors this often; a sensor must be there (or gone) this many times in a row to count
+const PROBE_MS: u64 = 3_000;
+const PROBES: u8 = 3;
 const HOLD_SETUP_MS: u64 = 5_000;
 const HOLD_FORGET_MS: u64 = 10_000;
 
@@ -32,6 +38,19 @@ fn read(pin: u8) -> bool {
     unsafe { sys::gpio_get_level(pin as i32) != 0 }
 }
 
+/// Something drives the pin: it does not simply follow the internal pull-up and pull-down. Leaves the pull-down on, so
+/// a motion sensor that comes loose reads "no motion".
+fn driven(pin: u8) -> bool {
+    let with = |pull| unsafe {
+        sys::gpio_set_pull_mode(pin as i32, pull);
+        sys::esp_rom_delay_us(300);
+        sys::gpio_get_level(pin as i32) != 0
+    };
+    let up = with(sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY);
+    let down = with(sys::gpio_pull_mode_t_GPIO_PULLDOWN_ONLY);
+    up == down
+}
+
 struct Debounce {
     pin: u8,
     raw: bool,
@@ -42,6 +61,12 @@ struct Debounce {
 impl Debounce {
     fn new(pin: u8) -> Self {
         in_init(pin);
+        let v = read(pin);
+        Self { pin, raw: v, stable: v, since: 0 }
+    }
+
+    /// Auto pin, already set up by the probe
+    fn pulled_down(pin: u8) -> Self {
         let v = read(pin);
         Self { pin, raw: v, stable: v, since: 0 }
     }
@@ -73,23 +98,50 @@ enum Kind {
     Relay { pin: u8, on_low: bool, on: bool },
     Input { d: Debounce, active_low: bool },
     Dust(Dust),
+    Dht(Dht),
+    /// None: the pin has no ADC
+    Gas(Option<Adc>, Gas),
 }
 
 struct Ep {
     ep: u8,
+    info: EpKind,
     kind: Kind,
+}
+
+/// A place where a sensor may be fitted
+struct Auto {
+    cfg: EpCfg,
+    found: bool,
+    /// Probes in a row that disagree with `found`
+    votes: u8,
+    /// Gas only, kept here while no sensor is fitted
+    adc: Option<Adc>,
 }
 
 pub enum Event {
     /// Endpoint state changed locally (button press, input change): report it
     Changed(u8),
+    /// Sensors were fitted or removed
+    Endpoints,
     Setup,
     Forget,
+}
+
+/// A DHT11 answers on the pin. It needs up to a second after power-on, so ask a few times.
+fn dht_answers(pin: u8) -> bool {
+    dht::init(pin);
+    (0..3).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+        dht::read(pin).is_some()
+    })
 }
 
 pub struct Ios {
     eps: Vec<Ep>,
     buttons: Vec<Button>,
+    autos: Vec<Auto>,
+    next_probe: u64,
     /// Set when a relay changed by command or button: persisted after a short delay to spare flash writes
     dirty: Vec<u8>,
 }
@@ -99,34 +151,123 @@ impl Ios {
         let mut eps = Vec::new();
         let mut buttons = Vec::new();
         for e in &cfg.eps {
+            let mut kind = e.kind;
             match e.io {
                 Io::Relay { pin, on_low, button } => {
                     let on = st.relay(e.ep).unwrap_or(false);
                     out_init(pin, on != on_low);
-                    eps.push(Ep { ep: e.ep, kind: Kind::Relay { pin, on_low, on } });
+                    eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Relay { pin, on_low, on } });
                     if let Some(b) = button {
                         buttons.push(Button { d: Debounce::new(b), ep: Some(e.ep), pressed_at: None });
                     }
                 }
-                Io::Dust { pin } => eps.push(Ep { ep: e.ep, kind: Kind::Dust(Dust::new(pin)) }),
+                Io::Dust { pin } => {
+                    // The dust sensor may have been swapped for a DHT11 on the same pin
+                    let k = if !cfg.no_auto && dht_answers(pin) {
+                        log::info!(target: "IO", "GPIO {pin} is set to dust, but a DHT11 answers there: using it");
+                        kind = EpKind::Climate;
+                        Kind::Dht(Dht::new(pin))
+                    } else {
+                        Kind::Dust(Dust::new(pin))
+                    };
+                    eps.push(Ep { ep: e.ep, info: kind, kind: k });
+                }
+                Io::Dht { pin } => eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Dht(Dht::new(pin)) }),
+                Io::Gas { pin } => {
+                    eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Gas(Adc::new(pin), Gas::new(crate::now_ms(), st)) });
+                }
                 Io::Input { pin, active_low } => {
-                    eps.push(Ep { ep: e.ep, kind: Kind::Input { d: Debounce::new(pin), active_low } });
+                    eps.push(Ep { ep: e.ep, info: kind, kind: Kind::Input { d: Debounce::new(pin), active_low } });
                 }
             }
         }
         let boot = crate::boot_pin();
         let used = cfg.eps.iter().any(|e| match e.io {
             Io::Relay { pin, button, .. } => pin == boot || button == Some(boot),
-            Io::Input { pin, .. } | Io::Dust { pin } => pin == boot,
+            _ => e.io.pin() == boot,
         });
         if !used {
             buttons.push(Button { d: Debounce::new(boot), ep: None, pressed_at: None });
         }
-        Self { eps, buttons, dirty: Vec::new() }
+        // A second user of the ADC unit would fail: a gas sensor in the setup takes the place of the auto one
+        let has_gas = cfg.eps.iter().any(|e| matches!(e.io, Io::Gas { .. }));
+        let mut autos = Vec::new();
+        if crate::chip() == "ESP32C3" {
+            for c in cfg.auto_eps() {
+                let adc = match c.io {
+                    Io::Gas { .. } if has_gas => continue,
+                    Io::Gas { pin } => match Adc::new(pin) {
+                        Some(a) => Some(a),
+                        None => continue,
+                    },
+                    Io::Dht { pin } => {
+                        dht::init(pin);
+                        None
+                    }
+                    _ => {
+                        in_init(c.io.pin());
+                        None
+                    }
+                };
+                autos.push(Auto { cfg: c, found: false, votes: 0, adc });
+            }
+        }
+        Self { eps, buttons, autos, next_probe: 0, dirty: Vec::new() }
     }
 
-    pub fn poll(&mut self, now: u64) -> Vec<Event> {
+    pub fn ep_infos(&self) -> Vec<EpInfo> {
+        self.eps.iter().map(|e| EpInfo { ep: e.ep, kind: e.info }).collect()
+    }
+
+    /// Look at every auto pin; true when a sensor was fitted or removed.
+    fn probe(&mut self, now: u64, st: &Store) -> bool {
+        let mut changed = false;
+        for a in &mut self.autos {
+            let at = self.eps.iter().position(|e| e.ep == a.cfg.ep);
+            let pin = a.cfg.io.pin();
+            // Whether it is there, and how many equal answers in a row it takes to believe that
+            let (there, need) = match (&a.cfg.io, at.map(|i| &self.eps[i].kind)) {
+                // In use: its own reads tell. An answer has a checksum, so one is enough
+                (_, Some(Kind::Dht(d))) => (!d.lost(), 1),
+                (Io::Dht { .. }, _) => (dht::read(pin).is_some(), 1),
+                (_, Some(Kind::Gas(Some(adc), _))) => (adc.wired(), PROBES),
+                (Io::Gas { .. }, _) => (a.adc.as_ref().is_some_and(Adc::wired), PROBES),
+                _ => (driven(pin), PROBES),
+            };
+            a.votes = if there == a.found { 0 } else { a.votes + 1 };
+            if a.votes < need {
+                continue;
+            }
+            (a.votes, a.found, changed) = (0, there, true);
+            let name = a.cfg.kind.as_str();
+            log::info!(target: "IO", "Sensor {name} {} GPIO {pin}", if there { "found on" } else { "removed from" });
+            if there {
+                let kind = match a.cfg.io {
+                    Io::Dht { pin } => Kind::Dht(Dht::new(pin)),
+                    Io::Gas { .. } => Kind::Gas(a.adc.take(), Gas::new(now, st)),
+                    _ => Kind::Input { d: Debounce::pulled_down(pin), active_low: false },
+                };
+                self.eps.push(Ep { ep: a.cfg.ep, info: a.cfg.kind, kind });
+            } else if let Some(i) = at {
+                if let Kind::Gas(adc, _) = self.eps.remove(i).kind {
+                    a.adc = adc;
+                    st.set_gas_clean(None); // the next one may be another module
+                }
+            }
+        }
+        // Same order whatever was fitted first: the gateway hides widgets by position
+        self.eps.sort_by_key(|e| e.ep);
+        changed
+    }
+
+    pub fn poll(&mut self, now: u64, st: &Store) -> Vec<Event> {
         let mut out = Vec::new();
+        if now >= self.next_probe {
+            self.next_probe = now + PROBE_MS;
+            if self.probe(now, st) {
+                out.push(Event::Endpoints);
+            }
+        }
         let mut toggles = Vec::new();
         for b in &mut self.buttons {
             match b.d.poll(now) {
@@ -155,6 +296,8 @@ impl Ios {
             let changed = match &mut e.kind {
                 Kind::Input { d, .. } => d.poll(now).is_some(),
                 Kind::Dust(d) => d.poll(now),
+                Kind::Dht(d) => d.poll(now),
+                Kind::Gas(adc, g) => adc.as_ref().is_some_and(|a| g.poll(a, now, st)),
                 Kind::Relay { .. } => false,
             };
             if changed {
@@ -199,6 +342,8 @@ impl Ios {
             Kind::Relay { on, .. } => s.on = Some(*on),
             Kind::Input { d, active_low } => s.active = Some(d.stable != *active_low),
             Kind::Dust(d) => s.pm25 = d.value,
+            Kind::Dht(d) => (s.temperature, s.humidity) = d.value.unzip(),
+            Kind::Gas(_, g) => s.active = g.g.active,
         }
         Some(s)
     }

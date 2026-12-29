@@ -62,6 +62,10 @@ const HELP: &str = "One endpoint per line, numbered in order:
   water 5 low          leak sensor on GPIO 5 (wet = low)
   smoke 6 low / motion 7 / vibration 10
   dust 3               ZPH02 dust sensor, PM2.5 output on GPIO 3 (MOD open)
+  climate 5            DHT11 on GPIO 5
+  gas 0 analog         MQ-2 AO on GPIO 0, through a 10k/10k divider
+ESP32-C3 finds these by itself on free pins: DHT11 on 4, motion on 3,
+MQ-2 on 1 (divider). Write \"auto off\" to stop that.
 Optional: model My-Board, gateway 192.168.1.10";
 
 const STYLE: &str = "body{font:16px system-ui,sans-serif;margin:0;background:#f6f7f9;color:#1c2024}
@@ -207,6 +211,7 @@ pub fn run(modem: Modem, sysloop: EspSystemEventLoop, part: EspDefaultNvsPartiti
                     let same = st.wifi().is_some_and(|w| w.0 == ssid);
                     st.set_wifi(&ssid, if pass.is_empty() && same { &old_pass } else { &pass });
                     st.set_cfg_text(&cfg);
+                    st.set_gas_clean(None); // maybe another sensor: learn clean air again
                     if forget {
                         st.set_key(None);
                     }

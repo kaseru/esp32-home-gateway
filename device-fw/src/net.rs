@@ -53,7 +53,7 @@ fn session() -> u32 {
 }
 
 impl Net {
-    pub fn new(cfg: &Cfg, st: &Store) -> Self {
+    pub fn new(cfg: &Cfg, eps: Vec<EpInfo>, st: &Store) -> Self {
         let sock = UdpSocket::bind("0.0.0.0:0").expect("UDP socket");
         sock.set_broadcast(true).expect("broadcast");
         sock.set_read_timeout(Some(Duration::from_millis(20))).expect("timeout");
@@ -65,7 +65,7 @@ impl Net {
             link: BoardLink::new(crate::sta_mac(), key, session()),
             hw: Sensor::new(),
             model: cfg.model.clone().unwrap_or_else(|| format!("{}-DEV", crate::chip())),
-            eps: cfg.ep_infos(),
+            eps,
             fixed,
             gw: fixed,
             connected: false,
@@ -94,6 +94,13 @@ impl Net {
         if !self.queued.contains(&ep) {
             self.queued.push(ep);
         }
+    }
+
+    /// Sensors were found or removed: tell the gateway with a new hello.
+    pub fn set_eps(&mut self, eps: Vec<EpInfo>) {
+        self.eps = eps;
+        self.queued.clear();
+        self.lost("Sensors changed");
     }
 
     fn lost(&mut self, why: &str) {

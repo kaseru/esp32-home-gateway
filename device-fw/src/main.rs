@@ -5,7 +5,9 @@
 //! - Setup mode (own WiFi "zgw-dev-XXXX", page at http://192.168.4.1): when no home WiFi is saved, or after holding a
 //!   button for 5 s. Holding it for 10 s forgets the gateway (the board asks to join again).
 
+mod dht;
 mod dust;
+mod gas;
 mod hw;
 mod io;
 mod net;
@@ -107,7 +109,7 @@ fn main() {
     info!(target: TAG, "Connecting to WiFi “{ssid}”");
 
     let mut ios = io::Ios::new(&cfg, &st);
-    let mut link = net::Net::new(&cfg, &st);
+    let mut link = net::Net::new(&cfg, ios.ep_infos(), &st);
     let mut next_wifi_check = now_ms() + 10_000;
     loop {
         let now = now_ms();
@@ -121,9 +123,10 @@ fn main() {
             }
         }
         // Local inputs: buttons, contacts
-        for ev in ios.poll(now) {
+        for ev in ios.poll(now, &st) {
             match ev {
                 io::Event::Changed(ep) => link.changed(ep),
+                io::Event::Endpoints => link.set_eps(ios.ep_infos()),
                 io::Event::Setup => {
                     info!(target: TAG, "Button held 5 s: restarting into setup mode");
                     st.set_setup_flag();
