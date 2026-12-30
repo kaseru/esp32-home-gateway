@@ -30,6 +30,7 @@ use crate::{auth, devices, sched, wdev};
 
 const TAG: &str = "API";
 const PING_MS: u64 = 30_000;
+const DIFF_RETRY_MS: u64 = 1000;
 const SILENT_US: i64 = 90_000_000;
 const LABEL_MAX: usize = zgw_core::store::KEY_LABEL_MAX;
 
@@ -385,7 +386,10 @@ struct Client {
 static CLIENTS: Mutex<Vec<Client>> = Mutex::new(Vec::new());
 /// Things as last sent to clients, to send only what changed
 static LAST: Mutex<Vec<Value>> = Mutex::new(Vec::new());
+/// A comparison is asked for and has not run yet
 static DIFF_QUEUED: AtomicBool = AtomicBool::new(false);
+/// A check that it did run is on its way
+static DIFF_CHECK: AtomicBool = AtomicBool::new(false);
 
 /// This socket is an API event stream (not a browser page).
 pub fn is_client(fd: i32) -> bool {
@@ -435,11 +439,28 @@ fn diff_and_send(skip: Option<i32>) {
     *last = now;
 }
 
+/// Send the differences soon; many events in a row share one comparison.
 fn queue_diff() {
     if !DIFF_QUEUED.swap(true, Ordering::SeqCst) {
-        httpd::queue(|| {
-            DIFF_QUEUED.store(false, Ordering::SeqCst);
+        post_diff();
+    }
+}
+
+/// The web server's work queue is a small UDP mailbox: when it is full the job is lost, and the caller is still told
+/// it went well. So look again after a moment and repeat while the job has not run. Without this, one lost job left
+/// DIFF_QUEUED set for good and clients only got changes with the 30 s tick.
+fn post_diff() {
+    httpd::queue(|| {
+        if DIFF_QUEUED.swap(false, Ordering::SeqCst) {
             diff_and_send(None);
+        }
+    });
+    if !DIFF_CHECK.swap(true, Ordering::SeqCst) {
+        sched::after(DIFF_RETRY_MS, || {
+            DIFF_CHECK.store(false, Ordering::SeqCst);
+            if DIFF_QUEUED.load(Ordering::SeqCst) {
+                post_diff();
+            }
         });
     }
 }
