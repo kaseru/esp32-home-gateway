@@ -218,7 +218,7 @@ fn h_system(r: &mut Req) -> R {
             }
         }
         if let Some(z) = o.get_mut("zigbee").and_then(Value::as_object_mut) {
-            for k in ["recent_joins", "channel_check", "channel_move", "permit_via", "permit_total_s"] {
+            for k in ["recent_joins", "channel_check", "channel_move", "permit_via", "permit_asked", "permit_on", "permit_gateway", "permit_total_s"] {
                 z.remove(k);
             }
             let devs = devices::snapshot();

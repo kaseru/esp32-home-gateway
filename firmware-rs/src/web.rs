@@ -206,7 +206,9 @@ fn zigbee_json() -> Value {
         "permit_join_s": z.permit_left_s,
         "permit_total_s": z.permit_total_s,
         "permit_via": z.permit_via,
-        "permit_via_ack": z.permit_via_ack,
+        "permit_asked": z.permit_asked,
+        "permit_on": z.permit_on,
+        "permit_gateway": z.permit_gateway,
         "recent_joins": joins,
         "tx_power_dbm": zigbee::tx_power(),
         "channel_check": channel_check_json(),
@@ -406,7 +408,7 @@ fn h_permit(r: &mut Req) -> R {
             send_json(
                 r,
                 200,
-                &json!({ "permit_join_s": z.permit_left_s, "permit_total_s": z.permit_total_s, "permit_via": z.permit_via }),
+                &json!({ "permit_join_s": z.permit_left_s, "permit_total_s": z.permit_total_s, "permit_via": z.permit_via, "permit_asked": z.permit_asked, "permit_on": z.permit_on }),
             )
         }
     }

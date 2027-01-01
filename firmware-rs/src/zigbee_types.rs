@@ -45,8 +45,12 @@ pub struct Info {
     pub permit_total_s: u16,
     /// Pairing opened only through this device (0x0000 = the gateway itself); None = through the whole network
     pub permit_via: Option<u16>,
-    /// Whether the device in `permit_via` confirmed it opened pairing; None = no answer yet
-    pub permit_via_ack: Option<bool>,
+    /// Routers told to open pairing, and those that confirmed it. A router that does not confirm never got the command,
+    /// so a new device next to it cannot join through it.
+    pub permit_asked: usize,
+    pub permit_on: Vec<u16>,
+    /// The gateway itself invites new devices right now (it takes turns with the routers)
+    pub permit_gateway: bool,
     /// Newest first
     pub joins: Vec<Join>,
 }

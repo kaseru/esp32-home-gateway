@@ -70,6 +70,8 @@ def set_scenario(name):
             },
             permit_until=time.time() + 151 if name == "joined" else 0,
             permit_via=None,
+            permit_asked=0,
+            permit_on=[],
             wpair_until=0,  # "Add Wi-Fi device" window end (time.time())
             wpair_t=0,      # when it opened: fake boards start asking a few seconds later
             wcands=[_wcand("34:85:18:7a:c2:10", "C3-RELAY2", ["switch", "switch", "contact"], "192.168.1.84"),
@@ -517,6 +519,7 @@ def status():
                    "channel": 15, "pan_id": 0x327A, "ext_pan_id": "ac:eb:e6:ff:fe:da:5b:74",
                    "short_addr": 0, "permit_join_s": left, "permit_total_s": 180,
                    "permit_via": s["permit_via"] if left else None,
+                   "permit_asked": s["permit_asked"], "permit_on": s["permit_on"], "permit_gateway": False,
                    "recent_joins": [{"short_addr": j["short_addr"], "ieee": j["ieee"], "ago_s": int(time.time() - j["t"])}
                                     for j in s["joins"]],
                    "channel_check": {"ago_s": 1260, "channel": 15, "wifi_networks": 9, "moved_to": None, "suggested": 25,
@@ -544,7 +547,7 @@ def system():
     for k in ("ap", "error"):
         v["wifi"].pop(k, None)
     z = v["zigbee"]
-    for k in ("recent_joins", "channel_check", "channel_move", "permit_via", "permit_total_s"):
+    for k in ("recent_joins", "channel_check", "channel_move", "permit_via", "permit_asked", "permit_on", "permit_gateway", "permit_total_s"):
         z.pop(k, None)
     zb = [d for d in STATE["devices"] if not d.get("wifi")]
     z["devices"] = len(zb)
@@ -782,8 +785,23 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(400, {"error": "Only the gateway or a mains-powered device can accept new devices"})
             STATE["permit_until"] = time.time() + sec if sec else 0
             STATE["permit_via"] = via
-            push_event({"type": "permit_join", "seconds": sec, "total": sec or 180, "via": via})
+            routers = [d["short_addr"] for d in STATE["devices"] if d["type"] == "router"] if via is None else [via] if via else []
+            STATE["permit_asked"], STATE["permit_on"] = len(routers) if sec else 0, []
+
+            def push_permit():
+                push_event({"type": "permit_join", "seconds": max(0, int(round(STATE["permit_until"] - time.time()))),
+                            "total": sec or 180, "via": via, "asked": STATE["permit_asked"], "on": STATE["permit_on"]})
+
+            push_permit()
             if sec:
+                def confirm():  # the routers confirm one after another
+                    for a in routers:
+                        time.sleep(1)
+                        if STATE["permit_until"] > time.time():
+                            STATE["permit_on"] = STATE["permit_on"] + [a]
+                            push_permit()
+                threading.Thread(target=confirm, daemon=True).start()
+
                 def join_later():
                     time.sleep(6)
                     if STATE["permit_until"] > time.time():
@@ -791,7 +809,8 @@ class Handler(SimpleHTTPRequestHandler):
                         STATE["joins"].insert(0, j)
                         push_event({"type": "device_joined", "short_addr": j["short_addr"], "ieee": j["ieee"]})
                 threading.Thread(target=join_later, daemon=True).start()
-            return self._json(200, {"permit_join_s": sec, "permit_total_s": sec or 180, "permit_via": via})
+            return self._json(200, {"permit_join_s": sec, "permit_total_s": sec or 180, "permit_via": via,
+                                    "permit_asked": STATE["permit_asked"], "permit_on": STATE["permit_on"]})
         if url.path == "/api/zigbee/power":
             dbm = body.get("dbm")
             if not isinstance(dbm, int) or not -15 <= dbm <= 20:

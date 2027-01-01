@@ -115,6 +115,13 @@ a row). The relays are kept in flash (`zbradio/relays`), so weak routers are rea
 This replaces a function inside the library (`--wrap` in `firmware-rs/build.rs`): check it again when updating
 esp-zigbee-lib.
 
+**Pairing**: a new device joins whatever it hears loudest, and the gateway is much louder than it can hear back. So the
+gateway asks every plug and repeater to open pairing, one by one with a confirmation, and invites devices itself only 20
+seconds out of every 60 (always when there is no router; `zgw-core/src/pairing.rs`). The pairing dialog shows how many
+confirmed. Two more library functions are replaced for this (`--wrap`): a device reported by a router is accepted while
+pairing is open, and the keys for it go through the relay of a weak router. API: `POST /api/zigbee/permit
+{"seconds": 180}`; add `"via": <short address>` to open on one device only.
+
 **Wireless buttons**: battery scene switches such as the Tuya TS0041–TS0044 have no relay; each press
 is a command sent to the gateway. The device list shows the last press (button, pressed once / twice / held), and the
 device dialog lets you pick what each press does: turn on, turn off or toggle any plug or switch button. The gateway

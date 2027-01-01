@@ -6,6 +6,7 @@
 //! - ZDO callbacks return results via a Rust `fn(Option<T>, u32)`: None means error / device did not respond.
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use esp_idf_svc::sys;
@@ -46,7 +47,9 @@ static INFO: Mutex<InfoState> = Mutex::new(InfoState {
         permit_left_s: 0,
         permit_total_s: 180,
         permit_via: None,
-        permit_via_ack: None,
+        permit_asked: 0,
+        permit_on: Vec::new(),
+        permit_gateway: false,
         joins: Vec::new(),
     },
     permit_deadline_us: 0,
@@ -106,6 +109,7 @@ pub fn info() -> Info {
     let g = INFO.lock().unwrap();
     let mut i = g.info.clone();
     let left = g.permit_deadline_us - now_us();
+    i.permit_gateway = g.info.state == State::Running && unsafe { real_is_permit_joining() };
     i.permit_left_s = if left > 0 { ((left + 500_000) / 1_000_000) as u16 } else { 0 };
     if i.permit_left_s == 0 {
         i.permit_via = None;
@@ -343,7 +347,8 @@ extern "C" {
     /// the routes to and through the neighbor.
     #[link_name = "__real_nwk_neighbor_set_outgoing_cost"]
     fn real_set_outgoing_cost(neighbor: *mut c_void, cost: u8);
-    fn nwk_route_table_add_rev_route(dst: u16, next_hop: u16, many_to_one: u8) -> i32;
+    #[link_name = "__real_nwk_route_table_add_rev_route"]
+    fn real_add_rev_route(dst: u16, next_hop: u16, many_to_one: u8) -> i32;
     fn nwk_route_table_remove_by_dst(dst: u16);
 }
 
@@ -358,6 +363,14 @@ unsafe extern "C" fn __wrap_nwk_neighbor_set_outgoing_cost(nb: *mut c_void, cost
     } else {
         use_path(dst);
     }
+}
+
+/// The library notes here how to reach a device, among others a new one that just joined through router `next_hop`: the
+/// keys and the first questions to it go that way. If the gateway reaches that router only through a relay, so must they.
+#[no_mangle]
+unsafe extern "C" fn __wrap_nwk_route_table_add_rev_route(dst: u16, next_hop: u16, many_to_one: u8) -> i32 {
+    let hop = relay_for(next_hop).filter(|&r| r != dst).unwrap_or(next_hop);
+    real_add_rev_route(dst, hop, many_to_one)
 }
 
 /// The way to each router (see `zgw_core::relay`). Never held while calling the library.
@@ -465,7 +478,7 @@ fn use_path(dst: u16) {
         }
         if let Via::Relay(r) = way {
             if route_hop(dst) != Some(r) {
-                nwk_route_table_add_rev_route(dst, r, 0);
+                real_add_rev_route(dst, r, 0);
             }
         }
     }
@@ -938,27 +951,31 @@ fn record_join(short_addr: u16, ieee: [u8; 8]) {
 
 fn emit_permit(seconds: u8) {
     let i = info();
-    let via = i.permit_via.map_or("null".to_string(), |v| v.to_string());
-    emit(&format!(
-        "{{\"type\":\"permit_join\",\"seconds\":{seconds},\"total\":{},\"via\":{via}}}",
-        i.permit_total_s
-    ));
+    emit(
+        &serde_json::json!({
+            "type": "permit_join",
+            "seconds": seconds,
+            "total": i.permit_total_s,
+            "via": i.permit_via,
+            "asked": i.permit_asked,
+            "on": i.permit_on,
+        })
+        .to_string(),
+    );
 }
 
+/// The library opened or closed the gateway's own invitation. While pairing is open that is only a turn of ours.
 fn record_permit(duration: u8) {
-    {
-        let mut g = INFO.lock().unwrap();
-        let via_router = g.info.permit_via.is_some_and(|v| v != 0x0000) && g.permit_deadline_us > now_us();
-        if duration == 0 && via_router {
-            return; // the gateway itself is closed on purpose; the chosen router is still open
-        }
-        if duration > 0 {
-            g.permit_deadline_us = now_us() + duration as i64 * 1_000_000;
-            g.info.permit_total_s = duration as u16;
-        } else {
-            g.permit_deadline_us = 0;
-        }
+    if permit_open() {
+        return;
     }
+    if duration > 0 {
+        // Another device of the network opened pairing
+        let mut g = INFO.lock().unwrap();
+        g.permit_deadline_us = now_us() + duration as i64 * 1_000_000;
+        g.info.permit_total_s = duration as u16;
+    }
+    info!(target: TAG, "Pairing {}", if duration > 0 { "opened by another device" } else { "closed" });
     emit_permit(duration);
 }
 
@@ -1068,13 +1085,7 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
             devices::on_announce(p.short_addr, ieee);
         }
         z::ezb_app_signal_type_e_EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS => {
-            let d = *(params as *const u8);
-            if d > 0 {
-                info!(target: TAG, "Pairing open for {d} seconds");
-            } else {
-                info!(target: TAG, "Pairing closed");
-            }
-            record_permit(d);
+            record_permit(*(params as *const u8));
         }
         _ => info!(target: TAG, "Zigbee signal: {} (0x{t:02x})", signal_name(t)),
     }
@@ -1147,76 +1158,163 @@ pub fn start() {
     crate::util::spawn(c"zigbee_main", 6144, 5, zigbee_task);
 }
 
-/// Open pairing for `seconds` seconds (max 254), 0 to close. `via`: open only on this device (a router, or 0x0000 for
-/// the gateway itself) so a new device has no choice but to take it as its parent; None = open on every device.
+// ---------- Pairing ----------
+/// Counts the times pairing was opened or closed: jobs left from an earlier one stop
+static PAIRING: AtomicU32 = AtomicU32::new(0);
+/// The gateway itself invites new devices right now
+static INVITING: AtomicBool = AtomicBool::new(false);
+
+extern "C" {
+    /// Opens / closes the gateway's own invitation only.
+    fn nwk_permit_joining(seconds: u8) -> i32;
+    #[link_name = "__real_nwk_is_permit_joining"]
+    fn real_is_permit_joining() -> bool;
+}
+
+/// The library asks this when a router reports a new device, and turns the device away on "no". Its own answer is
+/// whether the gateway itself invites devices; ours is whether pairing is open at all.
+#[no_mangle]
+unsafe extern "C" fn __wrap_nwk_is_permit_joining() -> bool {
+    permit_open() || real_is_permit_joining()
+}
+
+/// Open pairing for `seconds` seconds (max 254), 0 to close. Every router is asked one by one and has to confirm, the
+/// gateway itself takes turns (see `zgw_core::pairing`). `via`: open only on this device (a router, or 0x0000 for the
+/// gateway itself) so a new device has no choice but to take it as its parent.
 pub fn permit_join(seconds: u8, via: Option<u16>) -> Result<(), PermitErr> {
     if !running() {
         return Err(PermitErr::NotRunning);
     }
-    let g = lock(Some(2000)).ok_or(PermitErr::Busy)?;
-    let err = unsafe {
-        match (seconds, via) {
-            // With `via`: close everywhere first (broadcast), then open on that one device only. Wait for the broadcast
-            // to spread, or the "close" could reach the chosen router after its "open".
-            (0, _) | (_, Some(_)) => z::ezb_bdb_close_network(),
-            (_, None) => z::ezb_bdb_open_network(seconds),
-        }
+    let routers: Vec<u16> = match via {
+        _ if seconds == 0 => Vec::new(),
+        Some(0x0000) => Vec::new(),
+        Some(v) => vec![v],
+        None => PATHS.lock().unwrap().iter().map(|p| p.dst).collect(),
     };
-    drop(g);
-    if let Some(dst) = via.filter(|_| seconds > 0 && err == z::EZB_ERR_NONE as i32) {
-        crate::sched::after(1500, move || {
-            let e = locked(|| unsafe { send_permit(dst, seconds) });
-            if e != z::EZB_ERR_NONE as i32 {
-                error!(target: TAG, "Opening pairing through 0x{dst:04x} failed (0x{e:04x})");
-            }
-        });
+    let zb = lock(Some(2000)).ok_or(PermitErr::Busy)?;
+    let id = PAIRING.fetch_add(1, Ordering::SeqCst) + 1;
+    {
+        let mut g = INFO.lock().unwrap();
+        g.permit_deadline_us = if seconds > 0 { now_us() + seconds as i64 * 1_000_000 } else { 0 };
+        g.info.permit_via = via.filter(|_| seconds > 0);
+        g.info.permit_asked = routers.len();
+        g.info.permit_on.clear();
+        if seconds > 0 {
+            g.info.permit_total_s = seconds as u16;
+        }
     }
-    if err != z::EZB_ERR_NONE as i32 {
-        error!(target: TAG, "{} pairing failed (0x{err:04x})", if seconds > 0 { "Opening" } else { "Closing" });
-        return Err(PermitErr::Failed);
+    // Close everywhere (broadcast): to stop, or so that only `via` is open
+    if seconds == 0 || via.is_some() {
+        let err = unsafe { z::ezb_bdb_close_network() };
+        if err != z::EZB_ERR_NONE as i32 {
+            error!(target: TAG, "Closing pairing failed (0x{err:04x})");
+            INFO.lock().unwrap().permit_deadline_us = 0;
+            return Err(PermitErr::Failed);
+        }
     }
-    if let Some(v) = via.filter(|_| seconds > 0) {
-        info!(target: TAG, "Pairing open for {seconds} seconds only through 0x{v:04x}");
-    }
-    // Update immediately, without waiting for the stack signal, so the API returns the correct state
-    let mut g = INFO.lock().unwrap();
-    g.permit_deadline_us = if seconds > 0 { now_us() + seconds as i64 * 1_000_000 } else { 0 };
-    g.info.permit_via = via.filter(|_| seconds > 0);
-    g.info.permit_via_ack = None;
+    unsafe { nwk_permit_joining(0) };
+    INVITING.store(false, Ordering::SeqCst);
+    drop(zb);
     if seconds > 0 {
-        g.info.permit_total_s = seconds as u16;
+        info!(target: TAG, "Pairing open for {seconds} seconds, asking {} routers", routers.len());
+        invite_turn(id);
+        // Let the broadcast spread, or the "close" could reach the chosen router after its "open"
+        let wait = if via.is_some() { 1500 } else { 0 };
+        for (i, r) in routers.into_iter().enumerate() {
+            crate::sched::after(wait + i as u64 * PERMIT_GAP_MS, move || ask_permit(id, r, PERMIT_TRIES));
+        }
     }
-    drop(g);
-    if via.is_some_and(|v| v != 0x0000) {
-        emit_permit(seconds);
-    }
+    emit_permit(seconds);
     Ok(())
 }
 
-/// Mgmt_Permit_Joining_req to one device (Zigbee lock held).
-unsafe fn send_permit(dst: u16, seconds: u8) -> z::ezb_err_t {
-    use_path(dst);
-    let mut req = z::ezb_zdo_nwk_mgmt_permit_joining_req_t::default();
-    req.dst_nwk_addr = dst;
-    req.field.permit_duration = seconds;
-    req.field.tc_significance = 1;
-    req.cb = Some(permit_rsp);
-    req.user_ctx = std::ptr::null_mut();
-    z::ezb_zdo_nwk_mgmt_permit_joining_req(&req)
+const PERMIT_TRIES: u8 = 3;
+const PERMIT_GAP_MS: u64 = 200;
+
+/// Every second while pairing is open: let the gateway itself invite devices when it is its turn.
+fn invite_turn(id: u32) {
+    if PAIRING.load(Ordering::SeqCst) != id {
+        return;
+    }
+    let i = info();
+    let want = i.permit_left_s > 0
+        && match i.permit_via {
+            Some(v) => v == 0x0000,
+            None => {
+                let elapsed = i.permit_total_s.saturating_sub(i.permit_left_s);
+                zgw_core::pairing::gateway_invites(elapsed, i.permit_asked, i.permit_on.len())
+            }
+        };
+    if INVITING.swap(want, Ordering::SeqCst) != want {
+        locked(|| unsafe { nwk_permit_joining(if want { i.permit_left_s.min(254) as u8 } else { 0 }) });
+    }
+    if i.permit_left_s > 0 {
+        crate::sched::after(1000, move || invite_turn(id));
+    } else {
+        info!(target: TAG, "Pairing closed");
+        emit_permit(0);
+    }
 }
 
-/// The router asked to open pairing answered (or the request timed out): tell the web whether pairing is really open
-/// there. A router that does not confirm never got the command, so a new device next to it cannot join through it.
-unsafe extern "C" fn permit_rsp(r: *const z::ezb_zdo_nwk_mgmt_permit_joining_req_result_t, _user: *mut c_void) {
-    let ok = answered!(r) && (*(*r).rsp).status == 0;
-    let mut g = INFO.lock().unwrap();
-    if let Some(v) = g.info.permit_via.filter(|&v| v != 0x0000) {
-        g.info.permit_via_ack = Some(ok);
-        if ok {
-            info!(target: TAG, "0x{v:04x} confirmed pairing is open");
-        } else {
-            warn!(target: TAG, "0x{v:04x} did not confirm opening pairing");
+/// What a pairing request carries to its answer: pairing number, router, tries left, switch count of its path.
+type PermitCtx = (u32, u16, u8, u16);
+
+/// Ask router `dst` to open pairing for the time left (Mgmt_Permit_Joining_req).
+fn ask_permit(id: u32, dst: u16, tries: u8) {
+    let left = info().permit_left_s.min(254) as u8;
+    if PAIRING.load(Ordering::SeqCst) != id || left == 0 || tries == 0 {
+        return;
+    }
+    let sent = locked(|| unsafe {
+        use_path(dst);
+        let ctx: PermitCtx = (id, dst, tries - 1, path_gen(dst));
+        let mut req = z::ezb_zdo_nwk_mgmt_permit_joining_req_t::default();
+        req.dst_nwk_addr = dst;
+        req.field.permit_duration = left;
+        req.field.tc_significance = 1;
+        req.cb = Some(permit_rsp);
+        req.user_ctx = Box::into_raw(Box::new(ctx)) as *mut c_void;
+        let user = req.user_ctx;
+        let err = z::ezb_zdo_nwk_mgmt_permit_joining_req(&req);
+        if err != z::EZB_ERR_NONE as i32 {
+            drop(Box::from_raw(user as *mut PermitCtx)); // the callback will not come
         }
+        sent(dst, err)
+    });
+    if !sent {
+        crate::sched::after(1000, move || ask_permit(id, dst, tries - 1));
+    }
+}
+
+/// A router answered the request to open pairing, or it timed out.
+unsafe extern "C" fn permit_rsp(r: *const z::ezb_zdo_nwk_mgmt_permit_joining_req_result_t, user: *mut c_void) {
+    let (id, dst, tries, gen) = *Box::from_raw(user as *mut PermitCtx);
+    let answered = answered!(r);
+    count_sent(dst, answered, gen);
+    delivery(dst, answered);
+    if PAIRING.load(Ordering::SeqCst) != id {
+        return;
+    }
+    if !answered {
+        warn!(target: TAG, "0x{dst:04x} did not confirm opening pairing ({tries} tries left)");
+        crate::sched::after(500, move || ask_permit(id, dst, tries));
+        return;
+    }
+    traffic(dst, 0);
+    if (*(*r).rsp).status != 0 {
+        warn!(target: TAG, "0x{dst:04x} refused to open pairing");
+        return;
+    }
+    info!(target: TAG, "0x{dst:04x} confirmed pairing is open");
+    {
+        let on = &mut INFO.lock().unwrap().info.permit_on;
+        if !on.contains(&dst) {
+            on.push(dst);
+        }
+    }
+    let left = info().permit_left_s;
+    if left > 0 {
+        emit_permit(left.min(254) as u8);
     }
 }
 

@@ -499,6 +499,8 @@ const VI = {
   'Devices paired with a Tuya gateway leave the Tuya app after the reset.': 'Thiết bị đang ghép với gateway Tuya sẽ rời app Tuya sau khi reset.',
   'Devices joined in the last 10 minutes': 'Thiết bị vào mạng trong 10 phút qua',
   'Pairing is open, reset the device now': 'Đang mở ghép, reset thiết bị ngay bây giờ',
+  'Ready on {n} plugs and repeaters. Keep the device near any of them, not necessarily the gateway.': 'Đã mở ở {n} ổ cắm và kích sóng. Để thiết bị gần một trong số đó, không cần sát hub.',
+  'Opening on plugs and repeaters…': 'Đang mở ở các ổ cắm và kích sóng…',
   'Closed': 'Đã đóng',
   'Press “Open pairing for 3 min” to add devices': 'Bấm “Mở ghép 3 phút” để thêm thiết bị',
   'Open pairing for 3 min': 'Mở ghép 3 phút',

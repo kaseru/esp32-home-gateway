@@ -15,7 +15,9 @@ pub fn info() -> Info {
         permit_left_s: 0,
         permit_total_s: 180,
         permit_via: None,
-        permit_via_ack: None,
+        permit_asked: 0,
+        permit_on: Vec::new(),
+        permit_gateway: false,
         joins: Vec::new(),
     }
 }

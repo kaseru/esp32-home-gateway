@@ -2677,6 +2677,12 @@ async function setWpair(seconds, btn) {
   loadWpair();
 }
 
+// Where a new device can join: routers that confirmed (plugs, repeaters), so it need not be next to the gateway
+function pairWhereHtml() {
+  const { permit_asked: asked = 0, permit_on: on = [] } = S.status?.zigbee || {};
+  if (!asked) return '';
+  return `<p>${on.length ? t('Ready on {n} plugs and repeaters. Keep the device near any of them, not necessarily the gateway.', { n: on.length }) : t('Opening on plugs and repeaters…')}</p>`;
+}
 function pairStateHtml() {
   const left = permitLeft();
   const total = S.status?.zigbee?.permit_total_s || 180;
@@ -2685,7 +2691,7 @@ function pairStateHtml() {
   return left
     ? `<div class="countdown" role="status">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28"/><circle class="bar" cx="32" cy="32" r="28" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" data-ring/></svg>${ic('radar', 'icon-24')}</div>
-        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">${t('Pairing is open, reset the device now')}</p></div>
+        <div><div class="countdown-time" data-countdown>${fmtClock(left)}</div><p class="muted">${t('Pairing is open, reset the device now')}</p>${pairWhereHtml()}</div>
       </div>`
     : `<div class="countdown" style="background:var(--muted)">
         <div class="countdown-ring"><svg viewBox="0 0 64 64" aria-hidden="true"><circle class="track" cx="32" cy="32" r="28" style="stroke:var(--border)"/></svg>${ic('radar', 'icon-24 muted')}</div>
@@ -2711,16 +2717,18 @@ async function setPermit(seconds, btn) {
   setBusy(btn, true, seconds ? t('Opening…') : t('Stopping…'));
   try {
     const r = await api('POST', '/api/zigbee/permit', { seconds });
-    applyPermit(r.permit_join_s, r.permit_total_s);
+    applyPermit(r.permit_join_s, r.permit_total_s, r);
     toast(!seconds ? t('Pairing stopped') : t('Pairing open for 3 minutes'));
   } catch (e) {
     setBusy(btn, false);
     toast(seconds ? t('Could not open pairing: {err}', { err: e.message }) : t('Could not stop pairing: {err}', { err: e.message }), 'err');
   }
 }
-function applyPermit(left, total) {
+function applyPermit(left, total, where) {
   S.permitUntil = left ? Date.now() + left * 1000 : 0;
-  if (S.status?.zigbee) { S.status.zigbee.permit_join_s = left; if (total) S.status.zigbee.permit_total_s = total; }
+  if (S.status?.zigbee) { S.status.zigbee.permit_join_s = left; if (total) S.status.zigbee.permit_total_s = total;
+    if (where) Object.assign(S.status.zigbee, { permit_asked: where.permit_asked ?? where.asked, permit_on: where.permit_on ?? where.on });
+  }
   if (S.session?.authenticated) { renderApp(); refreshPairDialog(); }
 }
 
@@ -3134,7 +3142,7 @@ function connectWs() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.onmessage = (m) => {
     let ev; try { ev = JSON.parse(m.data); } catch { return; }
-    if (ev.type === 'permit_join') applyPermit(ev.seconds, ev.total);
+    if (ev.type === 'permit_join') applyPermit(ev.seconds, ev.total, ev);
     else if (ev.type === 'device_joined') {
       const z = S.status?.zigbee;
       if (z) {

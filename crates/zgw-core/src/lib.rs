@@ -16,6 +16,7 @@ pub mod eui64;
 pub mod ias;
 pub mod ir;
 pub mod led;
+pub mod pairing;
 pub mod relay;
 pub mod remote;
 pub mod store;
