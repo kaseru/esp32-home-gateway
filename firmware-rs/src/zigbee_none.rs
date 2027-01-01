@@ -141,3 +141,13 @@ pub fn rtg_req(_addr: u16, _start: u8, _cb: Cb<RtgRsp>, _ctx: u32) -> bool {
 pub fn leave_rejoin_zb(_short_addr: u16, _ieee: [u8; 8]) -> bool {
     false
 }
+
+pub fn set_relays(_list: Vec<(u16, Vec<u16>)>) {}
+
+pub fn relays() -> Vec<(u16, Vec<u16>)> {
+    Vec::new()
+}
+
+pub fn sent_counts() -> Vec<(u16, u32, u32)> {
+    Vec::new()
+}

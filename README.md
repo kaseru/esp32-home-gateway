@@ -105,6 +105,11 @@ stay off entirely, plus brightness and a button that blinks it white for 5 secon
 default, saved in flash under `zbradio`). Lowering it can make far devices answer through a repeater instead of straight
 to the gateway. API: `POST /api/zigbee/power {"dbm": 14}`; add `"save": false` to try a value until the next restart.
 
+**Weak direct links**: the Zigbee library sends straight to any router that hears the gateway, even when the way back is
+too weak. For routers the gateway hears below -95 dBm it instead sends through a neighbor of the device, taken from the
+routing tables read by the map scan (`zgw-core/src/relay.rs`). `GET /api/zigbee/map` shows the choices (`relays`) and how
+many packets arrived or were lost per device (`sent`).
+
 **Wireless buttons**: battery scene switches such as the Tuya TS0041–TS0044 have no relay; each press
 is a command sent to the gateway. The device list shows the last press (button, pressed once / twice / held), and the
 device dialog lets you pick what each press does: turn on, turn off or toggle any plug or switch button. The gateway

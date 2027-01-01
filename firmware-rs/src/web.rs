@@ -1090,6 +1090,8 @@ fn h_map(r: &mut Req) -> R {
         &json!({
             "gw_routes": routes,
             "gw_paths": records,
+            "relays": zigbee::relays().iter().map(|(d, r)| json!({ "dst": d, "via": r })).collect::<Vec<_>>(),
+            "sent": zigbee::sent_counts().iter().map(|(d, ok, lost)| json!({ "dst": d, "ok": ok, "lost": lost })).collect::<Vec<_>>(),
             "router_tables": devices::rtg_tables().iter().map(|e| json!({ "router": e.router, "dst": e.dst, "next_hop": e.next_hop, "status": e.status })).collect::<Vec<_>>(),
             "router_routes": devices::rtg_info().iter().map(|(r, o, n)| json!({ "router": r, "result": o, "entries": n })).collect::<Vec<_>>(),
             "scanning": info.scanning,

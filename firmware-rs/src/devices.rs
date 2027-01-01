@@ -1250,6 +1250,7 @@ fn finish_scan_zb(s: &mut St) {
             }
         }
     }
+    update_relays(s);
     s.map.scanning = false;
     s.map.scanned_us = now_us();
     s.map.routers_total = s.queue.len() as u8;
@@ -1269,6 +1270,24 @@ fn finish_scan_zb(s: &mut St) {
         }
     }
     rejoin_after_scan(s);
+}
+
+/// Tell the radio side which routers can carry packets to each router (used for those with a weak direct link).
+fn update_relays(s: &St) {
+    let routes: Vec<zgw_core::relay::Route> = s
+        .rtg_tables
+        .iter()
+        .filter(|e| e.status == 0)
+        .map(|e| zgw_core::relay::Route { router: e.router, dst: e.dst, next_hop: e.next_hop })
+        .collect();
+    let near: Vec<(u16, i8)> = zigbee::neighbors().iter().map(|n| (n.short_addr, n.rssi)).collect();
+    let list = s
+        .devs
+        .iter()
+        .filter(|d| d.dev_type == DevType::Router && d.short_addr != NO_ADDR)
+        .map(|d| (d.short_addr, zgw_core::relay::candidates(d.short_addr, &routes, &near)))
+        .collect();
+    zigbee::set_relays(list);
 }
 
 /// Hops from router `a` up to the gateway through the parents known so far: None if the chain goes through `avoid`
