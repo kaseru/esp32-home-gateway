@@ -18,6 +18,8 @@ pub enum Kind {
     Climate,
     /// Fine dust (PM2.5) sensor, on Wi-Fi boards
     Dust,
+    /// Fan with speeds, on Wi-Fi boards
+    Fan,
     /// Wireless buttons (scene switch, remote)
     Button,
 }
@@ -30,6 +32,7 @@ impl Kind {
             Self::Alarm(k) => k.as_str(),
             Self::Climate => "climate",
             Self::Dust => "dust",
+            Self::Fan => "fan",
             Self::Button => "button",
         }
     }
@@ -39,6 +42,7 @@ impl Kind {
         match self {
             Self::Switch => &["on", "off", "toggle"],
             Self::Cover => &["open", "close", "stop", "position"],
+            Self::Fan => &["on", "off", "toggle", "low", "medium", "high", "auto"],
             _ => &[],
         }
     }

@@ -3,10 +3,12 @@
 
 use esp_idf_svc::sys;
 use zgw_core::devcfg::{Cfg, EpCfg, Io};
+use zgw_core::fan::FanMode;
 use zgw_core::wdev::{EpInfo, EpKind, EpState, Measure, SwitchCmd};
 
 use crate::dht::{self, Dht};
 use crate::dust::Dust;
+use crate::fan::Fan;
 use crate::gas::{Adc, Gas};
 use crate::pms::Pms;
 use crate::store::Store;
@@ -19,7 +21,7 @@ const PROBES: u8 = 3;
 const HOLD_SETUP_MS: u64 = 5_000;
 const HOLD_FORGET_MS: u64 = 10_000;
 
-fn out_init(pin: u8, high: bool) {
+pub(crate) fn out_init(pin: u8, high: bool) {
     unsafe {
         sys::gpio_reset_pin(pin as i32);
         sys::gpio_set_direction(pin as i32, sys::gpio_mode_t_GPIO_MODE_OUTPUT);
@@ -103,6 +105,7 @@ enum Kind {
     Input { d: Debounce, active_low: bool },
     Dust(Dust),
     Pms(Pms),
+    Fan(Fan),
     Dht(Dht),
     /// None: the pin has no ADC
     Gas(Option<Adc>, Gas),
@@ -181,6 +184,10 @@ impl Ios {
                     eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: k });
                 }
                 Io::Pms { pin, tx } => eps.push(Ep { ep: e.ep, pin, info: kind, kind: Kind::Pms(Pms::new(pin, tx)) }),
+                Io::Fan { pin, power } => {
+                    let mode = st.fan(e.ep).unwrap_or(FanMode::Off);
+                    eps.push(Ep { ep: e.ep, pin, info: kind, kind: Kind::Fan(Fan::new(pin, power, mode)) });
+                }
                 Io::Dht { pin } => eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Dht(Dht::new(pin)) }),
                 Io::Gas { pin } => {
                     eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Gas(Adc::new(pin), Gas::new(crate::now_ms(), st)) });
@@ -193,6 +200,7 @@ impl Ios {
         let boot = crate::boot_pin();
         let used = cfg.eps.iter().any(|e| match e.io {
             Io::Relay { pin, button, .. } => pin == boot || button == Some(boot),
+            Io::Fan { pin, power } => pin == boot || power == Some(boot),
             _ => e.io.pin() == boot,
         });
         if !used {
@@ -307,6 +315,7 @@ impl Ios {
             self.set_relay(ep, !on);
             out.push(Event::Changed(ep));
         }
+        let pm25 = self.eps.iter().filter_map(|e| self.state(e.ep)?.pm25).reduce(f32::max);
         for e in &mut self.eps {
             let changed = match &mut e.kind {
                 Kind::Input { d, active_low } => d.poll(now).is_some_and(|v| {
@@ -316,6 +325,7 @@ impl Ios {
                 }),
                 Kind::Dust(d) => d.poll(now),
                 Kind::Pms(d) => d.poll(now),
+                Kind::Fan(f) => f.poll(now, pm25),
                 Kind::Dht(d) => d.poll(now),
                 Kind::Gas(adc, g) => adc.as_ref().is_some_and(|a| g.poll(a, now, st)),
                 Kind::Relay { .. } => false,
@@ -346,6 +356,16 @@ impl Ios {
         true
     }
 
+    /// Button or command for the fan; false if the endpoint is not a fan. The output follows at the next poll.
+    pub fn fan(&mut self, ep: u8, cmd: SwitchCmd) -> bool {
+        let Some(Kind::Fan(f)) = self.eps.iter_mut().find(|e| e.ep == ep).map(|e| &mut e.kind) else { return false };
+        f.ctl.command(cmd, crate::now_ms());
+        if !self.dirty.contains(&ep) {
+            self.dirty.push(ep);
+        }
+        true
+    }
+
     /// Start or stop live measuring; false if the endpoint cannot do that.
     pub fn measure(&mut self, ep: u8, cmd: SwitchCmd) -> bool {
         let Some(Kind::Pms(d)) = self.eps.iter_mut().find(|e| e.ep == ep).map(|e| &mut e.kind) else { return false };
@@ -354,11 +374,13 @@ impl Ios {
         true
     }
 
-    /// Save changed relay states (restored after a power cut).
+    /// Save changed relay states and fan modes (restored after a power cut).
     pub fn persist(&mut self, st: &Store) {
         for ep in std::mem::take(&mut self.dirty) {
             if let Some(on) = self.relay(ep) {
                 st.set_relay(ep, on);
+            } else if let Some(m) = self.state(ep).and_then(|s| s.mode) {
+                st.set_fan(ep, m);
             }
         }
     }
@@ -370,6 +392,9 @@ impl Ios {
             Kind::Relay { on, .. } => s.on = Some(*on),
             Kind::Input { d, active_low } => s.active = Some(d.stable != *active_low),
             Kind::Dust(d) => s.pm25 = d.value,
+            Kind::Fan(f) => {
+                (s.on, s.mode, s.speed) = (Some(f.ctl.mode != FanMode::Off), Some(f.ctl.mode), Some(f.ctl.speed()));
+            }
             Kind::Pms(d) => {
                 [s.pm1, s.pm25, s.pm10] = d.ctl.value.map_or([None; 3], |v| v.map(Some));
                 s.measure = d.ctl.mode();
@@ -378,9 +403,5 @@ impl Ios {
             Kind::Gas(_, g) => s.active = g.g.active,
         }
         Some(s)
-    }
-
-    pub fn is_relay(&self, ep: u8, kind: EpKind) -> bool {
-        kind == EpKind::Switch && self.relay(ep).is_some()
     }
 }

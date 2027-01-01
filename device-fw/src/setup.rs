@@ -74,7 +74,7 @@ fn live_json() -> Value {
         .map(|(pin, kind, s)| {
             json!({ "pin": pin, "kind": kind.as_str(), "on": s.on, "active": s.active, "temperature": round(s.temperature),
                 "humidity": round(s.humidity), "pm25": round(s.pm25), "pm1": round(s.pm1),
-                "pm10": round(s.pm10) })
+                "pm10": round(s.pm10), "speed": s.speed })
         })
         .collect()
 }

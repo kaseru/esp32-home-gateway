@@ -8,6 +8,7 @@
 
 mod dht;
 mod dust;
+mod fan;
 mod gas;
 mod hw;
 mod io;

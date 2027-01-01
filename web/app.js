@@ -274,7 +274,7 @@ function onZoneEvent(ev) {
 }
 /* Wi-Fi devices: self-made boards on the home WiFi. Relays come as On/Off endpoints like a Zigbee plug; inputs and
    sensors are in wifi.eps with their kind (contact, water…, climate or dust). */
-const WSENSOR = { climate: ['thermometer', 'Temperature and humidity'], dust: ['wind', 'Fine dust (PM2.5)'] };
+const WSENSOR = { climate: ['thermometer', 'Temperature and humidity'], dust: ['wind', 'Fine dust (PM2.5)'], fan: ['wind', 'Fan'] };
 const zbDevs = () => (S.devices || []).filter((d) => !d.wifi);
 const wifiInputs = (d) => (d.wifi?.eps || []).filter((e) => ALARM[e.kind]);
 const wifiSensors = (d) => (d.wifi?.eps || []).filter((e) => WSENSOR[e.kind]);
@@ -310,21 +310,32 @@ function measureBar(d, x) {
     <button type="button" class="btn btn-outline btn-sm" data-action="measure" data-ieee="${esc(d.ieee)}" data-ep="${x.ep}" data-on="${on ? '' : 1}"
     aria-label="${t(on ? 'Stop measuring' : 'Measure now')} – ${esc(devName(d))}"${busy ? ' aria-busy="true"' : ''}${busy || d.offline ? ' disabled' : ''}>${on ? t('Stop') : t('Measure now')}</button></span>`;
 }
-async function measureNow(ieee, ep, on) {
+const measureNow = (ieee, ep, on) => wifiCmd(ieee, ep, on ? 'on' : 'off');
+// Command to a dust sensor or a fan; `mode` is what the fan's buttons show until it answers
+async function wifiCmd(ieee, ep, state, mode) {
   const key = `${ieee}/${ep}`;
   if (S.pending.has(key)) return;
-  const p = {};
+  const p = { mode };
   S.pending.set(key, p);
   redrawSwitches();
   try {
-    await api('POST', '/api/devices/onoff', { ieee, ep, state: on ? 'on' : 'off' });
+    await api('POST', '/api/devices/onoff', { ieee, ep, state });
     // Without the WebSocket the result never comes
     setTimeout(() => { if (S.pending.get(key) === p) { S.pending.delete(key); loadDevices(); } }, 8000);
   } catch (err) {
     onoffDone(key, false, err.message);
   }
 }
+// Fan of an air purifier: one button per speed
+const FAN_MODES = [['off', 'Off'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['auto', 'Auto']];
+const fanText = (x) => (x.mode == null ? t('State unknown') : x.mode === 'off' ? t('Off') : t('Running at {n}%', { n: x.speed }));
+function fanBar(d, x) {
+  const p = S.pending.get(`${d.ieee}/${x.ep}`), cur = p?.mode ?? x.mode;
+  return `<span class="measure-bar"><span class="seg fan-seg" role="group" aria-label="${esc(wifiEpLabel(d, x))} – ${esc(devName(d))}"${p ? ' aria-busy="true"' : ''}>${FAN_MODES.map(([m, l]) =>
+    `<button type="button" data-action="fan" data-ieee="${esc(d.ieee)}" data-ep="${x.ep}" data-mode="${m}" aria-pressed="${cur === m}"${p || d.offline ? ' disabled' : ''}>${t(l)}</button>`).join('')}</span></span>`;
+}
 function wifiReading(e) {
+  if (e.kind === 'fan') return e.mode == null ? '' : `<span class="reading"><span class="reading-sub num">${fanText(e)}</span></span>`;
   if (e.kind === 'dust') {
     return e.pm25 == null ? '' : `<span class="reading" aria-label="${t('Readings')}"><span class="reading-main num">${nf0.format(e.pm25)}</span><span class="reading-sub">µg/m³</span></span>`;
   }
@@ -968,6 +979,7 @@ function deviceWidgets(d) {
       }
       if (x.kind === 'climate') return { kind: 'wclimate', bit: i, x, icon: 'thermometer', label: wifiEpLabel(d, x) };
       if (x.kind === 'dust') return { kind: 'wdust', bit: i, x, icon: 'wind', label: wifiEpLabel(d, x) };
+      if (x.kind === 'fan') return { kind: 'wfan', bit: i, x, icon: 'wind', label: wifiEpLabel(d, x) };
       return ALARM[x.kind] && { kind: 'walarm', bit: i, x, icon: ALARM[x.kind][0], label: wifiEpLabel(d, x) };
     }).filter(Boolean);
   }
@@ -1011,6 +1023,7 @@ function widgetHtml(d, w) {
     return wrow(wicon('thermometer'), esc(w.label), has ? '' : t('No readings yet'),
       has ? `<span class="w-reading">${x.temperature != null ? `<span class="w-big num">${nf1.format(x.temperature)}°</span>` : ''}${x.humidity != null ? `<span class="w-small num">${ic('droplet')}${nf0.format(x.humidity)}%</span>` : ''}</span>` : '');
   }
+  if (w.kind === 'wfan') return wrow(wicon('wind', w.x.on ? 'is-on' : ''), esc(w.label), fanText(w.x), fanBar(d, w.x), 'has-bar');
   if (w.kind === 'wdust') {
     const v = w.x.pm25;
     return wrow(wicon('wind'), esc(w.label), v == null ? t('No readings yet') : pmLevelHtml(v) + pmMore(w.x),
@@ -1060,7 +1073,7 @@ function widgetGroup(d) {
   const bat = batteryPct(d) != null ? ` · <span class="${lowBattery(d) ? 'text-warning' : ''}">${t('battery {n}%', { n: nf0.format(batteryPct(d)) })}</span>`
     : d.alarm?.battery_low ? ` · <span class="text-warning">${t('battery low')}</span>` : '';
   const status = !d.interviewed ? ` <span class="badge badge-warning">${t('Not identified')}</span>` : d.offline ? ` <span class="badge badge-error">${t('Offline')}</span>` : '';
-  const on = onoffEps(d).some((e) => e.on) || d.alarm?.active || wifiInputs(d).some((e) => e.active);
+  const on = onoffEps(d).some((e) => e.on) || wifiSensors(d).some((e) => e.on) || d.alarm?.active || wifiInputs(d).some((e) => e.active);
   return `<section class="card wgroup${d.offline ? ' is-offline' : ''}${hazardOn(d) ? ' is-alarm' : ''}" aria-label="${esc(devName(d))}">
     <button class="list-btn wgroup-head" data-action="open-device" data-ieee="${esc(d.ieee)}" aria-label="${t('Details of {name}', { name: esc(devName(d)) })}">
       <span class="grow"><span class="title">${esc(devName(d))}${status}</span><span class="sub">${lastSeen(d)}${bat}</span></span>${ic('chevron-right', 'muted chev')}
@@ -2181,8 +2194,8 @@ function wifiLiveHtml(d) {
     html += `<div class="field"><span class="section-label">${t('Inputs and sensors')}</span><div class="card list">${ins.map((x) => {
       const haz = x.hazard && x.active;
       const right = WSENSOR[x.kind] ? wifiReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
-      return `<div class="list-item${x.measure ? ' has-bar' : ''}"><span class="item-icon${haz ? ' is-alarm' : x.active ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
-        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}${pmMore(x)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}${measureBar(d, x)}</div>`;
+      return `<div class="list-item${x.measure || x.kind === 'fan' ? ' has-bar' : ''}"><span class="item-icon${haz ? ' is-alarm' : x.active || x.on ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
+        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}${pmMore(x)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}${x.kind === 'fan' ? fanBar(d, x) : measureBar(d, x)}</div>`;
     }).join('')}</div></div>`;
   }
   if (!eps.length && !ins.length) html += `<p class="muted">${t('The board has not said what it can do yet.')}</p>`;
@@ -2825,6 +2838,7 @@ const actions = {
   'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
   'remote-press'(btn) { runPress(btn.dataset.ieee, Number(btn.dataset.button)); },
   cover(btn) { coverCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.act); },
+  fan(btn) { wifiCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.mode, btn.dataset.mode); },
   measure(btn) { measureNow(btn.dataset.ieee, Number(btn.dataset.ep), !!btn.dataset.on); },
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
   'reload-devices'() { S.devicesError = ''; S.devices = null; renderApp(); loadDevices(); },
@@ -3007,8 +3021,11 @@ function onoffDone(key, ok, error, dev) {
   S.pending.delete(key);
   const [ieee, ep] = key.split('/');
   const { d, e } = findEp(ieee, Number(ep));
-  if (!ok && e) {
-    e.on = p.prev;
+  // Fan: keep the pressed button lit until the new state is loaded
+  const x = ok && p.mode && d?.wifi?.eps.find((y) => y.ep === Number(ep));
+  if (x) x.mode = p.mode;
+  if (!ok) {
+    if (e) e.on = p.prev;
     toast(`${devName(d || dev)}: ${error || t('could not switch on/off')}`, 'err');
   }
   redrawSwitches();

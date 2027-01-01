@@ -209,9 +209,19 @@ impl Net {
             }
             Msg::Cmd { c, ep, cmd, .. } => {
                 let kind = self.eps.iter().find(|e| e.ep == ep).map(|e| e.kind);
+                let fan = kind == Some(EpKind::Fan);
                 let dust = kind == Some(EpKind::Dust);
-                let ok = if dust { ios.state(ep).is_some_and(|s| s.measure.is_some()) } else { kind.is_some_and(|k| ios.is_relay(ep, k)) };
-                if ok && c > self.last_c && dust {
+                let ok = kind.is_some_and(|k| cmd.fits(k))
+                    && match kind {
+                        Some(EpKind::Dust) => ios.state(ep).is_some_and(|s| s.measure.is_some()),
+                        Some(EpKind::Switch) => ios.relay(ep).is_some(),
+                        _ => true, // a fan
+                    };
+                if ok && c > self.last_c && fan {
+                    self.last_c = c;
+                    ios.fan(ep, cmd);
+                    info!(target: TAG, "Fan on {ep}: {} (from the gateway)", cmd.as_str());
+                } else if ok && c > self.last_c && dust {
                     self.last_c = c;
                     ios.measure(ep, cmd);
                     info!(target: TAG, "Live measuring on {ep}: {} (from the gateway)", cmd.as_str());

@@ -692,6 +692,9 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .wrow.has-bar { flex: 1 0 auto; }
 .wrows > .wrow:only-child .measure-bar { padding-left: 56px; }
 .measure-bar { flex: 0 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-left: 48px; }
+.fan-seg { display: flex; flex: 1; }
+.fan-seg button { flex: 1; padding: 0 4px; min-height: 36px; }
+.fan-seg button[aria-pressed="true"] { color: var(--primary); }
 .measure-text { min-width: 0; font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
 .measure-text.is-on { color: var(--primary); }
 /* Readings kept from before a gateway restart, not reported again yet */

@@ -10,6 +10,7 @@ pub mod device;
 pub mod dns;
 pub mod dht;
 pub mod dust;
+pub mod fan;
 pub mod gas;
 pub mod eui64;
 pub mod ias;

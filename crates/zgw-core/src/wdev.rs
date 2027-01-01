@@ -10,6 +10,7 @@
 use serde_json::{json, Map, Value};
 
 use crate::api::Kind;
+use crate::fan::FanMode;
 use crate::ias;
 
 /// UDP port the gateway listens on
@@ -225,6 +226,8 @@ pub enum EpKind {
     Climate,
     /// Fine dust (PM2.5) sensor
     Dust,
+    /// Fan with speeds: off, low, medium, high, auto
+    Fan,
 }
 
 impl EpKind {
@@ -233,6 +236,7 @@ impl EpKind {
             "switch" => Some(Self::Switch),
             "climate" => Some(Self::Climate),
             "dust" => Some(Self::Dust),
+            "fan" => Some(Self::Fan),
             _ => ias::Kind::parse(s).map(Self::Alarm),
         }
     }
@@ -248,6 +252,7 @@ impl EpKind {
             Self::Alarm(k) => Kind::Alarm(k),
             Self::Climate => Kind::Climate,
             Self::Dust => Kind::Dust,
+            Self::Fan => Kind::Fan,
         }
     }
 
@@ -256,6 +261,7 @@ impl EpKind {
             Self::Switch => 0,
             Self::Climate => 1,
             Self::Dust => 2,
+            Self::Fan => 3,
             Self::Alarm(k) => 0x10 + ias::Kind::ALL.iter().position(|&x| x == k).unwrap_or(7) as u8,
         }
     }
@@ -265,6 +271,7 @@ impl EpKind {
             0 => Some(Self::Switch),
             1 => Some(Self::Climate),
             2 => Some(Self::Dust),
+            3 => Some(Self::Fan),
             0x10..=0x17 => Some(Self::Alarm(ias::Kind::ALL[(c - 0x10) as usize])),
             _ => None,
         }
@@ -311,7 +318,7 @@ impl Measure {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EpState {
     pub ep: u8,
-    /// Switch: relay on
+    /// Switch: relay on. Fan: turning
     pub on: Option<bool>,
     /// Alarm input: triggered (door open, water, motion…)
     pub active: Option<bool>,
@@ -326,6 +333,9 @@ pub struct EpState {
     pub pm10: Option<f32>,
     /// Dust: only from sensors that can measure live on request (command on / off)
     pub measure: Option<Measure>,
+    /// Fan: chosen mode, and its speed now in %
+    pub mode: Option<FanMode>,
+    pub speed: Option<u8>,
 }
 
 impl EpState {
@@ -341,7 +351,7 @@ impl EpState {
         macro_rules! take {
             ($($f:ident),*) => { $( if n.$f.is_some() { self.$f = n.$f; } )* };
         }
-        take!(on, active, tamper, battery_low, temperature, humidity);
+        take!(on, active, tamper, battery_low, temperature, humidity, mode, speed);
     }
 
     fn to_json(self) -> Value {
@@ -362,6 +372,8 @@ impl EpState {
             put(k, v.map(|x| Value::from((x as f64 * 10.0).round() / 10.0)));
         }
         put("measure", self.measure.map(|x| x.as_str().into()));
+        put("mode", self.mode.map(|x| x.as_str().into()));
+        put("speed", self.speed.map(Value::from));
         Value::Object(m)
     }
 
@@ -381,6 +393,8 @@ impl EpState {
             pm1: f("pm1").filter(|x| *x >= 0.0),
             pm10: f("pm10").filter(|x| *x >= 0.0),
             measure: v.get("measure").and_then(Value::as_str).and_then(Measure::parse),
+            mode: v.get("mode").and_then(Value::as_str).and_then(FanMode::parse),
+            speed: v.get("speed").and_then(Value::as_u64).filter(|x| *x <= 100).map(|x| x as u8),
         })
     }
 }
@@ -437,6 +451,8 @@ pub enum SwitchCmd {
     On,
     Off,
     Toggle,
+    /// Fans only; "off" parses as Off
+    Fan(FanMode),
 }
 
 impl SwitchCmd {
@@ -445,7 +461,7 @@ impl SwitchCmd {
             "on" => Some(Self::On),
             "off" => Some(Self::Off),
             "toggle" => Some(Self::Toggle),
-            _ => None,
+            _ => FanMode::parse(s).map(Self::Fan),
         }
     }
 
@@ -454,6 +470,16 @@ impl SwitchCmd {
             Self::On => "on",
             Self::Off => "off",
             Self::Toggle => "toggle",
+            Self::Fan(m) => m.as_str(),
+        }
+    }
+
+    /// An endpoint of this kind takes the command (dust: only sensors that can measure live)
+    pub fn fits(self, kind: EpKind) -> bool {
+        match kind {
+            EpKind::Fan => true,
+            EpKind::Switch | EpKind::Dust => !matches!(self, Self::Fan(_)),
+            _ => false,
         }
     }
 
@@ -463,6 +489,7 @@ impl SwitchCmd {
             Self::On => true,
             Self::Off => false,
             Self::Toggle => !on,
+            Self::Fan(m) => m != FanMode::Off,
         }
     }
 }
@@ -1229,6 +1256,24 @@ mod tests {
         assert_eq!(decode_boards(&e[..e.len() - 2 - 2 - "Phòng khách".len()]), Some(old));
         assert_eq!(decode_boards(&e[..e.len() - 1]), None);
         assert_eq!(decode_boards(&[0]), Some(vec![]));
+    }
+
+    #[test]
+    fn fan_messages() {
+        let st = EpState { on: Some(true), mode: Some(FanMode::Auto), speed: Some(60), ..EpState::new(2) };
+        assert_eq!(EpState::from_json(&st.to_json()), Some(st));
+        let mut s = EpState::new(2);
+        s.merge(&st, EpKind::Fan);
+        assert_eq!(s, st);
+        assert_eq!(SwitchCmd::parse("high"), Some(SwitchCmd::Fan(FanMode::High)));
+        assert_eq!(SwitchCmd::parse("off"), Some(SwitchCmd::Off));
+        assert_eq!(SwitchCmd::parse("turbo"), None);
+        for c in crate::api::Kind::Fan.commands() {
+            assert_eq!(SwitchCmd::parse(c).unwrap().as_str(), *c);
+        }
+        assert!(SwitchCmd::Fan(FanMode::Low).fits(EpKind::Fan) && !SwitchCmd::Fan(FanMode::Low).fits(EpKind::Switch));
+        assert!(SwitchCmd::On.fits(EpKind::Switch) && !SwitchCmd::On.fits(EpKind::Climate));
+        assert_eq!(EpKind::from_code(EpKind::Fan.code()), Some(EpKind::Fan));
     }
 
     #[test]

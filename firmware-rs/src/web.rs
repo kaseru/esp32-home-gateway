@@ -737,6 +737,8 @@ fn wdev_json(v: &crate::wdev::View) -> Value {
                 "pm1": r2(st.pm1),
                 "pm10": r2(st.pm10),
                 "measure": st.measure.map(|m| m.as_str()),
+                "mode": st.mode.map(|m| m.as_str()),
+                "speed": st.speed,
             })
         })
         .collect();
@@ -906,12 +908,15 @@ fn h_device_onoff(r: &mut Req) -> R {
     };
     let ep = v.get("ep").and_then(Value::as_f64).map(|e| e as i64).filter(|e| (1..=240).contains(e));
     let ieee = jstr(&v, "ieee").and_then(eui64::parse);
+    // Boards have fans too, with more commands than on and off
+    if let (Some(ieee), Some(ep), Some(c)) = (&ieee, ep, jstr(&v, "state").and_then(zgw_core::wdev::SwitchCmd::parse)) {
+        if crate::wdev::is_board(ieee) {
+            return wdev_onoff(r, ieee, ep as u8, c);
+        }
+    }
     let (Some(ieee), Some(ep), Some(cmd)) = (ieee, ep, cmd) else {
         return err(r, 400, "Missing device, endpoint or command (on, off, toggle)");
     };
-    if crate::wdev::is_board(&ieee) {
-        return wdev_onoff(r, &ieee, ep as u8, cmd);
-    }
     if !zigbee::running() {
         return err(r, 503, "Zigbee is not ready");
     }
@@ -927,14 +932,8 @@ fn h_device_onoff(r: &mut Req) -> R {
     }
 }
 
-/// Relay of a Wi-Fi board; same answers as for Zigbee (result comes as an onoff_result event).
-pub(crate) fn wdev_onoff(r: &mut Req, ieee: &[u8; 8], ep: u8, cmd: OnOff) -> R {
-    use zgw_core::wdev::SwitchCmd;
-    let c = match cmd {
-        OnOff::On => SwitchCmd::On,
-        OnOff::Off => SwitchCmd::Off,
-        OnOff::Toggle => SwitchCmd::Toggle,
-    };
+/// Relay or fan of a Wi-Fi board; same answers as for Zigbee (result comes as an onoff_result event).
+fn wdev_onoff(r: &mut Req, ieee: &[u8; 8], ep: u8, c: zgw_core::wdev::SwitchCmd) -> R {
     match crate::wdev::onoff(ieee, ep, c) {
         Ok(()) => ok(r, 202),
         Err(crate::wdev::CmdErr::NotFound) => err(r, 404, "Device not found"),

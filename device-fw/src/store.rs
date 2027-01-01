@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use esp_idf_svc::nvs::{EspDefaultNvsPartition, EspNvs, NvsDefault};
 use log::warn;
 use zgw_core::devcfg;
+use zgw_core::fan::FanMode;
 use zgw_core::wdev::KEY_LEN;
 
 /// Longest pin setup text, in bytes (NVS strings: 4000)
@@ -81,6 +82,15 @@ impl Store {
 
     pub fn set_relay(&self, ep: u8, on: bool) {
         let _ = self.0.lock().unwrap().set_u8(&format!("r{ep}"), on as u8);
+    }
+
+    /// Fan mode before the restart (None = never set)
+    pub fn fan(&self, ep: u8) -> Option<FanMode> {
+        self.0.lock().unwrap().get_u8(&format!("f{ep}")).ok().flatten().and_then(FanMode::from_code)
+    }
+
+    pub fn set_fan(&self, ep: u8, m: FanMode) {
+        let _ = self.0.lock().unwrap().set_u8(&format!("f{ep}"), m.code());
     }
 
     /// Gas sensor in clean air (zgw_core::gas), None = not learned yet

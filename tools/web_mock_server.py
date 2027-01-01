@@ -92,7 +92,9 @@ def set_scenario(name):
 
 # ---------- External API (same rules as firmware-rs/src/api.rs and crates/zgw-core/src/api.rs) ----------
 ALARM_KINDS = ("contact", "water", "smoke", "motion", "gas", "co", "vibration", "other")
-COMMANDS = {"switch": ["on", "off", "toggle"], "cover": ["open", "close", "stop", "position"]}
+COMMANDS = {"switch": ["on", "off", "toggle"], "cover": ["open", "close", "stop", "position"],
+            "fan": ["on", "off", "toggle", "low", "medium", "high", "auto"]}
+FAN_SPEED = {"off": 0, "low": 35, "medium": 60, "high": 100, "auto": 35}
 
 
 def thing_id(ieee, ep):
@@ -106,6 +108,7 @@ def wifi_things(d):
         st = ({"on": e["on"]} if k == "switch" else
               {"temperature": e["temperature"], "humidity": e["humidity"]} if k == "climate" else
               {"pm25": e["pm25"], "pm1": e["pm1"], "pm10": e["pm10"]} if k == "dust" else
+              {"on": e["on"], "mode": e["mode"], "speed": e["speed"]} if k == "fan" else
               {"active": e["active"], "tamper": e["tamper"], "battery_low": e["battery_low"]})
         out.append({"id": thing_id(d["ieee"], e["ep"]), "ieee": d["ieee"], "ep": e["ep"], "name": d["name"] or d["model"] or "Wi-Fi device",
                     "model": d["model"], "kind": k, "commands": COMMANDS.get(k, []), "online": not d["offline"],
@@ -212,6 +215,21 @@ def measure_later(dev, e, on):
     threading.Thread(target=run, daemon=True).start()
 
 
+def fan_later(dev, e, cmd):
+    def run():
+        time.sleep(0.3)
+        mode = {"on": "medium", "toggle": "off" if e["on"] else "medium"}.get(cmd, cmd)
+        e.update(mode=mode, on=mode != "off", speed=FAN_SPEED[mode])
+        push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": e["ep"], "ok": True, "error": ""})
+        push_event({"type": "devices"})
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def wifi_fan(dev, ep):
+    return next((e for e in (dev.get("wifi") or {}).get("eps", []) if e["ep"] == ep and e["kind"] == "fan"), None)
+
+
 def rejoin_later(dev):
     """Pick parent again: the sensor wakes up after a few seconds, rejoins, and takes the closest router (or stays)."""
     def run():
@@ -293,7 +311,7 @@ def _wifi_ieee(mac):
 
 def _wep(ep, kind, **st):
     e = {"ep": ep, "kind": kind, "name": "", "hazard": kind in HAZARDS, "on": None, "active": None, "tamper": False,
-         "battery_low": False, "temperature": None, "humidity": None, "pm25": None, "pm1": None, "pm10": None, "measure": None}
+         "battery_low": False, "temperature": None, "humidity": None, "pm25": None, "pm1": None, "pm10": None, "measure": None, "mode": None, "speed": None}
     e.update(st)
     return e
 
@@ -391,6 +409,8 @@ def mesh_devices(name):
         _wifi("34:85:18:6b:7f:05", "Garage door", "C3-RELAY1", [_wep(1, "switch", on=False), _wep(2, "contact", active=False)],
               "192.168.1.80", seen=412, offline=True),
         _wifi("34:85:18:6b:91:3a", "Air monitor", "C3-DUST", [_wep(1, "dust", pm25=18.0, pm1=11.0, pm10=24.0, measure="live")], "192.168.1.81", hw=_whw(41.0, -52, 266400)),
+        _wifi("34:85:18:6b:91:3c", "Air purifier", "C3-PURIFIER",
+              [_wep(1, "fan", on=True, mode="auto", speed=35), _wep(2, "dust", pm25=12.0, pm1=8.0, pm10=15.0, measure="idle")], "192.168.1.83"),
         _wifi("34:85:18:6b:91:3b", "Workshop", "C3-AIR",
               [_wep(1, "switch", on=True), _wep(2, "dust", pm25=139.0, pm1=95.0, pm10=164.0, measure="idle"), _wep(3, "dust", pm25=172.0), _wep(4, "dust")], "192.168.1.82"),
     ]
@@ -877,6 +897,10 @@ class Handler(SimpleHTTPRequestHandler):
             if dust and not dev["offline"]:
                 measure_later(dev, dust, body.get("state") == "on")
                 return self._json(202)
+            fan = wifi_fan(dev, body.get("ep"))
+            if fan and not dev["offline"] and body.get("state") in COMMANDS["fan"]:
+                fan_later(dev, fan, body["state"])
+                return self._json(202)
             if not ep or 0x0006 not in ep["in"] or body.get("state") not in ("on", "off", "toggle"):
                 return self._json(400, {"error": "This endpoint cannot be switched on/off"})
             if dev.get("wifi") and dev["offline"]:
@@ -955,7 +979,9 @@ class Handler(SimpleHTTPRequestHandler):
         dev = next(d for d in STATE["devices"] if d["ieee"] == t["ieee"])
         if dev.get("wifi") and dev["offline"]:
             return self._json(503, {"error": "The device is offline"})
-        if t["kind"] == "switch":
+        if t["kind"] == "fan":
+            fan_later(dev, wifi_fan(dev, t["ep"]), cmd)
+        elif t["kind"] == "switch":
             onoff_later(dev, next(e for e in dev["endpoints"] if e["ep"] == t["ep"]), cmd)
         else:
             pos = body.get("position")

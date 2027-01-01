@@ -386,7 +386,7 @@ fn cmd_timeout(c: u32) {
     emit_result(&p.mac, p.ep, false, "Device did not respond");
 }
 
-/// Switch a relay. Returns once sent; the outcome comes as an "onoff_result" event (error after 3 s without answer).
+/// Switch a relay or set a fan. Returns once sent; the outcome comes as an "onoff_result" event (error after 3 s without answer).
 pub fn onoff(ieee: &[u8; 8], ep: u8, cmd: SwitchCmd) -> Result<(), CmdErr> {
     let now = now_us();
     let mut out = Vec::new();
@@ -396,7 +396,8 @@ pub fn onoff(ieee: &[u8; 8], ep: u8, cmd: SwitchCmd) -> Result<(), CmdErr> {
         let i = board_index(s, ieee).ok_or(CmdErr::NotFound)?;
         // Dust sensors that can measure live take on / off too
         let live = s.live[i].states.iter().any(|x| x.ep == ep && x.measure.is_some());
-        if !live && !s.boards[i].eps.iter().any(|e| e.ep == ep && e.kind == EpKind::Switch) {
+        let kind = s.boards[i].eps.iter().find(|e| e.ep == ep).map(|e| e.kind);
+        if !kind.is_some_and(|k| cmd.fits(k) && (k != EpKind::Dust || live)) {
             return Err(CmdErr::NotSupported);
         }
         if !s.links[i].online(now) || s.live[i].addr.is_none() {

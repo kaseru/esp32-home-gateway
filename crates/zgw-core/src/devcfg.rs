@@ -12,6 +12,7 @@
 //! dust 5 uart tx=6        the same with its RX pin on GPIO 6: it rests between readings, which makes it last longer
 //! climate 4               DHT11 temperature / humidity sensor, data on GPIO 4
 //! gas 1 analog            MQ-2 module, analog output on GPIO 1 through a 10k/10k divider
+//! fan 10 power=7          12 V fans, PWM speed wire on GPIO 10, MOSFET that feeds them on GPIO 7 (one per board)
 //! auto off                do not look for sensors on the free auto pins (ESP32-C3, see `auto_eps`)
 //! name 4 Front door       name of whatever is on GPIO 4, also of a sensor found by itself (optional)
 //! model Garden gate       model name shown on the gateway (optional)
@@ -33,6 +34,8 @@ pub enum Io {
     Dust { pin: u8 },
     /// Plantower PMS7003 serial output; `tx`: GPIO wired to its RX, to put it to sleep
     Pms { pin: u8, tx: Option<u8> },
+    /// Fans: PWM speed wire, and the MOSFET that switches their power (on when high)
+    Fan { pin: u8, power: Option<u8> },
     /// DHT11
     Dht { pin: u8 },
     /// MQ-2 analog output, halved by a divider
@@ -80,6 +83,10 @@ impl Cfg {
                     v.push(pin);
                     v.extend(tx);
                 }
+                Io::Fan { pin, power } => {
+                    v.push(pin);
+                    v.extend(power);
+                }
                 Io::Input { pin, .. } | Io::Dust { pin } | Io::Dht { pin } | Io::Gas { pin } => v.push(pin),
             }
         }
@@ -112,7 +119,7 @@ impl Io {
     /// Main GPIO
     pub fn pin(&self) -> u8 {
         match *self {
-            Io::Relay { pin, .. } | Io::Input { pin, .. } | Io::Dust { pin } | Io::Pms { pin, .. } | Io::Dht { pin } | Io::Gas { pin } => pin,
+            Io::Relay { pin, .. } | Io::Input { pin, .. } | Io::Dust { pin } | Io::Pms { pin, .. } | Io::Fan { pin, .. } | Io::Dht { pin } | Io::Gas { pin } => pin,
         }
     }
 }
@@ -183,12 +190,12 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
             }
             _ => {}
         }
-        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)")))?;
+        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, fan, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)")))?;
         if c.eps.len() >= MAX_EPS {
             return Err(err(format!("at most {MAX_EPS} endpoints")));
         }
         let p = pin(words.next().ok_or_else(|| err("missing GPIO number".into()))?).map_err(err)?;
-        let (mut low, mut high, mut analog, mut uart, mut button, mut tx, mut ep) = (false, false, false, false, None, None, None);
+        let (mut low, mut high, mut analog, mut uart, mut button, mut tx, mut power, mut ep) = (false, false, false, false, None, None, None, None);
         for w in words {
             match w {
                 "low" => low = true,
@@ -200,9 +207,10 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                     ep = Some(n.ok_or_else(|| err(format!("ep= must be 1 to {MAX_EPS}")))?);
                 }
                 _ if w.starts_with("tx=") => tx = Some(pin(&w[3..]).map_err(err)?),
+                _ if w.starts_with("power=") => power = Some(pin(&w[6..]).map_err(err)?),
                 _ => match w.strip_prefix("btn=") {
                     Some(b) => button = Some(pin(b).map_err(err)?),
-                    None => return Err(err(format!("unknown option “{w}” (low, high, analog, uart, btn=<GPIO>, tx=<GPIO>)"))),
+                    None => return Err(err(format!("unknown option “{w}” (low, high, analog, uart, btn=<GPIO>, tx=<GPIO>, power=<GPIO>)"))),
                 },
             }
         }
@@ -217,6 +225,9 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
         }
         if tx.is_some() && !uart {
             return Err(err("tx= goes with dust … uart only".into()));
+        }
+        if power.is_some() && kind != EpKind::Fan {
+            return Err(err("power= is for fans only".into()));
         }
         let io = match kind {
             EpKind::Switch => Io::Relay { pin: p, on_low: low, button },
@@ -243,6 +254,15 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                 } else {
                     Io::Dust { pin: p }
                 }
+            }
+            EpKind::Fan => {
+                if low || high || button.is_some() {
+                    return Err(err("fan takes only a GPIO number and power=".into()));
+                }
+                if c.eps.iter().any(|e| e.kind == EpKind::Fan) {
+                    return Err(err("only one fan output per board".into()));
+                }
+                Io::Fan { pin: p, power }
             }
             EpKind::Climate => {
                 if low || high || button.is_some() {
@@ -295,7 +315,7 @@ mod tests {
 
     #[test]
     fn errors_name_the_line() {
-        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)");
+        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, fan, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)");
         assert!(parse("switch").unwrap_err().contains("missing GPIO"));
         assert!(parse("switch 99").unwrap_err().contains("not a GPIO"));
         assert!(parse("switch 4 btn=x").unwrap_err().contains("not a GPIO"));
@@ -316,6 +336,18 @@ mod tests {
         assert!(parse("gateway zgw.local").unwrap_err().contains("IPv4"));
         assert_eq!(parse("switch 4 btn=5\ncontact 5").unwrap_err(), "GPIO 5 is used twice");
         assert!(parse(&"contact 1\n".repeat(9).lines().enumerate().map(|(i, _)| format!("contact {i}\n")).collect::<String>()).unwrap_err().contains("at most 8"));
+    }
+
+    #[test]
+    fn fans() {
+        assert_eq!(parse("fan 10 power=7").unwrap().eps[0], EpCfg { ep: 1, kind: EpKind::Fan, io: Io::Fan { pin: 10, power: Some(7) } });
+        assert_eq!(parse("fan 10").unwrap().eps[0].io, Io::Fan { pin: 10, power: None });
+        assert!(parse("fan 10 low").unwrap_err().contains("only a GPIO"));
+        assert!(parse("fan 10\nfan 7").unwrap_err().contains("only one fan"));
+        assert!(parse("switch 10 power=7").unwrap_err().contains("fans only"));
+        assert_eq!(parse("fan 10 power=7\ncontact 7").unwrap_err(), "GPIO 7 is used twice");
+        // Next to a relay and a dust sensor, as on an air purifier
+        assert_eq!(parse("switch 8 low btn=9\ndust 5 uart tx=6 ep=3\nfan 10 power=7 ep=2").unwrap().eps.len(), 3);
     }
 
     #[test]

@@ -107,6 +107,7 @@ water 6 low          low / high: level of the pin when triggered
 climate 4            DHT11
 dust 3               ZPH02, PM2.5 output
 dust 5 uart tx=6     PMS7003, its TX on GPIO 5, its RX on GPIO 6 (optional)
+fan 10 power=7       fans: speed wire on GPIO 10, MOSFET for their power on GPIO 7
 gas 1 analog         MQ-2, AO through a 10k/10k divider
 name 5 Front door    name of a pin
 auto off             do not look for sensors
@@ -134,7 +135,7 @@ const VI = {
 'Saved, the board is restarting':'Đã lưu, mạch đang khởi động lại','This page opens again in 15 seconds.':'Trang này tự mở lại sau 15 giây.',
 'The board joins your home WiFi. Then open the gateway web, Devices, Add Wi-Fi device.':'Mạch sẽ vào WiFi nhà. Sau đó mở web gateway, mục Thiết bị, bấm Thêm thiết bị Wi-Fi.','The board joins your home WiFi and connects to the gateway.':'Mạch sẽ vào WiFi nhà và nối lại với gateway.',
 'Not used':'Không dùng','Automatic ({x})':'Tự nhận ({x})','motion':'chuyển động',
-'Relay or light':'Rơ-le hoặc đèn','Push button':'Nút bấm','Door contact':'Cảm biến cửa','Water leak':'Cảm biến rò nước','Motion':'Cảm biến chuyển động','Smoke':'Cảm biến khói','Gas (on/off output)':'Cảm biến gas (ngõ ra bật/tắt)','Gas MQ-2 (analog output)':'Cảm biến gas MQ-2 (ngõ ra analog)','Carbon monoxide':'Cảm biến khí CO','Vibration':'Cảm biến rung','Temperature and humidity (DHT11)':'Nhiệt độ, độ ẩm (DHT11)','Fine dust (ZPH02)':'Bụi mịn (ZPH02)','Fine dust (PMS7003)':'Bụi mịn (PMS7003)','Pin on its RX':'Chân nối với RX của nó','Not wired, measures all the time':'Không nối, đo liên tục','With this wire it rests between readings and lasts longer':'Có dây này thì cảm biến nghỉ giữa các lần đo, bền hơn','Wired to RX of the PMS7003 on GPIO {n}':'Nối với RX của PMS7003 ở GPIO {n}','GPIO {n} is used twice.':'GPIO {n} đang dùng cho hai thứ.','Only one PMS7003 per board.':'Mỗi mạch chỉ dùng được một cảm biến PMS7003.','Other sensor':'Cảm biến khác',
+'Relay or light':'Rơ-le hoặc đèn','Push button':'Nút bấm','Door contact':'Cảm biến cửa','Water leak':'Cảm biến rò nước','Motion':'Cảm biến chuyển động','Smoke':'Cảm biến khói','Gas (on/off output)':'Cảm biến gas (ngõ ra bật/tắt)','Gas MQ-2 (analog output)':'Cảm biến gas MQ-2 (ngõ ra analog)','Carbon monoxide':'Cảm biến khí CO','Vibration':'Cảm biến rung','Temperature and humidity (DHT11)':'Nhiệt độ, độ ẩm (DHT11)','Fine dust (ZPH02)':'Bụi mịn (ZPH02)','Fine dust (PMS7003)':'Bụi mịn (PMS7003)','Fan (speed wire)':'Quạt (dây chỉnh tốc độ)','Pin that switches its power':'Chân đóng ngắt nguồn quạt','Not wired, the fan always has power':'Không nối, quạt luôn có điện','Switches the power of the fan on GPIO {n}':'Đóng ngắt nguồn của quạt ở GPIO {n}','Only one fan output per board.':'Mỗi mạch chỉ dùng được một ngõ ra quạt.','Pin on its RX':'Chân nối với RX của nó','Not wired, measures all the time':'Không nối, đo liên tục','With this wire it rests between readings and lasts longer':'Có dây này thì cảm biến nghỉ giữa các lần đo, bền hơn','Wired to RX of the PMS7003 on GPIO {n}':'Nối với RX của PMS7003 ở GPIO {n}','GPIO {n} is used twice.':'GPIO {n} đang dùng cho hai thứ.','Only one PMS7003 per board.':'Mỗi mạch chỉ dùng được một cảm biến PMS7003.','Other sensor':'Cảm biến khác',
 'Name of GPIO {n}':'Tên của GPIO {n}','What is on GPIO {n}':'Thứ nối vào GPIO {n}','No name yet':'Chưa đặt tên',
 'Turns on when the pin is':'Bật khi chân ở mức','Triggered when the pin is':'Báo khi chân ở mức','low':'thấp','high':'cao','Turns on and off':'Bật tắt','Pick a relay':'Chọn rơ-le',
 'Now:':'Hiện tại:','on':'bật','off':'tắt','triggered':'đang báo','normal':'bình thường','open':'đang mở','closed':'đang đóng','no reading yet':'chưa có số đo',
@@ -162,9 +163,11 @@ const NOTE = {
   btn: 'BOOT button on the board', rx: 'Also the serial port (RX)', tx: 'Also the serial port (TX)',
 };
 const AUTO = D.chip === 'ESP32C3' ? { 4: 'DHT11', 3: 'motion', 1: 'MQ-2' } : {};
-const FN = [['switch', 'Relay or light'], ['btn', 'Push button'], ['contact', 'Door contact'], ['motion', 'Motion'], ['water', 'Water leak'], ['smoke', 'Smoke'],
+const FN = [['switch', 'Relay or light'], ['fan', 'Fan (speed wire)'], ['btn', 'Push button'], ['contact', 'Door contact'], ['motion', 'Motion'], ['water', 'Water leak'], ['smoke', 'Smoke'],
   ['gas', 'Gas (on/off output)'], ['analog', 'Gas MQ-2 (analog output)'], ['co', 'Carbon monoxide'], ['vibration', 'Vibration'], ['climate', 'Temperature and humidity (DHT11)'],
   ['dust', 'Fine dust (ZPH02)'], ['pms', 'Fine dust (PMS7003)'], ['other', 'Other sensor']];
+// Second wire of a part, as written in the text
+const SECOND = { pms: 'tx=', fan: 'power=' };
 const LEVEL = ['contact', 'motion', 'water', 'smoke', 'gas', 'co', 'vibration', 'other'];
 const lowByDefault = (fn) => LEVEL.includes(fn) && !['contact', 'motion', 'vibration'].includes(fn);
 
@@ -189,7 +192,7 @@ function read(text) {
       p.fn = o.includes('analog') ? 'analog' : o.includes('uart') ? 'pms' : w[0];
       p.low = o.includes('low') || (!o.includes('high') && lowByDefault(p.fn));
       p.ep = +get('ep=') || count;
-      p.tx = get('tx=');
+      p.tx = get(SECOND[p.fn] || 'tx=');
       if (get('btn=')) Object.assign(at(+get('btn=')), { fn: 'btn', to: w[1] });
     }
   }
@@ -204,7 +207,7 @@ function write() {
   }
   const out = eps.sort((a, b) => a[1].ep - b[1].ep).map(([n, p], i) => {
     const btn = Object.entries(C.pins).find(([, b]) => b.fn === 'btn' && b.to === n);
-    let l = p.fn === 'analog' ? `gas ${n} analog` : p.fn === 'pms' ? `dust ${n} uart${p.tx ? ` tx=${p.tx}` : ''}` : `${p.fn} ${n}`;
+    let l = p.fn === 'analog' ? `gas ${n} analog` : p.fn === 'pms' ? `dust ${n} uart${p.tx ? ` tx=${p.tx}` : ''}` : p.fn === 'fan' ? `fan ${n}${p.tx ? ` power=${p.tx}` : ''}` : `${p.fn} ${n}`;
     if (p.fn === 'switch' ? p.low : LEVEL.includes(p.fn) && p.low !== lowByDefault(p.fn)) l += p.low ? ' low' : ' high';
     if (btn && p.fn === 'switch') l += ` btn=${btn[0]}`;
     return p.ep === i + 1 ? l : `${l} ep=${p.ep}`;
@@ -220,15 +223,16 @@ function write() {
 const opt = (v, label, sel) => `<option value="${esc(v)}"${v === sel ? ' selected' : ''}>${esc(label)}</option>`;
 const pinName = (n) => (C.pins[n]?.name.trim() ? `${C.pins[n].name.trim()} (GPIO ${n})` : `GPIO ${n}`);
 let live = {};
-// PMS7003 whose RX is wired to this pin
-const txOf = (n) => used().find(([, p]) => p.fn === 'pms' && p.tx === String(n))?.[0];
+// Part whose second wire is on this pin
+const txOf = (n) => used().find(([, p]) => SECOND[p.fn] && p.tx === String(n))?.[0];
 const isUsed = (n) => !!(C.pins[n]?.fn || live[n] || txOf(n));
 function nowText(n) {
   const x = live[n];
   if (!x) return '';
   const f = (v, d) => v.toLocaleString(vi ? 'vi' : 'en', { maximumFractionDigits: d });
   let s;
-  if (x.on != null) s = t(x.on ? 'on' : 'off');
+  if (x.speed != null) s = `${x.speed}%`;
+  else if (x.on != null) s = t(x.on ? 'on' : 'off');
   else if (x.active != null) s = t(x.kind === 'contact' ? (x.active ? 'open' : 'closed') : x.active ? 'triggered' : 'normal');
   else if (x.temperature != null) s = `${f(x.temperature, 1)}°C, ${f(x.humidity, 0)}%`;
   else if (x.pm25 != null) s = x.pm10 == null ? `${f(x.pm25, 0)} µg/m³` : `PM1.0 ${f(x.pm1, 0)}, PM2.5 ${f(x.pm25, 0)}, PM10 ${f(x.pm10, 0)} µg/m³`;
@@ -241,9 +245,10 @@ function optsHtml(n, p) {
     const to = rel.some(([k]) => k === p.to) ? p.to : '';
     return `<label for="to${n}">${t('Turns on and off')}</label><select id="to${n}" data-k="to">${to ? '' : opt('', t('Pick a relay'), '')}${rel.map(([k]) => opt(k, pinName(k), to)).join('')}</select>`;
   }
-  if (p.fn === 'pms') {
+  if (SECOND[p.fn]) {
+    const fan = p.fn === 'fan';
     const free = CHIP.pins.map(String).filter((k) => k === p.tx || (k !== n && !C.pins[k]?.fn && !CHIP.notes[k]));
-    return `<label for="tx${n}">${t('Pin on its RX')}</label><select id="tx${n}" data-k="tx">${opt('', t('Not wired, measures all the time'), p.tx || '')}${free.map((k) => opt(k, pinName(k), p.tx)).join('')}</select>`;
+    return `<label for="tx${n}">${t(fan ? 'Pin that switches its power' : 'Pin on its RX')}</label><select id="tx${n}" data-k="tx">${opt('', t(fan ? 'Not wired, the fan always has power' : 'Not wired, measures all the time'), p.tx || '')}${free.map((k) => opt(k, pinName(k), p.tx)).join('')}</select>`;
   }
   if (p.fn !== 'switch' && !LEVEL.includes(p.fn)) return '';
   return `<label for="lv${n}">${t(p.fn === 'switch' ? 'Turns on when the pin is' : 'Triggered when the pin is')}</label><select id="lv${n}" data-k="low">${opt('0', t('high'), p.low ? '1' : '0')}${opt('1', t('low'), p.low ? '1' : '0')}</select>`;
@@ -258,7 +263,7 @@ function draw() {
     return `<div class="pin${isUsed(n) ? ' used' : ''}" data-n="${n}"><div class="tag">GPIO<b>${n}</b></div><div class="set">
       <input data-k="name" value="${esc(p.name)}" maxlength="48" autocomplete="off" placeholder="${t('No name yet')}" aria-label="${t('Name of GPIO {n}', { n })}">
       <select data-k="fn" aria-label="${t('What is on GPIO {n}', { n })}">${opt('', none, p.fn)}${fns.map(([f, l]) => opt(f, t(l), p.fn)).join('')}</select>
-      ${o ? `<div class="opts">${o}</div>` : ''}<p class="note now"${live[n] ? '' : ' hidden'}>${esc(nowText(n))}</p>${p.fn === 'pms' ? `<p class="note">${t('With this wire it rests between readings and lasts longer')}</p>` : ''}${rx ? `<p class="note">${t('Wired to RX of the PMS7003 on GPIO {n}', { n: rx })}</p>` : ''}${note ? `<p class="note">${t(NOTE[note])}</p>` : ''}</div></div>`;
+      ${o ? `<div class="opts">${o}</div>` : ''}<p class="note now"${live[n] ? '' : ' hidden'}>${esc(nowText(n))}</p>${p.fn === 'pms' ? `<p class="note">${t('With this wire it rests between readings and lasts longer')}</p>` : ''}${rx ? `<p class="note">${t(C.pins[rx].fn === 'fan' ? 'Switches the power of the fan on GPIO {n}' : 'Wired to RX of the PMS7003 on GPIO {n}', { n: rx })}</p>` : ''}${note ? `<p class="note">${t(NOTE[note])}</p>` : ''}</div></div>`;
   }).join('');
   $('auto').checked = C.auto;
   $('model').value = C.model;
@@ -303,7 +308,11 @@ function check() {
   }
   if (used().length > 8) return [t('At most 8 pins can have a relay or sensor.'), row(used()[8][0], 'fn')];
   const pms = used().filter(([, p]) => p.fn === 'pms');
-  if (pms[0]?.[1].tx && C.pins[pms[0][1].tx]?.fn) return [t('GPIO {n} is used twice.', { n: pms[0][1].tx }), row(pms[0][1].tx, 'fn')];
+  const fans = used().filter(([, p]) => p.fn === 'fan');
+  const second = [...pms, ...fans].map(([, p]) => p.tx).filter(Boolean);
+  const twice = second.find((k, i) => C.pins[k]?.fn || second.indexOf(k) !== i);
+  if (twice) return [t('GPIO {n} is used twice.', { n: twice }), row(twice, 'fn')];
+  if (fans.length > 1) return [t('Only one fan output per board.'), row(fans[1][0], 'fn')];
   if (pms.length > 1) return [t('Only one PMS7003 per board.'), row(pms[1][0], 'fn')];
   if (bytes(C.model.trim()) > 31) return [t('The board name is too long.'), $('model')];
   if (!$('ssid').value.trim()) return [t('Enter the WiFi network name.'), $('ssid')];
