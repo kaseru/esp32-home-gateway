@@ -144,7 +144,15 @@ pub fn leave_rejoin_zb(_short_addr: u16, _ieee: [u8; 8]) -> bool {
     false
 }
 
-pub fn set_relays(_list: Vec<(u16, Vec<u16>)>) {}
+pub fn set_relays(_list: Vec<(u16, Vec<u16>, Option<Option<u16>>)>) {}
+
+pub fn is_direct(_dst: u16) -> bool {
+    false
+}
+
+pub fn through(_dst: u16) -> Option<u16> {
+    None
+}
 
 pub fn relay_for(_dst: u16) -> Option<u16> {
     None

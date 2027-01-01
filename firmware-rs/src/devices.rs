@@ -1196,6 +1196,13 @@ fn finish_scan_zb(s: &mut St) {
     // The gateway's own routing table counts too: it is the closest starting point there is
     let mut tables = s.rtg_tables.clone();
     tables.extend(zigbee::routes().into_iter().map(|(dst, next_hop, status)| RtgRow { router: 0x0000, dst, next_hop, status }));
+    // A router without a table of its own that the gateway sends straight to is next to it, whatever others know
+    for d in s.devs.iter_mut().filter(|d| d.dev_type == DevType::Router && d.short_addr != NO_ADDR) {
+        if !routed.contains(&d.short_addr) && zigbee::is_direct(d.short_addr) {
+            d.parent = 0x0000;
+            routed.push(d.short_addr);
+        }
+    }
     let found = parents_from_paths(&s.devs, &tables, &routed);
     for &(x, p) in &found {
         if let Some(i) = s.find_short(x) {
@@ -1213,9 +1220,14 @@ fn finish_scan_zb(s: &mut St) {
         let sa = d.short_addr;
         let Some(relay) = zigbee::relay_for(sa) else { continue };
         s.devs[i].rssi = None; // show the link to the relay, not the unused direct one
-        if s.devs[i].parent == 0x0000 && !routed.contains(&sa) && depth(&s.devs, relay, sa).is_some() {
-            s.devs[i].parent = relay;
-            routed.push(sa);
+        let through = zigbee::through(sa);
+        let parent = through.unwrap_or(relay);
+        let unplaced = s.devs[i].parent == 0x0000 && !routed.contains(&sa);
+        if (unplaced || through.is_some()) && depth(&s.devs, parent, sa).is_some() {
+            s.devs[i].parent = parent;
+            if !routed.contains(&sa) {
+                routed.push(sa);
+            }
         }
     }
     // Routers this scan could not place (a router on their path did not answer): keep the parent of the previous
@@ -1304,11 +1316,20 @@ fn update_relays(s: &St) {
         .map(|e| zgw_core::relay::Route { router: e.router, dst: e.dst, next_hop: e.next_hop })
         .collect();
     let near: Vec<(u16, i8)> = zigbee::neighbors().iter().map(|n| (n.short_addr, n.rssi)).collect();
+    let links: Vec<(u16, u16, u8)> = s.links.iter().map(|l| (l.from, l.to, l.lqi)).collect();
+    let is_router = |d: &&Device| d.dev_type == DevType::Router && d.short_addr != NO_ADDR;
+    let routers: Vec<u16> = s.devs.iter().filter(is_router).map(|d| d.short_addr).collect();
     let list = s
         .devs
         .iter()
-        .filter(|d| d.dev_type == DevType::Router && d.short_addr != NO_ADDR)
-        .map(|d| (d.short_addr, zgw_core::relay::candidates(d.short_addr, &routes, &near)))
+        .filter(is_router)
+        .map(|d| {
+            let mut relays = zgw_core::relay::candidates(d.short_addr, &routes, &near);
+            let parent = zgw_core::relay::better_parent(d.short_addr, relays.first().copied(), &routes, &links, &routers);
+            let spare = zgw_core::relay::spare_relays(d.short_addr, &links, &near);
+            relays.extend(spare.into_iter().filter(|r| !relays.contains(r)).collect::<Vec<_>>());
+            (d.short_addr, relays, parent)
+        })
         .collect();
     zigbee::set_relays(list);
 }

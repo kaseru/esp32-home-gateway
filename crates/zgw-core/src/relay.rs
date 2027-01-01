@@ -56,6 +56,50 @@ fn hops(from: u16, dst: u16, routes: &[Route]) -> Option<usize> {
     None
 }
 
+/// More routers for the end of that list: they and `dst` hear each other well, though no routing table says they carry
+/// its packets. Strongest first. `links` as in `better_parent`.
+pub fn spare_relays(dst: u16, links: &[(u16, u16, u8)], near: &[(u16, i8)]) -> Vec<u16> {
+    /// LQI of a link with some reserve, in both directions
+    const GOOD_LQI: u8 = 40;
+    let lqi = |from: u16, to: u16| links.iter().find(|l| l.0 == from && l.1 == to).map_or(0, |l| l.2);
+    let mut out: Vec<(u8, u16)> = near
+        .iter()
+        .filter(|&&(r, rssi)| r != dst && !is_weak(rssi))
+        .map(|&(r, _)| (lqi(r, dst).min(lqi(dst, r)), r))
+        .filter(|l| l.0 >= GOOD_LQI)
+        .collect();
+    out.sort_by_key(|l| std::cmp::Reverse(l.0));
+    out.into_iter().map(|l| l.1).collect()
+}
+
+/// Loses so many packets that its path needs another look: at least 3, and one in five.
+pub fn is_lossy(ok: u32, lost: u32) -> bool {
+    lost >= 3 && lost * 5 >= ok + lost
+}
+
+/// The router that should hand packets to `dst`, when it does not hear the one that does so now (the last one on the way
+/// through `relay`). `links` = (router, neighbor it hears, LQI) from the neighbor tables, `routers` = all of them.
+/// None = `dst` did not send its table; Some(None) = no change needed, or nobody better.
+pub fn better_parent(dst: u16, relay: Option<u16>, routes: &[Route], links: &[(u16, u16, u8)], routers: &[u16]) -> Option<Option<u16>> {
+    let heard: Vec<(u16, u8)> = links.iter().filter(|l| l.0 == dst).map(|l| (l.1, l.2)).collect();
+    if heard.is_empty() {
+        return None;
+    }
+    let mut last = relay;
+    for _ in 0..8 {
+        match last.and_then(|at| routes.iter().find(|r| r.router == at && r.dst == dst)).map(|r| r.next_hop) {
+            Some(next) if next != dst => last = Some(next),
+            _ => break,
+        }
+    }
+    if last.is_some_and(|l| heard.iter().any(|h| h.0 == l && h.1 > 0)) {
+        return Some(None);
+    }
+    let both_ways = |p: u16| links.iter().any(|l| l.0 == p && l.1 == dst);
+    let best = heard.iter().filter(|h| h.1 > 0 && routers.contains(&h.0) && both_ways(h.0)).max_by_key(|h| h.1);
+    Some(best.map(|h| h.0))
+}
+
 /// The source route part of a packet header that leaves the gateway through `relays` (first to last): count, index,
 /// then the relays, the one next to the device first. The index starts at the count; sending moves it to the first relay.
 pub fn source_route(relays: &[u16]) -> Vec<u8> {
@@ -68,6 +112,8 @@ pub fn source_route(relays: &[u16]) -> Vec<u8> {
 pub enum Via {
     Direct,
     Relay(u16),
+    /// The whole way is written into the packet: the way to this router, then from it straight to the device
+    Through(u16),
     /// Not straight to it, and no relay given: the Zigbee library looks for a path itself
     Discover,
 }
@@ -77,6 +123,8 @@ pub enum Via {
 pub struct Path {
     pub dst: u16,
     pub relays: Vec<u16>,
+    /// The router next to it (see `better_parent`), better than what the relays know
+    pub through: Option<u16>,
     pub weak: bool,
     /// Counts the switches: a loss of a packet sent before the last switch says nothing about the way in use now
     pub gen: u16,
@@ -93,14 +141,14 @@ pub struct Path {
 
 impl Path {
     pub fn new(dst: u16) -> Self {
-        Path { dst, relays: Vec::new(), weak: false, gen: 0, pos: 0, works: false, losses: 0, heard: false, skipped: false }
+        Path { dst, relays: Vec::new(), through: None, weak: false, gen: 0, pos: 0, works: false, losses: 0, heard: false, skipped: false }
     }
 
     /// All ways to try, best first.
     fn ways(&self) -> Vec<Via> {
         let relays = self.relays.iter().map(|&r| Via::Relay(r));
         if self.weak {
-            relays.chain([Via::Discover, Via::Direct]).collect()
+            self.through.map(Via::Through).into_iter().chain(relays).chain([Via::Discover, Via::Direct]).collect()
         } else {
             std::iter::once(Via::Direct).chain(relays).collect()
         }
@@ -131,7 +179,13 @@ impl Path {
         // A relay the gateway does not hear cannot be used (right after a restart: not yet). Until it is back, the
         // other ways stand in, and losses on them move on to the next stand-in without giving up the relay.
         let ways = self.ways();
-        let usable = |v: &Via| !matches!(v, Via::Relay(r) if !near.iter().any(|n| n.0 == *r));
+        let hears = |r: &u16| near.iter().any(|n| n.0 == *r);
+        let relay_heard = self.relays.iter().any(hears);
+        let usable = |v: &Via| match v {
+            Via::Relay(r) => hears(r),
+            Via::Through(p) => hears(p) || relay_heard,
+            _ => true,
+        };
         let skipped = !ways.get(self.pos).is_some_and(usable);
         if self.skipped && !skipped {
             self.start_way(self.pos);
@@ -171,9 +225,21 @@ impl Path {
             self.losses = self.losses.min(DIRECT_LOSSES);
             return false;
         }
+        // The other ways are known to be worse
+        if self.weak && self.through.is_some() && self.pos == 0 && self.losses < DIRECT_LOSSES {
+            return false;
+        }
         let next = (self.pos + 1) % ways;
         self.start_way(next);
         true
+    }
+
+    /// The router next to it, from a map scan. Call before `set_relays`.
+    pub fn set_through(&mut self, router: Option<u16>) {
+        if router != self.through {
+            self.through = router;
+            self.start_over();
+        }
     }
 
     /// Relays found by a map scan, best first. Earlier ones stay behind them: a router that did not answer this scan
@@ -192,7 +258,8 @@ impl Path {
             }
         }
         let strong = !is_weak(rssi) && rssi >= STRONG_RSSI;
-        let keep = self.works && !strong && !(self.weak && now == Some(Via::Direct));
+        let worse = self.weak && (now == Some(Via::Direct) || self.through.is_some() && self.pos != 0);
+        let keep = self.works && !strong && !worse;
         match self.ways().iter().position(|w| Some(*w) == now).filter(|_| keep) {
             Some(p) => self.pos = p,
             None if self.pos != 0 => self.start_over(),
@@ -203,14 +270,18 @@ impl Path {
 
 /// Top bit of the count byte in flash: the direct link is weak
 const WEAK_BIT: u8 = 0x80;
+/// Next bit: the router next to it comes first in the list
+const THROUGH_BIT: u8 = 0x40;
 
-/// Relays of all routers, for flash: dst, count + weak bit, relays (little-endian u16s, the count one byte).
+/// Relays of all routers, for flash: dst, count + the bits above, relays (little-endian u16s, the count one byte).
 pub fn encode(paths: &[Path]) -> Vec<u8> {
     let mut out = Vec::new();
-    for p in paths.iter().filter(|p| !p.relays.is_empty()) {
+    for p in paths.iter().filter(|p| !p.relays.is_empty() || p.through.is_some()) {
         out.extend(p.dst.to_le_bytes());
-        out.push(p.relays.len() as u8 | if p.weak { WEAK_BIT } else { 0 });
-        p.relays.iter().for_each(|r| out.extend(r.to_le_bytes()));
+        let list: Vec<u16> = p.through.iter().chain(&p.relays).copied().collect();
+        let bits = if p.weak { WEAK_BIT } else { 0 } | if p.through.is_some() { THROUGH_BIT } else { 0 };
+        out.push(list.len() as u8 | bits);
+        list.iter().for_each(|r| out.extend(r.to_le_bytes()));
     }
     out
 }
@@ -220,11 +291,13 @@ pub fn decode(mut b: &[u8]) -> Option<Vec<Path>> {
     let mut out = Vec::new();
     while !b.is_empty() {
         let (dst, flags) = (u16::from_le_bytes([b[0], *b.get(1)?]), *b.get(2)?);
-        let n = (flags & !WEAK_BIT) as usize;
+        let n = (flags & !(WEAK_BIT | THROUGH_BIT)) as usize;
         let list = b.get(3..3 + 2 * n)?;
         let mut p = Path::new(dst);
         p.weak = flags & WEAK_BIT != 0;
-        p.relays = list.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take(MAX_RELAYS).collect();
+        let mut list = list.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        p.through = if flags & THROUGH_BIT != 0 { list.next() } else { None };
+        p.relays = list.take(MAX_RELAYS).collect();
         out.push(p);
         b = &b[3 + 2 * n..];
     }
@@ -235,12 +308,12 @@ pub fn decode(mut b: &[u8]) -> Option<Vec<Path>> {
 /// the first one matters, as it is the one in use.
 pub fn same_relays(a: &[Path], b: &[Path]) -> bool {
     let key = |l: &[Path]| {
-        let mut k: Vec<(u16, Option<u16>, Vec<u16>)> = l
+        let mut k: Vec<(u16, Option<u16>, Option<u16>, Vec<u16>)> = l
             .iter()
-            .filter(|p| !p.relays.is_empty())
-            .map(|p| (p.dst, p.relays.first().copied().filter(|_| p.weak), p.relays.clone()))
+            .filter(|p| !p.relays.is_empty() || p.through.is_some())
+            .map(|p| (p.dst, p.through, p.relays.first().copied().filter(|_| p.weak), p.relays.clone()))
             .collect();
-        k.iter_mut().for_each(|e| e.2.sort());
+        k.iter_mut().for_each(|e| e.3.sort());
         k.sort();
         k
     };
@@ -406,6 +479,52 @@ mod tests {
     fn source_route_lists_the_relay_next_to_the_device_first() {
         assert_eq!(source_route(&[0x24ae, 0xa3c8]), [2, 2, 0xc8, 0xa3, 0xae, 0x24]);
         assert_eq!(source_route(&[0x24ae]), [1, 1, 0xae, 0x24]);
+    }
+
+    #[test]
+    fn a_router_that_does_not_hear_its_relay_gets_a_better_parent() {
+        // 9 hears 5 and the gateway; relay 1 sends straight to it although 9 does not hear 1
+        let links = [(9, 5, 94), (9, 0, 104), (5, 9, 0), (1, 9, 21), (1, 5, 128), (5, 1, 79)];
+        let all = [1, 5, 9];
+        assert_eq!(better_parent(9, Some(1), &[r(1, 9, 9)], &links, &all), Some(Some(5)));
+        // The relay hands it to 5 already, or 9 hears the relay: fine as it is
+        assert_eq!(better_parent(9, Some(1), &[r(1, 9, 5), r(5, 9, 9)], &links, &all), Some(None));
+        assert_eq!(better_parent(5, Some(1), &[r(1, 5, 5)], &links, &all), Some(None));
+        // 5 does not hear it back, or 9 did not answer the scan
+        assert_eq!(better_parent(9, Some(1), &[], &links[..2], &all), Some(None));
+        assert_eq!(better_parent(9, Some(1), &[], &links[2..], &all), None);
+    }
+
+    #[test]
+    fn spare_relays_need_a_good_link_both_ways() {
+        let links = [(5, 1, 79), (1, 5, 128), (5, 2, 44), (2, 5, 47), (5, 3, 90), (3, 5, 0), (5, 4, 90), (4, 5, 90)];
+        assert_eq!(spare_relays(5, &links, &[(2, -79), (1, -84), (3, -60), (4, -99), (5, -99)]), [1, 2]);
+    }
+
+    #[test]
+    fn lossy_needs_a_few_losses() {
+        assert!(is_lossy(26, 14) && is_lossy(0, 3) && !is_lossy(31, 1) && !is_lossy(0, 2) && !is_lossy(40, 3));
+    }
+
+    #[test]
+    fn better_parent_goes_first_and_comes_back() {
+        let mut p = weak_path();
+        p.sent(true, p.gen);
+        p.set_through(Some(5));
+        p.set_relays(vec![1, 2], -99);
+        assert_eq!(p.via(NEAR), Via::Through(5));
+        // One loss is no reason for a worse way, two are
+        assert!(!p.sent(false, p.gen));
+        assert!(p.sent(false, p.gen));
+        assert_eq!(p.via(NEAR), Via::Relay(1));
+        // The next scan tries it again, even if the other way works
+        p.sent(true, p.gen);
+        p.set_through(Some(5));
+        p.set_relays(vec![1, 2], -99);
+        assert_eq!(p.via(NEAR), Via::Through(5));
+        let back = decode(&encode(&[p.clone()])).unwrap();
+        assert_eq!((back[0].through, &back[0].relays[..]), (Some(5), &[1, 2][..]));
+        assert!(same_relays(&back, &[p]) && !same_relays(&back, &[weak_path()]));
     }
 
     #[test]

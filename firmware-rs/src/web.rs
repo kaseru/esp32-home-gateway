@@ -1137,10 +1137,10 @@ fn h_map(r: &mut Req) -> R {
         paths.iter().map(|(p, now)| {
             let now = match now {
                 Via::Direct => json!("direct"),
-                Via::Relay(r) => json!(r),
+                Via::Relay(r) | Via::Through(r) => json!(r),
                 Via::Discover => json!("library"),
             };
-            json!({ "dst": p.dst, "via": p.relays, "now": now, "weak": p.weak, "switches": p.gen })
+            json!({ "dst": p.dst, "via": p.relays, "through": p.through, "now": now, "weak": p.weak, "switches": p.gen })
         }),
     );
     o.list("sent", zigbee::sent_counts().iter().map(|(d, ok, lost)| json!({ "dst": d, "ok": ok, "lost": lost })));

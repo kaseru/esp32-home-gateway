@@ -450,14 +450,44 @@ pub fn set_children(list: Vec<(u16, u16)>) {
     }
 }
 
-/// The relay and the parent that carry packets to a device behind a router the gateway reaches only through a relay.
-/// Zigbee lock held.
-fn child_path(dst: u16) -> Option<(u16, u16, bool)> {
-    let (parent, plain) = CHILDREN.lock().unwrap().iter().find(|c| c.addr == dst).map(|c| (c.parent, c.plain))?;
-    if via(dst).is_some() || unsafe { !nwk_neighbor_table_get_by_short(dst).is_null() } {
-        return None; // a router with a path of its own, or the gateway's own child
+/// The routers from the gateway to a device (first to last) if the whole way has to be written into its packets: it is
+/// behind a router the gateway reaches only through a relay, or a router with a better parent than its relays know.
+/// True = not this time, see `Child::plain`. Zigbee lock held.
+fn full_path(dst: u16) -> Option<(Vec<u16>, bool)> {
+    match via(dst) {
+        Some(Via::Through(_)) => return Some((way_to(dst, WAY_MAX), false)),
+        Some(_) => return None,
+        None => {}
     }
-    relay_for(parent).filter(|&r| r != dst).map(|r| (r, parent, plain))
+    let (parent, plain) = CHILDREN.lock().unwrap().iter().find(|c| c.addr == dst).map(|c| (c.parent, c.plain))?;
+    if unsafe { !nwk_neighbor_table_get_by_short(dst).is_null() } {
+        return None; // the gateway's own child
+    }
+    let mut way = way_to(parent, WAY_MAX);
+    if way.is_empty() || way.contains(&dst) {
+        return None;
+    }
+    way.push(parent);
+    Some((way, plain))
+}
+
+/// Routers in a row at most
+const WAY_MAX: u8 = 3;
+
+/// The routers that carry packets to router `dst`, first to last, as far as known. Empty = straight to it.
+/// Zigbee lock held.
+fn way_to(dst: u16, max: u8) -> Vec<u16> {
+    match via(dst) {
+        None | Some(Via::Direct) => Vec::new(),
+        Some(Via::Relay(r)) => vec![r],
+        Some(Via::Discover) => route_hop(dst).filter(|&h| h != dst).into_iter().collect(),
+        Some(Via::Through(p)) => {
+            let mut way = if max > 1 { way_to(p, max - 1) } else { Vec::new() };
+            way.retain(|&r| r != dst && r != p);
+            way.push(p);
+            way
+        }
+    }
 }
 
 /// The library prepares the link key of a device that joins. For one that joined before, it keeps the counter of the
@@ -593,14 +623,14 @@ unsafe extern "C" fn __wrap_nwk_frame_write_hdr(
     if err != 0 || cmd {
         return err;
     }
-    let Some((relay, parent, false)) = child_path(dst) else { return err };
+    let Some((way, false)) = full_path(dst) else { return err };
     // Header (frame control first), then the source route, then the rest
     let mut hdr = [0u8; 32];
     zmsg_read_bytes(msg, 0, 2, hdr.as_mut_ptr());
     let fcf = u16::from_le_bytes([hdr[0], hdr[1]]);
     // Frame control, both addresses, radius, sequence number; then the IEEE addresses and the multicast byte if present
     let n = 8 + [(0x0800, 8), (0x1000, 8), (0x0100, 1)].iter().filter(|(bit, _)| fcf & bit != 0).map(|(_, len)| len).sum::<u16>();
-    let route = zgw_core::relay::source_route(&[relay, parent]);
+    let route = zgw_core::relay::source_route(&way);
     if fcf & HAS_SOURCE_ROUTE != 0 || zmsg_get_length(msg) + route.len() as u16 > MAX_LEN {
         return err;
     }
@@ -653,15 +683,20 @@ fn save_relays() {
 
 /// All routers of the network with the relays a map scan found for each (none = the library finds a path itself when
 /// needed). Zigbee lock held, or the stack not started yet.
-pub fn set_relays(list: Vec<(u16, Vec<u16>)>) {
+/// The third value: see `zgw_core::relay::better_parent`.
+pub fn set_relays(list: Vec<(u16, Vec<u16>, Option<Option<u16>>)>) {
     let near = if running() { near() } else { Vec::new() };
     let mut g = PATHS.lock().unwrap();
-    g.retain(|p| list.iter().any(|(d, _)| *d == p.dst));
-    for (dst, relays) in list {
+    g.retain(|p| list.iter().any(|(d, ..)| *d == p.dst));
+    for (dst, relays, parent) in list {
         let i = g.iter().position(|p| p.dst == dst).unwrap_or_else(|| {
             g.push(Path::new(dst));
             g.len() - 1
         });
+        // Only for a router that loses packets: some answer with an incomplete table and work fine
+        if let Some(p) = parent.filter(|p| p.is_none() || g[i].through.is_some() || is_lossy(dst)) {
+            g[i].set_through(p);
+        }
         g[i].set_relays(relays, near.iter().find(|n| n.0 == dst).map_or(127, |n| n.1));
     }
     drop(g);
@@ -678,6 +713,11 @@ pub fn sent_counts() -> Vec<(u16, u32, u32)> {
     SENT.lock().unwrap().clone()
 }
 
+/// Do many packets to `dst` get lost?
+fn is_lossy(dst: u16) -> bool {
+    SENT.lock().unwrap().iter().any(|&(d, ok, lost)| d == dst && relay::is_lossy(ok, lost))
+}
+
 /// How packets for router `dst` leave now; None = not a known router. Zigbee lock held.
 fn via(dst: u16) -> Option<Via> {
     let near = near();
@@ -692,10 +732,19 @@ fn route_hop(dst: u16) -> Option<u16> {
 /// The router that carries packets to router `dst`; None = they go straight to it, or no path is known yet.
 /// Zigbee lock held.
 pub fn relay_for(dst: u16) -> Option<u16> {
+    way_to(dst, WAY_MAX).first().copied()
+}
+
+/// Does the gateway hear router `dst` well and send straight to it? Zigbee lock held.
+pub fn is_direct(dst: u16) -> bool {
+    via(dst) == Some(Via::Direct) && near().iter().any(|n| n.0 == dst && !relay::is_weak(n.1))
+}
+
+/// The router next to `dst` that hands the packets to it, if the gateway picked one itself. Zigbee lock held.
+pub fn through(dst: u16) -> Option<u16> {
     match via(dst)? {
-        Via::Direct => None,
-        Via::Relay(r) => Some(r),
-        Via::Discover => route_hop(dst).filter(|&h| h != dst),
+        Via::Through(p) => Some(p),
+        _ => None,
     }
 }
 
@@ -710,19 +759,23 @@ fn use_path(dst: u16) {
     if stale {
         unsafe { nwk_route_table_remove_by_dst(dst) };
     }
-    if let Some((relay, ..)) = child_path(dst) {
-        if route_hop(dst) != Some(relay) {
-            unsafe { real_add_rev_route(dst, relay, 0) };
+    let Some(way) = via(dst) else {
+        if let Some((way, _)) = full_path(dst) {
+            if route_hop(dst) != Some(way[0]) {
+                unsafe { real_add_rev_route(dst, way[0], 0) };
+            }
         }
         return;
+    };
+    if way == Via::Direct {
+        return;
     }
-    let Some(way) = via(dst).filter(|v| *v != Via::Direct) else { return };
     unsafe {
         let nb = nwk_neighbor_table_get_by_short(dst);
         if !nb.is_null() && nwk_neighbor_get_outgoing_cost(nb) != 0 {
             real_set_outgoing_cost(nb, 0);
         }
-        if let Via::Relay(r) = way {
+        if let Some(r) = (way != Via::Discover).then(|| relay_for(dst)).flatten() {
             if route_hop(dst) != Some(r) {
                 real_add_rev_route(dst, r, 0);
             }
@@ -1126,20 +1179,6 @@ pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
 }
 
 // ---------- Receiving packets ----------
-/// Signal (dBm) of the last hop over which each router's packets arrive, smoothed. Only routers are in it.
-static LAST_HOP: Mutex<Vec<(u16, i8)>> = Mutex::new(Vec::new());
-
-fn set_last_hop(src: u16, rssi: i8) {
-    if rssi >= 0 || !PATHS.lock().unwrap().iter().any(|p| p.dst == src) {
-        return;
-    }
-    let mut g = LAST_HOP.lock().unwrap();
-    match g.iter_mut().find(|r| r.0 == src) {
-        Some(r) => r.1 = ((r.1 as i32 * 3 + rssi as i32) / 4) as i8,
-        None => g.push((src, rssi)),
-    }
-}
-
 unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool {
     let Some(f) = f.as_ref() else { return false };
     let Some(h) = f.header.as_ref() else { return false };
@@ -1149,7 +1188,6 @@ unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool
     let payload =
         if f.payload.is_null() { &[][..] } else { std::slice::from_raw_parts(f.payload, f.payload_length as usize) };
     traffic(h.src_addr.u.short_addr, 0);
-    set_last_hop(h.src_addr.u.short_addr, h.rssi);
     use_path(h.src_addr.u.short_addr); // the library's answer to this packet must find the way back
     devices::on_frame(&Frame {
         src: h.src_addr.u.short_addr,
@@ -1421,6 +1459,10 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
         z::ezb_app_signal_type_e_EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS => {
             record_permit(*(params as *const u8));
         }
+        z::ezb_app_signal_type_e_EZB_NWK_SIGNAL_NETWORK_STATUS => {
+            let p = &*(params as *const z::ezb_nwk_signal_network_status_params_t);
+            log_event(format!("Path problem reported: code 0x{:02x} about 0x{:04x}", p.status, { p.network_addr }));
+        }
         _ => log_event(format!("Zigbee signal: {} (0x{t:02x})", signal_name(t))),
     }
     true
@@ -1558,8 +1600,7 @@ pub fn permit_join(seconds: u8, via: Option<u16>) -> Result<(), PermitErr> {
         invite_turn(id);
         // Let the broadcast spread, or the "close" could reach the chosen router after its "open"
         let wait = if via.is_some() { 1500 } else { 0 };
-        let heard = LAST_HOP.lock().unwrap().clone();
-        let routers: Vec<_> = routers.into_iter().map(|r| (r, heard.iter().find(|h| h.0 == r).map(|h| h.1))).collect();
+        let routers: Vec<_> = routers.into_iter().map(|r| (r, is_lossy(r))).collect();
         for (i, (r, after_s)) in zgw_core::pairing::open_after_s(&routers).into_iter().enumerate() {
             let ms = wait + after_s as u64 * 1000 + i as u64 * PERMIT_GAP_MS;
             crate::sched::after(ms, move || ask_permit(id, r, PERMIT_TRIES));

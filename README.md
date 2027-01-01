@@ -111,14 +111,16 @@ acknowledgements too, and sends through a neighbor of the device, taken from the
 (`zgw-core/src/relay.rs`). Battery devices behind such a router follow the same path. When a packet to a router is lost,
 whatever its signal, the next one takes another way: the other relays, a path found by the library, or straight to it (a good direct link is given up only after two losses in
 a row). The relays are kept in flash (`zbradio/relays`), so weak routers are reachable right after a restart.
+A router that loses many packets and does not even hear the relay that sends to it gets a better one: the router it hears
+best, as its own neighbor table says. The whole way (relay, that router, device) is then written into the packets.
 `GET /api/zigbee/map` shows the way in use (`relays`) and how many packets arrived or were lost per device (`sent`).
 This replaces a function inside the library (`--wrap` in `firmware-rs/build.rs`): check it again when updating
 esp-zigbee-lib.
 
 **Pairing**: a new device joins whatever it hears loudest, and the gateway is much louder than it can hear back. So the
 gateway asks every plug and repeater to open pairing, one by one with a confirmation, and invites devices itself only 20
-seconds out of every 60 (always when there is no router; `zgw-core/src/pairing.rs`). Routers the gateway hears badly
-(below -95 dBm) open 30 seconds after the others. A device that starts over gets the network key again at once. The pairing dialog shows how many
+seconds out of every 60 (always when there is no router; `zgw-core/src/pairing.rs`). Routers that lose
+many packets open 30 seconds after the others. A device that starts over gets the network key again at once. The pairing dialog shows how many
 confirmed. Two more library functions are replaced for this (`--wrap`): a device reported by a router is accepted while
 pairing is open, and the keys for it go through the relay of a weak router. API: `POST /api/zigbee/permit
 {"seconds": 180}`; add `"via": <short address>` to open on one device only.
