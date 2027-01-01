@@ -356,6 +356,14 @@ extern "C" {
     fn real_frame_write_hdr(msg: *mut c_void, src: u16, dst: u16, radius: u8, cmd: bool, secure: bool, discover: bool) -> i32;
     #[link_name = "__real_aps_secur_tc_setup_key_pair"]
     fn real_tc_setup_key_pair(pair: *mut u8) -> i32;
+    #[link_name = "__real_aps_forget_device"]
+    fn real_forget_device(short_addr: u16, ieee: *const [u8; 8], rejoin: bool);
+    fn zdo_tc_joiner_list_find_by_extaddr(ieee: *const [u8; 8]) -> *mut u8;
+    fn zdo_tc_handle_tick();
+    fn apsme_update_device_indication(ind: *const UpdateDevice);
+    fn nwk_address_extended_by_short(short_addr: u16, ieee: *mut [u8; 8]) -> i32;
+    #[link_name = "__real_aps_check_duplicates"]
+    fn real_check_duplicates(packet: *const u8) -> bool;
     #[link_name = "__real_aps_send_frame_confirm"]
     fn real_send_frame_confirm(msg: *mut c_void, status: i32);
     fn zmsg_get_offset(msg: *mut c_void) -> u16;
@@ -464,16 +472,101 @@ unsafe extern "C" fn __wrap_aps_secur_tc_setup_key_pair(pair: *mut u8) -> i32 {
     err
 }
 
+/// Where each device joined last: (device, its address, when). Never held while calling the library.
+static JOINED: Mutex<Vec<([u8; 8], u16, i64)>> = Mutex::new(Vec::new());
+const JOINED_MAX: usize = 32;
+
+fn set_joined(ieee: [u8; 8], addr: u16) {
+    let mut g = JOINED.lock().unwrap();
+    g.retain(|j| j.0 != ieee);
+    g.insert(0, (ieee, addr, now_us()));
+    g.truncate(JOINED_MAX);
+}
+
+/// What a router tells about a device that joined through it (the library's layout).
+#[repr(C)]
+struct UpdateDevice {
+    parent: [u8; 8],
+    ieee: [u8; 8],
+    short_addr: u16,
+    status: u8,
+    tlvs: *const u8,
+}
+
+/// The library ignores a new join while the one before is unfinished, for about 14 s: the device gets no network key
+/// however often it tries. It only starts over when it gave up the earlier join, so end that one and take the new one.
+fn retry_join(ieee: [u8; 8], short_addr: u16, parent: u16) {
+    /// The same join reported twice, not a new try
+    const REPEAT_US: i64 = 2_000_000;
+    /// Offsets in the library's entry of a joining device: seconds left, outcome when they are over, flags
+    const LEFT: usize = 10;
+    const OUTCOME: usize = 11;
+    const FLAGS: usize = 14;
+    const NOT_STARTED: u8 = 1;
+    let now = now_us();
+    if JOINED.lock().unwrap().iter().any(|j| j.0 == ieee && j.1 == short_addr && now - j.2 < REPEAT_US) {
+        return;
+    }
+    // Not from inside the library's own call
+    crate::sched::after(0, move || {
+        locked(|| unsafe {
+            let joiner = zdo_tc_joiner_list_find_by_extaddr(&ieee);
+            let mut ind = UpdateDevice { parent: own_ieee(), ieee, short_addr, status: 1, tlvs: std::ptr::null() };
+            if joiner.is_null() || parent != 0x0000 && nwk_address_extended_by_short(parent, &mut ind.parent) != 0 {
+                return;
+            }
+            *joiner.add(LEFT) = 0;
+            *joiner.add(OUTCOME) = 0; // accepted, or the library would send the device away
+            *joiner.add(FLAGS) &= !NOT_STARTED;
+            zdo_tc_handle_tick();
+            log_event(format!("{} tries again as 0x{short_addr:04x}, earlier join ended", eui64::format(&ieee)));
+            apsme_update_device_indication(&ind);
+        })
+    });
+}
+
+/// A device left: the library deletes its keys. The news about its old address may come late, when it has joined again
+/// through another router, and the keys are the new ones by then.
+#[no_mangle]
+unsafe extern "C" fn __wrap_aps_forget_device(short_addr: u16, ieee: *const [u8; 8], rejoin: bool) {
+    if !ieee.is_null() && JOINED.lock().unwrap().iter().any(|j| j.0 == *ieee && j.1 != short_addr) {
+        log_event(format!("{} left its old address 0x{short_addr:04x}, keys kept", eui64::format(&*ieee)));
+        return;
+    }
+    real_forget_device(short_addr, ieee, rejoin)
+}
+
+/// The library calls this for every packet it received. Note the key messages of a joining device for diagnostics.
+#[no_mangle]
+unsafe extern "C" fn __wrap_aps_check_duplicates(packet: *const u8) -> bool {
+    /// Offsets in the library's packet description, which starts with the sender
+    const FCF: usize = 12;
+    const CMD: usize = 14;
+    let repeated = real_check_duplicates(packet);
+    if *packet.add(FCF) & 3 == 1 && !repeated {
+        let src = u16::from_le_bytes([*packet, *packet.add(1)]);
+        match *packet.add(CMD) {
+            0x08 => log_event(format!("0x{src:04x} asks for its own key")),
+            0x0f => log_event(format!("0x{src:04x} got its own key")),
+            _ => {}
+        }
+    }
+    repeated
+}
+
 /// The library finished sending an acknowledged packet. It tells nobody when one of its own key messages got lost,
 /// which makes the device give up joining, so note it for diagnostics.
 #[no_mangle]
 unsafe extern "C" fn __wrap_aps_send_frame_confirm(msg: *mut c_void, status: i32) {
-    if status != 0 && !msg.is_null() {
+    if !msg.is_null() {
         let (mut fcf, mut cmd) = (0u8, 0u8);
         zmsg_read_bytes(msg, 0, 1, &mut fcf);
         zmsg_read_bytes(msg, zmsg_get_offset(msg), 1, &mut cmd);
         if fcf & 3 == 1 {
-            log_event(format!("Key message 0x{cmd:02x} was not delivered, error {status}"));
+            match status {
+                0 => log_event(format!("Key message 0x{cmd:02x} delivered")),
+                _ => log_event(format!("Key message 0x{cmd:02x} was not delivered, error {status}")),
+            }
         }
     }
     real_send_frame_confirm(msg, status)
@@ -1033,6 +1126,20 @@ pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
 }
 
 // ---------- Receiving packets ----------
+/// Signal (dBm) of the last hop over which each router's packets arrive, smoothed. Only routers are in it.
+static LAST_HOP: Mutex<Vec<(u16, i8)>> = Mutex::new(Vec::new());
+
+fn set_last_hop(src: u16, rssi: i8) {
+    if rssi >= 0 || !PATHS.lock().unwrap().iter().any(|p| p.dst == src) {
+        return;
+    }
+    let mut g = LAST_HOP.lock().unwrap();
+    match g.iter_mut().find(|r| r.0 == src) {
+        Some(r) => r.1 = ((r.1 as i32 * 3 + rssi as i32) / 4) as i8,
+        None => g.push((src, rssi)),
+    }
+}
+
 unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool {
     let Some(f) = f.as_ref() else { return false };
     let Some(h) = f.header.as_ref() else { return false };
@@ -1042,6 +1149,7 @@ unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool
     let payload =
         if f.payload.is_null() { &[][..] } else { std::slice::from_raw_parts(f.payload, f.payload_length as usize) };
     traffic(h.src_addr.u.short_addr, 0);
+    set_last_hop(h.src_addr.u.short_addr, h.rssi);
     use_path(h.src_addr.u.short_addr); // the library's answer to this packet must find the way back
     devices::on_frame(&Frame {
         src: h.src_addr.u.short_addr,
@@ -1251,6 +1359,7 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
             let p = &*(params as *const z::ezb_zdo_signal_device_annce_params_t);
             let ieee = eui(&p.device_addr);
             log_event(format!("{} announced itself as 0x{:04x}, capability 0x{:02x}", eui64::format(&ieee), p.short_addr, p.capability));
+            set_joined(ieee, p.short_addr);
             record_join(p.short_addr, ieee);
             devices::on_announce(p.short_addr, ieee);
         }
@@ -1271,6 +1380,13 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
             } else {
                 set_child(p.short_addr, p.parent_short, Some(ieee));
                 drop_old_addresses(ieee, p.short_addr);
+                match p.tc_action as u32 {
+                    z::ezb_zdo_tc_action_e_EZB_ZDO_TC_ACTION_ACCEPT => set_joined(ieee, p.short_addr),
+                    z::ezb_zdo_tc_action_e_EZB_ZDO_TC_ACTION_IGNORE if p.status == 1 && permit_open() => {
+                        retry_join(ieee, p.short_addr, p.parent_short)
+                    }
+                    _ => {}
+                }
             }
             log_event(format!(
                 "{} {how} as 0x{:04x} through 0x{:04x}, pairing {}, action {}",
@@ -1442,8 +1558,11 @@ pub fn permit_join(seconds: u8, via: Option<u16>) -> Result<(), PermitErr> {
         invite_turn(id);
         // Let the broadcast spread, or the "close" could reach the chosen router after its "open"
         let wait = if via.is_some() { 1500 } else { 0 };
-        for (i, r) in routers.into_iter().enumerate() {
-            crate::sched::after(wait + i as u64 * PERMIT_GAP_MS, move || ask_permit(id, r, PERMIT_TRIES));
+        let heard = LAST_HOP.lock().unwrap().clone();
+        let routers: Vec<_> = routers.into_iter().map(|r| (r, heard.iter().find(|h| h.0 == r).map(|h| h.1))).collect();
+        for (i, (r, after_s)) in zgw_core::pairing::open_after_s(&routers).into_iter().enumerate() {
+            let ms = wait + after_s as u64 * 1000 + i as u64 * PERMIT_GAP_MS;
+            crate::sched::after(ms, move || ask_permit(id, r, PERMIT_TRIES));
         }
     }
     emit_permit(seconds);

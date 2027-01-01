@@ -117,7 +117,8 @@ esp-zigbee-lib.
 
 **Pairing**: a new device joins whatever it hears loudest, and the gateway is much louder than it can hear back. So the
 gateway asks every plug and repeater to open pairing, one by one with a confirmation, and invites devices itself only 20
-seconds out of every 60 (always when there is no router; `zgw-core/src/pairing.rs`). The pairing dialog shows how many
+seconds out of every 60 (always when there is no router; `zgw-core/src/pairing.rs`). Routers the gateway hears badly
+(below -95 dBm) open 30 seconds after the others. A device that starts over gets the network key again at once. The pairing dialog shows how many
 confirmed. Two more library functions are replaced for this (`--wrap`): a device reported by a router is accepted while
 pairing is open, and the keys for it go through the relay of a weak router. API: `POST /api/zigbee/permit
 {"seconds": 180}`; add `"via": <short address>` to open on one device only.
