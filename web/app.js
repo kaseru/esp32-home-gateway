@@ -2307,6 +2307,11 @@ function endpointRows(d) {
   const chips = (list) => list.map((c) => `<span class="chip-mono" title="${hex4(c)}">${CLUSTERS[c] ? esc(t(CLUSTERS[c])) : hex4(c)}</span>`).join('');
   return d.endpoints.map((e) => `<div class="row"><dt>Endpoint ${e.ep}</dt><dd class="cl-list">${chips(e.in) || `<span class="muted">${t('No input clusters')}</span>`}${e.out.length ? `<span class="muted">${t('out:')}</span>${chips(e.out)}` : ''}</dd></div>`).join('');
 }
+// The name it has in the device list; the address only until the list knows it
+function joinName(j) {
+  const d = (S.devices || []).find((x) => x.ieee === j.ieee);
+  return d && (d.name || d.model) ? `<strong>${esc(devName(d))}</strong>` : `<span class="mono">${hex4(j.short_addr)}</span>`;
+}
 function dialogHtml(name) {
   if (name === 'pair') {
     const joins = S.status?.zigbee?.recent_joins || [];
@@ -2316,7 +2321,7 @@ function dialogHtml(name) {
         <div id="pair-state">${pairStateHtml()}</div>
         ${fresh.length ? `<div class="field">
           <span class="section-label">${t('Devices joined in the last 10 minutes')}</span>
-          <div class="pair-joins">${fresh.map((j) => `<span class="badge badge-success"><span class="mono">${hex4(j.short_addr)}</span>${timeAgo(j.ago_s)}</span>`).join('')}</div>
+          <div class="pair-joins">${fresh.map((j) => `<span class="badge badge-success">${joinName(j)}<span>${timeAgo(j.ago_s)}</span></span>`).join('')}</div>
         </div>` : ''}
         <div class="field">
           <span class="section-label">${t('How to put a device into pairing mode')}</span>
@@ -3146,9 +3151,10 @@ function connectWs() {
     else if (ev.type === 'device_joined') {
       const z = S.status?.zigbee;
       if (z) {
-        z.recent_joins = [{ short_addr: ev.short_addr, ieee: ev.ieee, ago_s: 0 }, ...(z.recent_joins || []).filter((j) => j.short_addr !== ev.short_addr)];
+        z.recent_joins = [{ short_addr: ev.short_addr, ieee: ev.ieee, ago_s: 0 }, ...(z.recent_joins || []).filter((j) => j.ieee !== ev.ieee)];
       }
-      toast(t('Device {addr} joined the network', { addr: hex4(ev.short_addr) }));
+      const known = (S.devices || []).find((x) => x.ieee === ev.ieee && (x.name || x.model));
+      toast(t('Device {addr} joined the network', { addr: known ? devName(known) : hex4(ev.short_addr) }));
       renderApp(); refreshPairDialog();
     } else if (ev.type === 'devices') {
       loadDevices();

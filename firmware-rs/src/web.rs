@@ -4,6 +4,8 @@
 //!  - Every API except /api/session, /api/setup (only while no password is set) and /api/login requires a session cookie.
 //!  - Every POST requires the X-Requested-With header: foreign web pages cannot send it on their own (blocks CSRF).
 
+use std::io::Write;
+
 use esp_idf_svc::sys;
 use log::{info, warn};
 use serde_json::{json, Map, Value};
@@ -64,25 +66,68 @@ pub(crate) fn send_json(r: &mut Req, status: u16, v: &Value) -> R {
     }
 }
 
-/// Send {key: [items…]}. `each` hands over the items one at a time and each is freed once written: with many devices the
-/// whole list does not fit in memory.
-pub(crate) fn send_list(r: &mut Req, key: &str, each: impl FnOnce(&mut dyn FnMut(Value))) -> R {
-    use std::io::Write;
-    json_head(r, 200);
-    let mut b = httpd::Body::new(r);
-    let mut res = write!(b, "{{\"{key}\":[");
-    let mut first = true;
-    each(&mut |v| {
-        if res.is_ok() {
-            let sep: &[u8] = if first { b"" } else { b"," };
-            first = false;
-            res = b.write_all(sep).and_then(|_| serde_json::to_writer(&mut b, &v).map_err(Into::into));
-        }
-    });
-    match res.and_then(|_| b.write_all(b"]}")) {
-        Ok(()) => b.finish(),
-        Err(_) => sys::ESP_FAIL, // connection lost
+/// A JSON object sent piece by piece: list items are made one at a time and each is freed once written. A list kept
+/// whole as `Value`s takes about 30 times its size on the wire, which the gateway has no memory for.
+struct JsonOut<'a> {
+    b: httpd::Body<'a>,
+    res: std::io::Result<()>,
+    sep: &'static str,
+}
+
+impl<'a> JsonOut<'a> {
+    fn new(r: &'a mut Req) -> Self {
+        json_head(r, 200);
+        JsonOut { b: httpd::Body::new(r), res: Ok(()), sep: "{" }
     }
+
+    fn write(&mut self, f: impl FnOnce(&mut httpd::Body<'a>) -> std::io::Result<()>) {
+        if self.res.is_ok() {
+            self.res = f(&mut self.b);
+        }
+    }
+
+    fn key(&mut self, key: &str) {
+        let sep = std::mem::replace(&mut self.sep, ",");
+        self.write(|b| write!(b, "{sep}\"{key}\":"));
+    }
+
+    fn field(&mut self, key: &str, v: impl Into<Value>) {
+        self.key(key);
+        let v = v.into();
+        self.write(|b| serde_json::to_writer(b, &v).map_err(Into::into));
+    }
+
+    fn each(&mut self, key: &str, each: impl FnOnce(&mut dyn FnMut(Value))) {
+        self.key(key);
+        let mut sep = "[";
+        each(&mut |v| {
+            let sep = std::mem::replace(&mut sep, ",");
+            self.write(|b| {
+                b.write_all(sep.as_bytes())?;
+                serde_json::to_writer(b, &v).map_err(Into::into)
+            });
+        });
+        self.write(|b| b.write_all(if sep == "[" { b"[]" } else { b"]" }));
+    }
+
+    fn list(&mut self, key: &str, items: impl IntoIterator<Item = Value>) {
+        self.each(key, |put| items.into_iter().for_each(put));
+    }
+
+    fn finish(mut self) -> R {
+        self.write(|b| b.write_all(b"}"));
+        match self.res {
+            Ok(()) => self.b.finish(),
+            Err(_) => sys::ESP_FAIL, // connection lost
+        }
+    }
+}
+
+/// Send {key: [items…]}; `each` hands over the items one at a time.
+pub(crate) fn send_list(r: &mut Req, key: &str, each: impl FnOnce(&mut dyn FnMut(Value))) -> R {
+    let mut o = JsonOut::new(r);
+    o.each(key, each);
+    o.finish()
 }
 
 pub(crate) fn ok(r: &mut Req, status: u16) -> R {
@@ -818,9 +863,10 @@ fn h_devices(r: &mut Req) -> R {
 /// Recently received ZCL packets, for debugging unknown devices over WiFi
 fn h_frames(r: &mut Req) -> R {
     require_auth!(r);
-    let frames: Vec<Value> = devices::get_frames()
-        .iter()
-        .map(|f| {
+    let mut o = JsonOut::new(r);
+    o.list(
+        "frames",
+        devices::get_frames().iter().map(|f| {
             json!({
                 "ago_s": ago_s(f.us),
                 "src": f.src,
@@ -828,14 +874,16 @@ fn h_frames(r: &mut Req) -> R {
                 "cluster": f.cluster,
                 "cmd": f.cmd,
                 "fc": f.fc,
+                "tsn": f.tsn,
                 "rssi": f.rssi,
                 "lqi": f.lqi,
                 "len": f.len,
                 "data": f.data.iter().map(|b| format!("{b:02x}")).collect::<String>(),
             })
-        })
-        .collect();
-    send_json(r, 200, &json!({ "frames": frames }))
+        }),
+    );
+    o.list("events", zigbee::events().iter().map(|e| json!({ "ago_s": ago_s(e.time_us), "text": e.text, "count": e.count })));
+    o.finish()
 }
 
 fn h_device_name(r: &mut Req) -> R {
@@ -1080,42 +1128,36 @@ fn h_device_cover(r: &mut Req) -> R {
 fn h_map(r: &mut Req) -> R {
     require_auth!(r);
     let (links, info) = devices::get_map();
-    let links: Vec<Value> = links
-        .iter()
-        .map(|l| json!({ "from": l.from, "to": l.to, "lqi": l.lqi, "relation": l.relation }))
-        .collect();
     let (routes, records, paths) = zigbee::locked(|| (zigbee::routes(), zigbee::route_records(), zigbee::paths()));
-    let paths: Vec<Value> = paths
-        .iter()
-        .map(|(p, now)| {
+    let mut o = JsonOut::new(r);
+    o.list("gw_routes", routes.iter().map(|&(d, h, s)| json!({ "dst": d, "next_hop": h, "status": s })));
+    o.list("gw_paths", records.iter().map(|(d, p)| json!({ "dst": d, "path": p })));
+    o.list(
+        "relays",
+        paths.iter().map(|(p, now)| {
             let now = match now {
                 Via::Direct => json!("direct"),
                 Via::Relay(r) => json!(r),
                 Via::Discover => json!("library"),
             };
             json!({ "dst": p.dst, "via": p.relays, "now": now, "weak": p.weak, "switches": p.gen })
-        })
-        .collect();
-    let routes: Vec<Value> = routes.iter().map(|&(d, h, s)| json!({ "dst": d, "next_hop": h, "status": s })).collect();
-    let records: Vec<Value> = records.iter().map(|(d, p)| json!({ "dst": d, "path": p })).collect();
-    send_json(
-        r,
-        200,
-        &json!({
-            "gw_routes": routes,
-            "gw_paths": records,
-            "relays": paths,
-            "sent": zigbee::sent_counts().iter().map(|(d, ok, lost)| json!({ "dst": d, "ok": ok, "lost": lost })).collect::<Vec<_>>(),
-            "router_tables": devices::rtg_tables().iter().map(|e| json!({ "router": e.router, "dst": e.dst, "next_hop": e.next_hop, "status": e.status })).collect::<Vec<_>>(),
-            "router_routes": devices::rtg_info().iter().map(|(r, o, n)| json!({ "router": r, "result": o, "entries": n })).collect::<Vec<_>>(),
-            "scanning": info.scanning,
-            "scanned_ago_s": if info.scanned_us != 0 { ago_s(info.scanned_us) } else { -1 },
-            "routers_total": info.routers_total,
-            "routers_failed": info.routers_failed,
-            "failed": devices::failed_routers(),
-            "links": links,
         }),
-    )
+    );
+    o.list("sent", zigbee::sent_counts().iter().map(|(d, ok, lost)| json!({ "dst": d, "ok": ok, "lost": lost })));
+    o.list(
+        "router_tables",
+        devices::rtg_tables()
+            .iter()
+            .map(|e| json!({ "router": e.router, "dst": e.dst, "next_hop": e.next_hop, "status": e.status })),
+    );
+    o.list("router_routes", devices::rtg_info().iter().map(|(r, o, n)| json!({ "router": r, "result": o, "entries": n })));
+    o.field("scanning", info.scanning);
+    o.field("scanned_ago_s", if info.scanned_us != 0 { json!(ago_s(info.scanned_us)) } else { json!(-1) });
+    o.field("routers_total", json!(info.routers_total));
+    o.field("routers_failed", json!(info.routers_failed));
+    o.field("failed", json!(devices::failed_routers()));
+    o.list("links", links.iter().map(|l| json!({ "from": l.from, "to": l.to, "lqi": l.lqi, "relation": l.relation })));
+    o.finish()
 }
 
 fn h_map_scan(r: &mut Req) -> R {

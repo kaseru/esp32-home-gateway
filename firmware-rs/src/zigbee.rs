@@ -5,6 +5,7 @@
 //!   stack callback (already held), or after `lock()`. Lock order is always: Zigbee first, then the device list lock.
 //! - ZDO callbacks return results via a Rust `fn(Option<T>, u32)`: None means error / device did not respond.
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -350,19 +351,28 @@ extern "C" {
     #[link_name = "__real_nwk_route_table_add_rev_route"]
     fn real_add_rev_route(dst: u16, next_hop: u16, many_to_one: u8) -> i32;
     fn nwk_route_table_remove_by_dst(dst: u16);
+    fn nwk_route_table_remove_by_next_hop(next_hop: u16);
 }
 
 /// The library calls this instead of its own function (`--wrap` in build.rs) for every link status it hears, i.e.
 /// every 15 s per router. Without it the direct way would open again each time, and what the library sends by itself
 /// (acknowledgements, default responses) would take it. Runs in the Zigbee task.
+///
+/// A router that does not hear the gateway reports cost 0 every time, and the library then drops the route to it every
+/// time, also the one through a relay: its packets stay unacknowledged and it sends each of them over and over.
 #[no_mangle]
 unsafe extern "C" fn __wrap_nwk_neighbor_set_outgoing_cost(nb: *mut c_void, cost: u8) {
     let dst = nwk_neighbor_get_shortaddr(nb);
-    if cost == 0 || via(dst).is_none_or(|v| v == Via::Direct) {
+    let direct = via(dst).is_none_or(|v| v == Via::Direct);
+    if cost == 0 && nwk_neighbor_get_outgoing_cost(nb) == 0 {
+        nwk_route_table_remove_by_next_hop(dst); // closed already: only routes through it are of no use
+    } else if cost == 0 || direct {
         real_set_outgoing_cost(nb, cost);
-    } else {
-        use_path(dst);
     }
+    // Also for the routers it does not hear at all: nothing else puts a lost route back before their next packet, whose
+    // acknowledgement would then fail
+    let all: Vec<u16> = PATHS.lock().unwrap().iter().map(|p| p.dst).collect();
+    all.into_iter().for_each(use_path);
 }
 
 /// The library notes here how to reach a device, among others a new one that just joined through router `next_hop`: the
@@ -889,6 +899,7 @@ unsafe extern "C" fn raw_frame_handler(f: *const z::ezb_zcl_raw_frame_t) -> bool
     let payload =
         if f.payload.is_null() { &[][..] } else { std::slice::from_raw_parts(f.payload, f.payload_length as usize) };
     traffic(h.src_addr.u.short_addr, 0);
+    use_path(h.src_addr.u.short_addr); // the library's answer to this packet must find the way back
     devices::on_frame(&Frame {
         src: h.src_addr.u.short_addr,
         src_ep: h.src_ep,
@@ -938,11 +949,32 @@ unsafe extern "C" fn zcl_action_handler(id: z::ezb_zcl_core_action_callback_id_t
 }
 
 // ---------- Stack signals ----------
+const EVENTS: usize = 40;
+static EVENT_LOG: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
+
+fn log_event(text: String) {
+    info!(target: TAG, "{text}");
+    let mut g = EVENT_LOG.lock().unwrap();
+    if let Some(e) = g.front_mut().filter(|e| e.text == text) {
+        e.time_us = now_us();
+        e.count += 1;
+        return;
+    }
+    g.truncate(EVENTS - 1);
+    g.push_front(Event { time_us: now_us(), text, count: 1 });
+}
+
+/// Newest first.
+pub fn events() -> Vec<Event> {
+    EVENT_LOG.lock().unwrap().iter().cloned().collect()
+}
+
 fn record_join(short_addr: u16, ieee: [u8; 8]) {
     {
         let mut g = INFO.lock().unwrap();
         let j = &mut g.info.joins;
-        j.retain(|x| x.short_addr != short_addr); // drop the old entry with the same address, insert the new one first
+        // One entry per device: it gets a new address each time it joins
+        j.retain(|x| x.ieee != ieee && x.short_addr != short_addr);
         j.insert(0, Join { short_addr, ieee, time_us: now_us() });
         j.truncate(RECENT_JOINS);
     }
@@ -1075,19 +1107,50 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
         z::ezb_app_signal_type_e_EZB_ZDO_SIGNAL_DEVICE_ANNCE => {
             let p = &*(params as *const z::ezb_zdo_signal_device_annce_params_t);
             let ieee = eui(&p.device_addr);
-            info!(
-                target: TAG,
-                "Device joined / rejoined (address 0x{:04x}, IEEE 0x{:016x})",
-                p.short_addr,
-                u64::from_le_bytes(ieee)
-            );
+            log_event(format!("{} announced itself as 0x{:04x}, capability 0x{:02x}", eui64::format(&ieee), p.short_addr, p.capability));
             record_join(p.short_addr, ieee);
             devices::on_announce(p.short_addr, ieee);
+        }
+        z::ezb_app_signal_type_e_EZB_ZDO_SIGNAL_DEVICE_UPDATE => {
+            let p = &*(params as *const z::ezb_zdo_signal_device_update_params_t);
+            let how = match p.status as u32 {
+                0 => "rejoined with the network key",
+                1 => "joined as new",
+                2 => "left",
+                3 => "rejoined without the network key",
+                _ => "updated",
+            };
+            log_event(format!(
+                "{} {how} as 0x{:04x} through 0x{:04x}, pairing {}, action {}",
+                eui64::format(&eui(&p.device_addr)),
+                p.short_addr,
+                p.parent_short,
+                if permit_open() { "open" } else { "closed" },
+                p.tc_action as u32
+            ));
+        }
+        z::ezb_app_signal_type_e_EZB_ZDO_SIGNAL_DEVICE_AUTHORIZED => {
+            let p = &*(params as *const z::ezb_zdo_signal_device_authorized_params_t);
+            log_event(format!(
+                "{} 0x{:04x} authorization type {} status {}",
+                eui64::format(&eui(&p.device_addr)),
+                p.short_addr,
+                p.type_ as u32,
+                p.status as u32
+            ));
+        }
+        z::ezb_app_signal_type_e_EZB_ZDO_SIGNAL_LEAVE_INDICATION => {
+            let p = &*(params as *const z::ezb_zdo_signal_leave_indication_params_t);
+            log_event(format!("{} 0x{:04x} said it leaves (type {})", eui64::format(&eui(&p.device_addr)), p.short_addr, p.leave_type as u32));
+        }
+        z::ezb_app_signal_type_e_EZB_ZDO_SIGNAL_DEVICE_UNAVAILABLE => {
+            let p = &*(params as *const z::ezb_zdo_signal_device_unavailable_params_t);
+            log_event(format!("0x{:04x} could not be reached", p.short_addr));
         }
         z::ezb_app_signal_type_e_EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS => {
             record_permit(*(params as *const u8));
         }
-        _ => info!(target: TAG, "Zigbee signal: {} (0x{t:02x})", signal_name(t)),
+        _ => log_event(format!("Zigbee signal: {} (0x{t:02x})", signal_name(t))),
     }
     true
 }

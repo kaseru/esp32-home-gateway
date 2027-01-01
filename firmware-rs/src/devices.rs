@@ -100,6 +100,7 @@ pub struct FrameLog {
     pub cluster: u16,
     pub cmd: u8,
     pub fc: u8,
+    pub tsn: u8,
     pub rssi: i8,
     pub lqi: u8,
     /// Actual payload length; `data` holds at most FRAME_BYTES
@@ -897,6 +898,7 @@ fn log_frame(s: &mut St, f: &Frame) {
         cluster: f.cluster,
         cmd: f.cmd,
         fc: f.fc,
+        tsn: f.tsn,
         rssi: f.rssi,
         lqi: f.lqi,
         len: f.payload.len() as u16,

@@ -173,6 +173,9 @@ with signal map), `wififail` (wrong WiFi password), `nozigbee` (chip without Zig
 `GET /api/zigbee/frames` (logged in) returns the last 32 ZCL frames received by the gateway: sender, cluster, command,
 signal, data as hex. Use it to see what a new device sends before writing a decoder for it.
 
+`events` in the same answer lists the last network events: devices that joined (how, and through which router), left, or
+could not be reached.
+
 ## Console commands
 
 | Command | Action |

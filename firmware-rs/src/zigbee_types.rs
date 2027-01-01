@@ -55,6 +55,15 @@ pub struct Info {
     pub joins: Vec<Join>,
 }
 
+/// Something that happened in the network (a device came, was let in or turned away, left), for diagnostics
+#[derive(Clone)]
+pub struct Event {
+    /// The last time, when it happened `count` times in a row
+    pub time_us: i64,
+    pub text: String,
+    pub count: u32,
+}
+
 /// Transmit power the radio accepts, dBm
 pub const TX_POWER_RANGE: std::ops::RangeInclusive<i8> = -15..=20;
 
