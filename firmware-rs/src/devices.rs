@@ -1016,6 +1016,8 @@ pub fn on_frame(f: &Frame) {
                 result = take_cmd(&mut s, src, ep).map(|c| (c, true, String::new()));
             }
         }
+        // Heard directly, but too weakly to use: its packets go through a relay, which is its parent on the map
+        let direct = direct.filter(|_| s.devs[i].dev_type != DevType::Router || zigbee::relay_for(src).is_none());
         let d = &mut s.devs[i];
         let mut measured = None;
         if let Some(n) = direct {
@@ -1196,6 +1198,21 @@ fn finish_scan_zb(s: &mut St) {
             routed.push(x);
         }
     }
+    // In the gateway's neighbor table but too weak to use directly: the parent is the relay that carries its packets
+    update_relays(s);
+    for i in 0..s.devs.len() {
+        let d = &s.devs[i];
+        if d.dev_type != DevType::Router || d.short_addr == NO_ADDR {
+            continue;
+        }
+        let sa = d.short_addr;
+        let Some(relay) = zigbee::relay_for(sa) else { continue };
+        s.devs[i].rssi = None; // show the link to the relay, not the unused direct one
+        if s.devs[i].parent == 0x0000 && !routed.contains(&sa) && depth(&s.devs, relay, sa).is_some() {
+            s.devs[i].parent = relay;
+            routed.push(sa);
+        }
+    }
     // Routers this scan could not place (a router on their path did not answer): keep the parent of the previous
     // scan for up to KEEP_PARENT_SCANS scans, routes in a home rarely change within minutes
     let mut kept_now = Vec::new();
@@ -1250,7 +1267,6 @@ fn finish_scan_zb(s: &mut St) {
             }
         }
     }
-    update_relays(s);
     s.map.scanning = false;
     s.map.scanned_us = now_us();
     s.map.routers_total = s.queue.len() as u8;

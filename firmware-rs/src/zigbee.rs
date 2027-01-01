@@ -362,17 +362,19 @@ pub fn sent_counts() -> Vec<(u16, u32, u32)> {
     SENT.lock().unwrap().clone()
 }
 
+/// The router that carries packets to `dst` because its direct link is too weak; None = no relay needed or known.
+/// Zigbee lock held.
+pub fn relay_for(dst: u16) -> Option<u16> {
+    let relay = RELAYS.lock().unwrap().iter().find(|(d, _)| *d == dst).and_then(|(_, r)| r.first().copied())?;
+    let near = neighbors();
+    let rssi = |a: u16| near.iter().find(|n| n.short_addr == a).map(|n| n.rssi);
+    (rssi(dst).is_none_or(zgw_core::relay::is_weak) && rssi(relay).is_some()).then_some(relay)
+}
+
 /// Before sending to `dst`: if its direct link is too weak and another router reaches it, route through that one.
 /// Zigbee lock held.
 fn use_relay(dst: u16) {
-    let Some(relay) = RELAYS.lock().unwrap().iter().find(|(d, _)| *d == dst).and_then(|(_, r)| r.first().copied()) else {
-        return;
-    };
-    let near = neighbors();
-    let rssi = |a: u16| near.iter().find(|n| n.short_addr == a).map(|n| n.rssi);
-    if rssi(dst).is_some_and(|r| !zgw_core::relay::is_weak(r)) || rssi(relay).is_none() {
-        return;
-    }
+    let Some(relay) = relay_for(dst) else { return };
     unsafe {
         let nb = nwk_neighbor_table_get_by_short(dst);
         if !nb.is_null() {
