@@ -56,6 +56,13 @@ fn hops(from: u16, dst: u16, routes: &[Route]) -> Option<usize> {
     None
 }
 
+/// The source route part of a packet header that leaves the gateway through `relays` (first to last): count, index,
+/// then the relays, the one next to the device first. The index starts at the count; sending moves it to the first relay.
+pub fn source_route(relays: &[u16]) -> Vec<u8> {
+    let n = relays.len() as u8;
+    [n, n].into_iter().chain(relays.iter().rev().flat_map(|r| r.to_le_bytes())).collect()
+}
+
 /// How packets for a router leave the gateway.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Via {
@@ -393,6 +400,12 @@ mod tests {
         p.sent(true, p.gen);
         p.set_relays(vec![1], -99);
         assert_eq!((p.via(NEAR), &p.relays[..]), (Via::Relay(2), &[2, 1][..]));
+    }
+
+    #[test]
+    fn source_route_lists_the_relay_next_to_the_device_first() {
+        assert_eq!(source_route(&[0x24ae, 0xa3c8]), [2, 2, 0xc8, 0xa3, 0xae, 0x24]);
+        assert_eq!(source_route(&[0x24ae]), [1, 1, 0xae, 0x24]);
     }
 
     #[test]

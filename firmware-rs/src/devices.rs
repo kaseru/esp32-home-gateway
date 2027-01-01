@@ -1272,6 +1272,8 @@ fn finish_scan_zb(s: &mut St) {
             }
         }
     }
+    let children = s.devs.iter().filter(|d| d.dev_type == DevType::EndDevice && d.parent != NO_ADDR && d.short_addr != NO_ADDR);
+    zigbee::set_children(children.map(|d| (d.short_addr, d.parent)).collect());
     s.map.scanning = false;
     s.map.scanned_us = now_us();
     s.map.routers_total = s.queue.len() as u8;

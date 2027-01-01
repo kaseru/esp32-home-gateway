@@ -152,6 +152,8 @@ pub fn relay_for(_dst: u16) -> Option<u16> {
 
 pub fn no_answer(_dst: u16) {}
 
+pub fn set_children(_list: Vec<(u16, u16)>) {}
+
 pub fn events() -> Vec<Event> {
     Vec::new()
 }

@@ -7,7 +7,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(esp_idf_zb_enabled, esp32, esp32s2, esp32s3, esp32c3, esp32c5, esp32c6)");
 
     // Our functions run instead of the Zigbee library's (src/zigbee.rs); no effect on chips without Zigbee
-    for f in ["nwk_neighbor_set_outgoing_cost", "nwk_route_table_add_rev_route", "nwk_is_permit_joining"] {
+    for f in ["nwk_neighbor_set_outgoing_cost", "nwk_route_table_add_rev_route", "nwk_is_permit_joining", "nwk_frame_write_hdr"] {
         println!("cargo:rustc-link-arg=-Wl,--wrap={f}");
     }
 

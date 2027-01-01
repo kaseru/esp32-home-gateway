@@ -352,6 +352,12 @@ extern "C" {
     fn real_add_rev_route(dst: u16, next_hop: u16, many_to_one: u8) -> i32;
     fn nwk_route_table_remove_by_dst(dst: u16);
     fn nwk_route_table_remove_by_next_hop(next_hop: u16);
+    #[link_name = "__real_nwk_frame_write_hdr"]
+    fn real_frame_write_hdr(msg: *mut c_void, src: u16, dst: u16, radius: u8, cmd: bool, secure: bool, discover: bool) -> i32;
+    fn zmsg_get_length(msg: *mut c_void) -> u16;
+    fn zmsg_read_bytes(msg: *mut c_void, offset: u16, len: u16, out: *mut u8) -> u16;
+    fn zmsg_remove_header(msg: *mut c_void, len: u16);
+    fn zmsg_prepend_bytes(msg: *mut c_void, len: u16, data: *const u8) -> i32;
 }
 
 /// The library calls this instead of its own function (`--wrap` in build.rs) for every link status it hears, i.e.
@@ -381,6 +387,87 @@ unsafe extern "C" fn __wrap_nwk_neighbor_set_outgoing_cost(nb: *mut c_void, cost
 unsafe extern "C" fn __wrap_nwk_route_table_add_rev_route(dst: u16, next_hop: u16, many_to_one: u8) -> i32 {
     let hop = relay_for(next_hop).filter(|&r| r != dst).unwrap_or(next_hop);
     real_add_rev_route(dst, hop, many_to_one)
+}
+
+/// A device joined through a router (usually a battery device, which has no path of its own).
+struct Child {
+    addr: u16,
+    parent: u16,
+    /// The last packet with the way written into it was lost: let the relay find the parent itself this time
+    plain: bool,
+}
+
+/// Never held while calling the library.
+static CHILDREN: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+const CHILDREN_MAX: usize = 128;
+
+fn set_child(addr: u16, parent: u16) {
+    let mut g = CHILDREN.lock().unwrap();
+    g.retain(|c| c.addr != addr);
+    if parent != 0x0000 && parent != addr {
+        g.insert(0, Child { addr, parent, plain: false });
+        g.truncate(CHILDREN_MAX);
+    }
+}
+
+/// (device, its parent router) as found by a map scan. Devices the scan did not find keep the parent they joined through.
+pub fn set_children(list: Vec<(u16, u16)>) {
+    for (addr, parent) in list {
+        if !CHILDREN.lock().unwrap().iter().any(|c| c.addr == addr && c.parent == parent) {
+            set_child(addr, parent);
+        }
+    }
+}
+
+/// The relay and the parent that carry packets to a device behind a router the gateway reaches only through a relay.
+/// Zigbee lock held.
+fn child_path(dst: u16) -> Option<(u16, u16, bool)> {
+    let (parent, plain) = CHILDREN.lock().unwrap().iter().find(|c| c.addr == dst).map(|c| (c.parent, c.plain))?;
+    if via(dst).is_some() || unsafe { !nwk_neighbor_table_get_by_short(dst).is_null() } {
+        return None; // a router with a path of its own, or the gateway's own child
+    }
+    relay_for(parent).filter(|&r| r != dst).map(|r| (r, parent, plain))
+}
+
+/// The library calls this for every packet it is about to send. A route search cannot find a device whose parent has a
+/// weak link to the gateway: the parent hears the search well and answers straight to the gateway, where the answer
+/// gets lost or is ignored. So the way is written into the packet (source routing): relay, parent, device.
+/// Runs in the Zigbee task.
+#[no_mangle]
+unsafe extern "C" fn __wrap_nwk_frame_write_hdr(
+    msg: *mut c_void,
+    src: u16,
+    dst: u16,
+    radius: u8,
+    cmd: bool,
+    secure: bool,
+    discover: bool,
+) -> i32 {
+    /// Longest packet the library itself still adds a source route to
+    const MAX_LEN: u16 = 104;
+    const HAS_SOURCE_ROUTE: u16 = 0x0400;
+    let err = real_frame_write_hdr(msg, src, dst, radius, cmd, secure, discover);
+    if err != 0 || cmd {
+        return err;
+    }
+    let Some((relay, parent, false)) = child_path(dst) else { return err };
+    // Header (frame control first), then the source route, then the rest
+    let mut hdr = [0u8; 32];
+    zmsg_read_bytes(msg, 0, 2, hdr.as_mut_ptr());
+    let fcf = u16::from_le_bytes([hdr[0], hdr[1]]);
+    // Frame control, both addresses, radius, sequence number; then the IEEE addresses and the multicast byte if present
+    let n = 8 + [(0x0800, 8), (0x1000, 8), (0x0100, 1)].iter().filter(|(bit, _)| fcf & bit != 0).map(|(_, len)| len).sum::<u16>();
+    let route = zgw_core::relay::source_route(&[relay, parent]);
+    if fcf & HAS_SOURCE_ROUTE != 0 || zmsg_get_length(msg) + route.len() as u16 > MAX_LEN {
+        return err;
+    }
+    zmsg_read_bytes(msg, 0, n, hdr.as_mut_ptr());
+    hdr[..2].copy_from_slice(&(fcf | HAS_SOURCE_ROUTE).to_le_bytes());
+    zmsg_remove_header(msg, n);
+    match zmsg_prepend_bytes(msg, route.len() as u16, route.as_ptr()) {
+        0 => zmsg_prepend_bytes(msg, n, hdr.as_ptr()),
+        e => e,
+    }
 }
 
 /// The way to each router (see `zgw_core::relay`). Never held while calling the library.
@@ -479,6 +566,12 @@ fn use_path(dst: u16) {
     };
     if stale {
         unsafe { nwk_route_table_remove_by_dst(dst) };
+    }
+    if let Some((relay, ..)) = child_path(dst) {
+        if route_hop(dst) != Some(relay) {
+            unsafe { real_add_rev_route(dst, relay, 0) };
+        }
+        return;
     }
     let Some(way) = via(dst).filter(|v| *v != Via::Direct) else { return };
     unsafe {
@@ -1120,6 +1213,7 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
                 3 => "rejoined without the network key",
                 _ => "updated",
             };
+            set_child(p.short_addr, if p.status == 2 { 0x0000 } else { p.parent_short });
             log_event(format!(
                 "{} {how} as 0x{:04x} through 0x{:04x}, pairing {}, action {}",
                 eui64::format(&eui(&p.device_addr)),
@@ -1145,6 +1239,9 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
         }
         z::ezb_app_signal_type_e_EZB_ZDO_SIGNAL_DEVICE_UNAVAILABLE => {
             let p = &*(params as *const z::ezb_zdo_signal_device_unavailable_params_t);
+            if let Some(c) = CHILDREN.lock().unwrap().iter_mut().find(|c| c.addr == p.short_addr) {
+                c.plain = !c.plain;
+            }
             log_event(format!("0x{:04x} could not be reached", p.short_addr));
         }
         z::ezb_app_signal_type_e_EZB_NWK_SIGNAL_PERMIT_JOIN_STATUS => {
@@ -1199,6 +1296,10 @@ fn zigbee_task() {
         // Devices that lost the network (missed a channel change, parent gone) come back with a Trust Center rejoin.
         // Most Tuya devices hold only the well-known link key, so without this they could only come back by re-pairing.
         z::ezb_secur_tcpol_set_allow_rejoins_with_well_known_key(true);
+        // By default a new device that has not got its own link key after about 14 s is thrown out again. Behind a weak
+        // router that is often too short, and the device joined and was reset over and over. It still gets the key
+        // whenever it asks.
+        z::ezb_secur_set_tclk_exchange_required(false);
         assert_eq!(z::ezb_bdb_set_primary_channel_set(PRIMARY_CHANNEL_MASK), 0);
         assert_eq!(z::ezb_bdb_set_secondary_channel_set(SECONDARY_CHANNEL_MASK), 0);
         assert_eq!(z::ezb_app_signal_add_handler(Some(app_signal_handler)), 0);
