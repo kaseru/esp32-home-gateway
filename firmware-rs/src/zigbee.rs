@@ -354,6 +354,11 @@ extern "C" {
     fn nwk_route_table_remove_by_next_hop(next_hop: u16);
     #[link_name = "__real_nwk_frame_write_hdr"]
     fn real_frame_write_hdr(msg: *mut c_void, src: u16, dst: u16, radius: u8, cmd: bool, secure: bool, discover: bool) -> i32;
+    #[link_name = "__real_aps_secur_tc_setup_key_pair"]
+    fn real_tc_setup_key_pair(pair: *mut u8) -> i32;
+    #[link_name = "__real_aps_send_frame_confirm"]
+    fn real_send_frame_confirm(msg: *mut c_void, status: i32);
+    fn zmsg_get_offset(msg: *mut c_void) -> u16;
     fn zmsg_get_length(msg: *mut c_void) -> u16;
     fn zmsg_read_bytes(msg: *mut c_void, offset: u16, len: u16, out: *mut u8) -> u16;
     fn zmsg_remove_header(msg: *mut c_void, len: u16);
@@ -392,6 +397,8 @@ unsafe extern "C" fn __wrap_nwk_route_table_add_rev_route(dst: u16, next_hop: u1
 /// A device joined through a router (usually a battery device, which has no path of its own).
 struct Child {
     addr: u16,
+    /// None = found by a map scan
+    ieee: Option<[u8; 8]>,
     parent: u16,
     /// The last packet with the way written into it was lost: let the relay find the parent itself this time
     plain: bool,
@@ -401,12 +408,28 @@ struct Child {
 static CHILDREN: Mutex<Vec<Child>> = Mutex::new(Vec::new());
 const CHILDREN_MAX: usize = 128;
 
-fn set_child(addr: u16, parent: u16) {
+fn set_child(addr: u16, parent: u16, ieee: Option<[u8; 8]>) {
     let mut g = CHILDREN.lock().unwrap();
     g.retain(|c| c.addr != addr);
     if parent != 0x0000 && parent != addr {
-        g.insert(0, Child { addr, parent, plain: false });
+        g.insert(0, Child { addr, ieee, parent, plain: false });
         g.truncate(CHILDREN_MAX);
+    }
+}
+
+/// A device joined as `now` again: forget the addresses it had before. It gets a new one with every join, and
+/// the routes to the old ones would fill the routing table that the other devices need. Zigbee task.
+fn drop_old_addresses(ieee: [u8; 8], now: u16) {
+    let mut old = Vec::new();
+    CHILDREN.lock().unwrap().retain(|c| {
+        let keep = c.ieee != Some(ieee) || c.addr == now;
+        if !keep {
+            old.push(c.addr);
+        }
+        keep
+    });
+    for addr in old {
+        unsafe { nwk_route_table_remove_by_dst(addr) };
     }
 }
 
@@ -414,7 +437,7 @@ fn set_child(addr: u16, parent: u16) {
 pub fn set_children(list: Vec<(u16, u16)>) {
     for (addr, parent) in list {
         if !CHILDREN.lock().unwrap().iter().any(|c| c.addr == addr && c.parent == parent) {
-            set_child(addr, parent);
+            set_child(addr, parent, None);
         }
     }
 }
@@ -427,6 +450,33 @@ fn child_path(dst: u16) -> Option<(u16, u16, bool)> {
         return None; // a router with a path of its own, or the gateway's own child
     }
     relay_for(parent).filter(|&r| r != dst).map(|r| (r, parent, plain))
+}
+
+/// The library prepares the link key of a device that joins. For one that joined before, it keeps the counter of the
+/// last packet it got with that key. A device that was reset counts from 0 again, so its request for a new key would be
+/// dropped as a replay, and it leaves and joins over and over.
+#[no_mangle]
+unsafe extern "C" fn __wrap_aps_secur_tc_setup_key_pair(pair: *mut u8) -> i32 {
+    /// Offset of the incoming frame counter (u32) in the library's key pair
+    const COUNTER_IN: usize = 12;
+    let err = real_tc_setup_key_pair(pair);
+    pair.add(COUNTER_IN).cast::<u32>().write(0);
+    err
+}
+
+/// The library finished sending an acknowledged packet. It tells nobody when one of its own key messages got lost,
+/// which makes the device give up joining, so note it for diagnostics.
+#[no_mangle]
+unsafe extern "C" fn __wrap_aps_send_frame_confirm(msg: *mut c_void, status: i32) {
+    if status != 0 && !msg.is_null() {
+        let (mut fcf, mut cmd) = (0u8, 0u8);
+        zmsg_read_bytes(msg, 0, 1, &mut fcf);
+        zmsg_read_bytes(msg, zmsg_get_offset(msg), 1, &mut cmd);
+        if fcf & 3 == 1 {
+            log_event(format!("Key message 0x{cmd:02x} was not delivered, error {status}"));
+        }
+    }
+    real_send_frame_confirm(msg, status)
 }
 
 /// The library calls this for every packet it is about to send. A route search cannot find a device whose parent has a
@@ -1213,10 +1263,18 @@ unsafe extern "C" fn app_signal_handler(sig: *const z::ezb_app_signal_t) -> bool
                 3 => "rejoined without the network key",
                 _ => "updated",
             };
-            set_child(p.short_addr, if p.status == 2 { 0x0000 } else { p.parent_short });
+            let ieee = eui(&p.device_addr);
+            if p.status == 2 {
+                // The message about the old address may come after the device joined again under a new one
+                set_child(p.short_addr, 0x0000, None);
+                nwk_route_table_remove_by_dst(p.short_addr);
+            } else {
+                set_child(p.short_addr, p.parent_short, Some(ieee));
+                drop_old_addresses(ieee, p.short_addr);
+            }
             log_event(format!(
                 "{} {how} as 0x{:04x} through 0x{:04x}, pairing {}, action {}",
-                eui64::format(&eui(&p.device_addr)),
+                eui64::format(&ieee),
                 p.short_addr,
                 p.parent_short,
                 if permit_open() { "open" } else { "closed" },
