@@ -13,6 +13,7 @@
 //! climate 4               DHT11 temperature / humidity sensor, data on GPIO 4
 //! gas 1 analog            MQ-2 module, analog output on GPIO 1 through a 10k/10k divider
 //! fan 10 power=7          12 V fans, PWM speed wire on GPIO 10, MOSFET that feeds them on GPIO 7 (one per board)
+//! ir 0                    infrared LED module on GPIO 0: remote control of a Daikin air purifier (one per board)
 //! auto off                do not look for sensors on the free auto pins (ESP32-C3, see `auto_eps`)
 //! name 4 Front door       name of whatever is on GPIO 4, also of a sensor found by itself (optional)
 //! model Garden gate       model name shown on the gateway (optional)
@@ -36,6 +37,8 @@ pub enum Io {
     Pms { pin: u8, tx: Option<u8> },
     /// Fans: PWM speed wire, and the MOSFET that switches their power (on when high)
     Fan { pin: u8, power: Option<u8> },
+    /// Infrared LED module
+    Ir { pin: u8 },
     /// DHT11
     Dht { pin: u8 },
     /// MQ-2 analog output, halved by a divider
@@ -87,7 +90,7 @@ impl Cfg {
                     v.push(pin);
                     v.extend(power);
                 }
-                Io::Input { pin, .. } | Io::Dust { pin } | Io::Dht { pin } | Io::Gas { pin } => v.push(pin),
+                Io::Input { pin, .. } | Io::Dust { pin } | Io::Ir { pin } | Io::Dht { pin } | Io::Gas { pin } => v.push(pin),
             }
         }
         v
@@ -119,7 +122,7 @@ impl Io {
     /// Main GPIO
     pub fn pin(&self) -> u8 {
         match *self {
-            Io::Relay { pin, .. } | Io::Input { pin, .. } | Io::Dust { pin } | Io::Pms { pin, .. } | Io::Fan { pin, .. } | Io::Dht { pin } | Io::Gas { pin } => pin,
+            Io::Relay { pin, .. } | Io::Input { pin, .. } | Io::Dust { pin } | Io::Pms { pin, .. } | Io::Fan { pin, .. } | Io::Ir { pin } | Io::Dht { pin } | Io::Gas { pin } => pin,
         }
     }
 }
@@ -190,7 +193,7 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
             }
             _ => {}
         }
-        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, fan, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)")))?;
+        let kind = EpKind::parse(first).ok_or_else(|| err(format!("unknown kind “{first}” (switch, fan, ir, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)")))?;
         if c.eps.len() >= MAX_EPS {
             return Err(err(format!("at most {MAX_EPS} endpoints")));
         }
@@ -264,6 +267,15 @@ pub fn parse(text: &str) -> Result<Cfg, String> {
                 }
                 Io::Fan { pin: p, power }
             }
+            EpKind::Ir => {
+                if low || high || button.is_some() {
+                    return Err(err("ir takes only a GPIO number".into()));
+                }
+                if c.eps.iter().any(|e| e.kind == EpKind::Ir) {
+                    return Err(err("only one infrared sender per board".into()));
+                }
+                Io::Ir { pin: p }
+            }
             EpKind::Climate => {
                 if low || high || button.is_some() {
                     return Err(err("climate takes only a GPIO number".into()));
@@ -315,7 +327,7 @@ mod tests {
 
     #[test]
     fn errors_name_the_line() {
-        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, fan, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)");
+        assert_eq!(parse("switch 4\ndimmer 5").unwrap_err(), "Line 2: unknown kind “dimmer” (switch, fan, ir, contact, water, motion, smoke, gas, co, vibration, climate, dust, other)");
         assert!(parse("switch").unwrap_err().contains("missing GPIO"));
         assert!(parse("switch 99").unwrap_err().contains("not a GPIO"));
         assert!(parse("switch 4 btn=x").unwrap_err().contains("not a GPIO"));
@@ -348,6 +360,14 @@ mod tests {
         assert_eq!(parse("fan 10 power=7\ncontact 7").unwrap_err(), "GPIO 7 is used twice");
         // Next to a relay and a dust sensor, as on an air purifier
         assert_eq!(parse("switch 8 low btn=9\ndust 5 uart tx=6 ep=3\nfan 10 power=7 ep=2").unwrap().eps.len(), 3);
+    }
+
+    #[test]
+    fn infrared() {
+        assert_eq!(parse("ir 0").unwrap().eps[0], EpCfg { ep: 1, kind: EpKind::Ir, io: Io::Ir { pin: 0 } });
+        assert!(parse("ir 0 low").unwrap_err().contains("only a GPIO"));
+        assert!(parse("ir 0\nir 1").unwrap_err().contains("only one infrared"));
+        assert_eq!(parse("ir 1").unwrap().auto_eps().len(), 2, "no gas sensor is looked for on its pin");
     }
 
     #[test]

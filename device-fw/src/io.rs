@@ -4,12 +4,14 @@
 use esp_idf_svc::sys;
 use zgw_core::devcfg::{Cfg, EpCfg, Io};
 use zgw_core::fan::FanMode;
+use zgw_core::ir::IrKey;
 use zgw_core::wdev::{EpInfo, EpKind, EpState, Measure, SwitchCmd};
 
 use crate::dht::{self, Dht};
 use crate::dust::Dust;
 use crate::fan::Fan;
 use crate::gas::{Adc, Gas};
+use crate::ir::Ir;
 use crate::pms::Pms;
 use crate::store::Store;
 
@@ -106,6 +108,8 @@ enum Kind {
     Dust(Dust),
     Pms(Pms),
     Fan(Fan),
+    /// None: could not start
+    Ir(Option<Ir>),
     Dht(Dht),
     /// None: the pin has no ADC
     Gas(Option<Adc>, Gas),
@@ -188,6 +192,7 @@ impl Ios {
                     let mode = st.fan(e.ep).unwrap_or(FanMode::Off);
                     eps.push(Ep { ep: e.ep, pin, info: kind, kind: Kind::Fan(Fan::new(pin, power, mode)) });
                 }
+                Io::Ir { pin } => eps.push(Ep { ep: e.ep, pin, info: kind, kind: Kind::Ir(Ir::new(pin)) }),
                 Io::Dht { pin } => eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Dht(Dht::new(pin)) }),
                 Io::Gas { pin } => {
                     eps.push(Ep { ep: e.ep, pin: e.io.pin(), info: kind, kind: Kind::Gas(Adc::new(pin), Gas::new(crate::now_ms(), st)) });
@@ -328,7 +333,7 @@ impl Ios {
                 Kind::Fan(f) => f.poll(now, pm25),
                 Kind::Dht(d) => d.poll(now),
                 Kind::Gas(adc, g) => adc.as_ref().is_some_and(|a| g.poll(a, now, st)),
-                Kind::Relay { .. } => false,
+                Kind::Relay { .. } | Kind::Ir(_) => false,
             };
             if changed {
                 out.push(Event::Changed(e.ep));
@@ -366,6 +371,11 @@ impl Ios {
         true
     }
 
+    /// Send the signal of a remote control button; false when it did not go out.
+    pub fn ir(&self, ep: u8, key: IrKey) -> bool {
+        matches!(self.eps.iter().find(|e| e.ep == ep).map(|e| &e.kind), Some(Kind::Ir(Some(i))) if i.send(key))
+    }
+
     /// Start or stop live measuring; false if the endpoint cannot do that.
     pub fn measure(&mut self, ep: u8, cmd: SwitchCmd) -> bool {
         let Some(Kind::Pms(d)) = self.eps.iter_mut().find(|e| e.ep == ep).map(|e| &mut e.kind) else { return false };
@@ -392,6 +402,7 @@ impl Ios {
             Kind::Relay { on, .. } => s.on = Some(*on),
             Kind::Input { d, active_low } => s.active = Some(d.stable != *active_low),
             Kind::Dust(d) => s.pm25 = d.value,
+            Kind::Ir(_) => {}
             Kind::Fan(f) => {
                 (s.on, s.mode, s.speed) = (Some(f.ctl.mode != FanMode::Off), Some(f.ctl.mode), Some(f.ctl.speed()));
             }

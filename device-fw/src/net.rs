@@ -211,13 +211,18 @@ impl Net {
                 let kind = self.eps.iter().find(|e| e.ep == ep).map(|e| e.kind);
                 let fan = kind == Some(EpKind::Fan);
                 let dust = kind == Some(EpKind::Dust);
-                let ok = kind.is_some_and(|k| cmd.fits(k))
+                let mut ok = kind.is_some_and(|k| cmd.fits(k))
                     && match kind {
                         Some(EpKind::Dust) => ios.state(ep).is_some_and(|s| s.measure.is_some()),
                         Some(EpKind::Switch) => ios.relay(ep).is_some(),
-                        _ => true, // a fan
+                        _ => true, // a fan or an infrared sender
                     };
-                if ok && c > self.last_c && fan {
+                if let (true, SwitchCmd::Ir(key)) = (ok && c > self.last_c, cmd) {
+                    self.last_c = c;
+                    ok = ios.ir(ep, key);
+                } else if ok && matches!(cmd, SwitchCmd::Ir(_)) {
+                    // A copy of a command already carried out: only answer again
+                } else if ok && c > self.last_c && fan {
                     self.last_c = c;
                     ios.fan(ep, cmd);
                     info!(target: TAG, "Fan on {ep}: {} (from the gateway)", cmd.as_str());
@@ -231,7 +236,7 @@ impl Net {
                     ios.set_relay(ep, on);
                     info!(target: TAG, "Relay {ep} {} (from the gateway)", if on { "on" } else { "off" });
                 }
-                let d = self.link.result(c, ok, (!ok).then_some("This endpoint takes no commands"));
+                let d = self.link.result(c, ok, (!ok).then_some(if kind == Some(EpKind::Ir) { "The infrared signal could not be sent" } else { "This endpoint takes no commands" }));
                 self.send(&d);
                 if ok {
                     self.changed(ep);

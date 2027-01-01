@@ -109,6 +109,7 @@ def wifi_things(d):
               {"temperature": e["temperature"], "humidity": e["humidity"]} if k == "climate" else
               {"pm25": e["pm25"], "pm1": e["pm1"], "pm10": e["pm10"]} if k == "dust" else
               {"on": e["on"], "mode": e["mode"], "speed": e["speed"]} if k == "fan" else
+              {} if k == "ir" else
               {"active": e["active"], "tamper": e["tamper"], "battery_low": e["battery_low"]})
         out.append({"id": thing_id(d["ieee"], e["ep"]), "ieee": d["ieee"], "ep": e["ep"], "name": d["name"] or d["model"] or "Wi-Fi device",
                     "model": d["model"], "kind": k, "commands": COMMANDS.get(k, []), "online": not d["offline"],
@@ -222,6 +223,15 @@ def fan_later(dev, e, cmd):
         e.update(mode=mode, on=mode != "off", speed=FAN_SPEED[mode])
         push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": e["ep"], "ok": True, "error": ""})
         push_event({"type": "devices"})
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def ir_later(dev, e, cmd):
+    def run():
+        time.sleep(0.3)
+        print(f"IR {cmd}", flush=True)
+        push_event({"type": "onoff_result", "ieee": dev["ieee"], "ep": e["ep"], "ok": True, "error": ""})
 
     threading.Thread(target=run, daemon=True).start()
 
@@ -410,7 +420,7 @@ def mesh_devices(name):
               "192.168.1.80", seen=412, offline=True),
         _wifi("34:85:18:6b:91:3a", "Air monitor", "C3-DUST", [_wep(1, "dust", pm25=18.0, pm1=11.0, pm10=24.0, measure="live")], "192.168.1.81", hw=_whw(41.0, -52, 266400)),
         _wifi("34:85:18:6b:91:3c", "Air purifier", "C3-PURIFIER",
-              [_wep(1, "fan", on=True, mode="auto", speed=35), _wep(2, "dust", pm25=12.0, pm1=8.0, pm10=15.0, measure="idle")], "192.168.1.83"),
+              [_wep(1, "fan", on=True, mode="auto", speed=35), _wep(2, "dust", pm25=12.0, pm1=8.0, pm10=15.0, measure="idle"), _wep(3, "ir")], "192.168.1.83"),
         _wifi("34:85:18:6b:91:3b", "Workshop", "C3-AIR",
               [_wep(1, "switch", on=True), _wep(2, "dust", pm25=139.0, pm1=95.0, pm10=164.0, measure="idle"), _wep(3, "dust", pm25=172.0), _wep(4, "dust")], "192.168.1.82"),
     ]
@@ -896,6 +906,10 @@ class Handler(SimpleHTTPRequestHandler):
             dust = next((e for e in (dev.get("wifi") or {}).get("eps", []) if e["ep"] == body.get("ep") and e.get("measure")), None)
             if dust and not dev["offline"]:
                 measure_later(dev, dust, body.get("state") == "on")
+                return self._json(202)
+            ir = next((e for e in (dev.get("wifi") or {}).get("eps", []) if e["ep"] == body.get("ep") and e["kind"] == "ir"), None)
+            if ir and not dev["offline"] and str(body.get("state")).startswith("ir-"):
+                ir_later(dev, ir, body["state"])
                 return self._json(202)
             fan = wifi_fan(dev, body.get("ep"))
             if fan and not dev["offline"] and body.get("state") in COMMANDS["fan"]:

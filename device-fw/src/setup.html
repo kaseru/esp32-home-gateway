@@ -108,6 +108,7 @@ climate 4            DHT11
 dust 3               ZPH02, PM2.5 output
 dust 5 uart tx=6     PMS7003, its TX on GPIO 5, its RX on GPIO 6 (optional)
 fan 10 power=7       fans: speed wire on GPIO 10, MOSFET for their power on GPIO 7
+ir 0                 infrared LED module, remote control of a Daikin air purifier
 gas 1 analog         MQ-2, AO through a 10k/10k divider
 name 5 Front door    name of a pin
 auto off             do not look for sensors
@@ -135,7 +136,7 @@ const VI = {
 'Saved, the board is restarting':'Đã lưu, mạch đang khởi động lại','This page opens again in 15 seconds.':'Trang này tự mở lại sau 15 giây.',
 'The board joins your home WiFi. Then open the gateway web, Devices, Add Wi-Fi device.':'Mạch sẽ vào WiFi nhà. Sau đó mở web gateway, mục Thiết bị, bấm Thêm thiết bị Wi-Fi.','The board joins your home WiFi and connects to the gateway.':'Mạch sẽ vào WiFi nhà và nối lại với gateway.',
 'Not used':'Không dùng','Automatic ({x})':'Tự nhận ({x})','motion':'chuyển động',
-'Relay or light':'Rơ-le hoặc đèn','Push button':'Nút bấm','Door contact':'Cảm biến cửa','Water leak':'Cảm biến rò nước','Motion':'Cảm biến chuyển động','Smoke':'Cảm biến khói','Gas (on/off output)':'Cảm biến gas (ngõ ra bật/tắt)','Gas MQ-2 (analog output)':'Cảm biến gas MQ-2 (ngõ ra analog)','Carbon monoxide':'Cảm biến khí CO','Vibration':'Cảm biến rung','Temperature and humidity (DHT11)':'Nhiệt độ, độ ẩm (DHT11)','Fine dust (ZPH02)':'Bụi mịn (ZPH02)','Fine dust (PMS7003)':'Bụi mịn (PMS7003)','Fan (speed wire)':'Quạt (dây chỉnh tốc độ)','Pin that switches its power':'Chân đóng ngắt nguồn quạt','Not wired, the fan always has power':'Không nối, quạt luôn có điện','Switches the power of the fan on GPIO {n}':'Đóng ngắt nguồn của quạt ở GPIO {n}','Only one fan output per board.':'Mỗi mạch chỉ dùng được một ngõ ra quạt.','Pin on its RX':'Chân nối với RX của nó','Not wired, measures all the time':'Không nối, đo liên tục','With this wire it rests between readings and lasts longer':'Có dây này thì cảm biến nghỉ giữa các lần đo, bền hơn','Wired to RX of the PMS7003 on GPIO {n}':'Nối với RX của PMS7003 ở GPIO {n}','GPIO {n} is used twice.':'GPIO {n} đang dùng cho hai thứ.','Only one PMS7003 per board.':'Mỗi mạch chỉ dùng được một cảm biến PMS7003.','Other sensor':'Cảm biến khác',
+'Relay or light':'Rơ-le hoặc đèn','Push button':'Nút bấm','Door contact':'Cảm biến cửa','Water leak':'Cảm biến rò nước','Motion':'Cảm biến chuyển động','Smoke':'Cảm biến khói','Gas (on/off output)':'Cảm biến gas (ngõ ra bật/tắt)','Gas MQ-2 (analog output)':'Cảm biến gas MQ-2 (ngõ ra analog)','Carbon monoxide':'Cảm biến khí CO','Vibration':'Cảm biến rung','Temperature and humidity (DHT11)':'Nhiệt độ, độ ẩm (DHT11)','Fine dust (ZPH02)':'Bụi mịn (ZPH02)','Fine dust (PMS7003)':'Bụi mịn (PMS7003)','Infrared sender (Daikin air purifier)':'Mắt phát hồng ngoại (máy lọc khí Daikin)','Only one infrared sender per board.':'Mỗi mạch chỉ dùng được một mắt phát hồng ngoại.','Fan (speed wire)':'Quạt (dây chỉnh tốc độ)','Pin that switches its power':'Chân đóng ngắt nguồn quạt','Not wired, the fan always has power':'Không nối, quạt luôn có điện','Switches the power of the fan on GPIO {n}':'Đóng ngắt nguồn của quạt ở GPIO {n}','Only one fan output per board.':'Mỗi mạch chỉ dùng được một ngõ ra quạt.','Pin on its RX':'Chân nối với RX của nó','Not wired, measures all the time':'Không nối, đo liên tục','With this wire it rests between readings and lasts longer':'Có dây này thì cảm biến nghỉ giữa các lần đo, bền hơn','Wired to RX of the PMS7003 on GPIO {n}':'Nối với RX của PMS7003 ở GPIO {n}','GPIO {n} is used twice.':'GPIO {n} đang dùng cho hai thứ.','Only one PMS7003 per board.':'Mỗi mạch chỉ dùng được một cảm biến PMS7003.','Other sensor':'Cảm biến khác',
 'Name of GPIO {n}':'Tên của GPIO {n}','What is on GPIO {n}':'Thứ nối vào GPIO {n}','No name yet':'Chưa đặt tên',
 'Turns on when the pin is':'Bật khi chân ở mức','Triggered when the pin is':'Báo khi chân ở mức','low':'thấp','high':'cao','Turns on and off':'Bật tắt','Pick a relay':'Chọn rơ-le',
 'Now:':'Hiện tại:','on':'bật','off':'tắt','triggered':'đang báo','normal':'bình thường','open':'đang mở','closed':'đang đóng','no reading yet':'chưa có số đo',
@@ -163,7 +164,7 @@ const NOTE = {
   btn: 'BOOT button on the board', rx: 'Also the serial port (RX)', tx: 'Also the serial port (TX)',
 };
 const AUTO = D.chip === 'ESP32C3' ? { 4: 'DHT11', 3: 'motion', 1: 'MQ-2' } : {};
-const FN = [['switch', 'Relay or light'], ['fan', 'Fan (speed wire)'], ['btn', 'Push button'], ['contact', 'Door contact'], ['motion', 'Motion'], ['water', 'Water leak'], ['smoke', 'Smoke'],
+const FN = [['switch', 'Relay or light'], ['fan', 'Fan (speed wire)'], ['ir', 'Infrared sender (Daikin air purifier)'], ['btn', 'Push button'], ['contact', 'Door contact'], ['motion', 'Motion'], ['water', 'Water leak'], ['smoke', 'Smoke'],
   ['gas', 'Gas (on/off output)'], ['analog', 'Gas MQ-2 (analog output)'], ['co', 'Carbon monoxide'], ['vibration', 'Vibration'], ['climate', 'Temperature and humidity (DHT11)'],
   ['dust', 'Fine dust (ZPH02)'], ['pms', 'Fine dust (PMS7003)'], ['other', 'Other sensor']];
 // Second wire of a part, as written in the text
@@ -228,7 +229,7 @@ const txOf = (n) => used().find(([, p]) => SECOND[p.fn] && p.tx === String(n))?.
 const isUsed = (n) => !!(C.pins[n]?.fn || live[n] || txOf(n));
 function nowText(n) {
   const x = live[n];
-  if (!x) return '';
+  if (!x || x.kind === 'ir') return '';
   const f = (v, d) => v.toLocaleString(vi ? 'vi' : 'en', { maximumFractionDigits: d });
   let s;
   if (x.speed != null) s = `${x.speed}%`;
@@ -312,6 +313,8 @@ function check() {
   const second = [...pms, ...fans].map(([, p]) => p.tx).filter(Boolean);
   const twice = second.find((k, i) => C.pins[k]?.fn || second.indexOf(k) !== i);
   if (twice) return [t('GPIO {n} is used twice.', { n: twice }), row(twice, 'fn')];
+  const irs = used().filter(([, p]) => p.fn === 'ir');
+  if (irs.length > 1) return [t('Only one infrared sender per board.'), row(irs[1][0], 'fn')];
   if (fans.length > 1) return [t('Only one fan output per board.'), row(fans[1][0], 'fn')];
   if (pms.length > 1) return [t('Only one PMS7003 per board.'), row(pms[1][0], 'fn')];
   if (bytes(C.model.trim()) > 31) return [t('The board name is too long.'), $('model')];

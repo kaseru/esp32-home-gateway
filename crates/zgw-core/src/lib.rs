@@ -14,6 +14,7 @@ pub mod fan;
 pub mod gas;
 pub mod eui64;
 pub mod ias;
+pub mod ir;
 pub mod led;
 pub mod remote;
 pub mod store;

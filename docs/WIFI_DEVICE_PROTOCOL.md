@@ -64,6 +64,7 @@ kind. `kind` is one of:
 | `climate` | Temperature / humidity sensor | `temperature` (°C), `humidity` (%) |
 | `dust` | Fine dust sensor | `pm25` (µg/m³), optional `pm1` and `pm10`; leave them out when the sensor gives no reading. Optional `measure`, see below |
 | `fan` | Fan with speeds | `on`, `mode` (`off`, `low`, `medium`, `high`, `auto`), `speed` (now, %) |
+| `ir` | Infrared remote control of a Daikin air purifier | none |
 
 `measure` is for a dust sensor that rests between readings and can measure live on request: `idle`, `warmup` (asked for,
 the sensor is starting) or `live`. With it the web shows a button that sends the commands `on` and `off` to the endpoint.
@@ -107,7 +108,9 @@ false.
 ```
 
 **cmd**: switch a relay, or start / stop live measuring of a dust sensor that reports `measure`. `cmd` is `on`, `off` or `toggle`; a `fan`
-also takes `low`, `medium`, `high` and `auto`, and `on` means the mode it last ran in. `c` is the command id: when the gateway sends a command
+also takes `low`, `medium`, `high` and `auto`, and `on` means the mode it last ran in. An `ir`
+endpoint takes only `ir-power`, `ir-auto`, `ir-fan`, `ir-turbo`, `ir-pollen`, `ir-sleep`, `ir-timer`, `ir-brightness`
+and `ir-lock`: each sends that button's signal once. `c` is the command id: when the gateway sends a command
 again because no result came, it uses a new `n` but the same `c`. The board carries out a command only if `c` is
 higher than the last one it carried out, and answers every copy with a result.
 

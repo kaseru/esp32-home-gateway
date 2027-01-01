@@ -20,6 +20,8 @@ pub enum Kind {
     Dust,
     /// Fan with speeds, on Wi-Fi boards
     Fan,
+    /// Infrared remote control, on Wi-Fi boards
+    Ir,
     /// Wireless buttons (scene switch, remote)
     Button,
 }
@@ -33,6 +35,7 @@ impl Kind {
             Self::Climate => "climate",
             Self::Dust => "dust",
             Self::Fan => "fan",
+            Self::Ir => "ir",
             Self::Button => "button",
         }
     }

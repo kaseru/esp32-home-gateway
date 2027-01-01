@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 
 use crate::api::Kind;
 use crate::fan::FanMode;
+use crate::ir::IrKey;
 use crate::ias;
 
 /// UDP port the gateway listens on
@@ -228,6 +229,8 @@ pub enum EpKind {
     Dust,
     /// Fan with speeds: off, low, medium, high, auto
     Fan,
+    /// Infrared remote control: sends only, has no state
+    Ir,
 }
 
 impl EpKind {
@@ -237,6 +240,7 @@ impl EpKind {
             "climate" => Some(Self::Climate),
             "dust" => Some(Self::Dust),
             "fan" => Some(Self::Fan),
+            "ir" => Some(Self::Ir),
             _ => ias::Kind::parse(s).map(Self::Alarm),
         }
     }
@@ -253,6 +257,7 @@ impl EpKind {
             Self::Climate => Kind::Climate,
             Self::Dust => Kind::Dust,
             Self::Fan => Kind::Fan,
+            Self::Ir => Kind::Ir,
         }
     }
 
@@ -262,6 +267,7 @@ impl EpKind {
             Self::Climate => 1,
             Self::Dust => 2,
             Self::Fan => 3,
+            Self::Ir => 4,
             Self::Alarm(k) => 0x10 + ias::Kind::ALL.iter().position(|&x| x == k).unwrap_or(7) as u8,
         }
     }
@@ -272,6 +278,7 @@ impl EpKind {
             1 => Some(Self::Climate),
             2 => Some(Self::Dust),
             3 => Some(Self::Fan),
+            4 => Some(Self::Ir),
             0x10..=0x17 => Some(Self::Alarm(ias::Kind::ALL[(c - 0x10) as usize])),
             _ => None,
         }
@@ -453,6 +460,8 @@ pub enum SwitchCmd {
     Toggle,
     /// Fans only; "off" parses as Off
     Fan(FanMode),
+    /// Button of an infrared remote control
+    Ir(IrKey),
 }
 
 impl SwitchCmd {
@@ -461,7 +470,7 @@ impl SwitchCmd {
             "on" => Some(Self::On),
             "off" => Some(Self::Off),
             "toggle" => Some(Self::Toggle),
-            _ => FanMode::parse(s).map(Self::Fan),
+            _ => FanMode::parse(s).map(Self::Fan).or_else(|| IrKey::parse(s).map(Self::Ir)),
         }
     }
 
@@ -471,14 +480,16 @@ impl SwitchCmd {
             Self::Off => "off",
             Self::Toggle => "toggle",
             Self::Fan(m) => m.as_str(),
+            Self::Ir(k) => k.as_str(),
         }
     }
 
     /// An endpoint of this kind takes the command (dust: only sensors that can measure live)
     pub fn fits(self, kind: EpKind) -> bool {
         match kind {
-            EpKind::Fan => true,
-            EpKind::Switch | EpKind::Dust => !matches!(self, Self::Fan(_)),
+            EpKind::Ir => matches!(self, Self::Ir(_)),
+            EpKind::Fan => !matches!(self, Self::Ir(_)),
+            EpKind::Switch | EpKind::Dust => !matches!(self, Self::Fan(_) | Self::Ir(_)),
             _ => false,
         }
     }
@@ -490,6 +501,7 @@ impl SwitchCmd {
             Self::Off => false,
             Self::Toggle => !on,
             Self::Fan(m) => m != FanMode::Off,
+            Self::Ir(_) => on,
         }
     }
 }
@@ -1274,6 +1286,15 @@ mod tests {
         assert!(SwitchCmd::Fan(FanMode::Low).fits(EpKind::Fan) && !SwitchCmd::Fan(FanMode::Low).fits(EpKind::Switch));
         assert!(SwitchCmd::On.fits(EpKind::Switch) && !SwitchCmd::On.fits(EpKind::Climate));
         assert_eq!(EpKind::from_code(EpKind::Fan.code()), Some(EpKind::Fan));
+    }
+
+    #[test]
+    fn ir_commands() {
+        let p = SwitchCmd::parse("ir-power").unwrap();
+        assert_eq!((p, p.as_str()), (SwitchCmd::Ir(IrKey::Power), "ir-power"));
+        assert!(p.fits(EpKind::Ir) && !p.fits(EpKind::Fan) && !p.fits(EpKind::Switch));
+        assert!(!SwitchCmd::On.fits(EpKind::Ir) && !SwitchCmd::parse("auto").unwrap().fits(EpKind::Ir));
+        assert_eq!(EpKind::from_code(EpKind::Ir.code()), Some(EpKind::Ir));
     }
 
     #[test]

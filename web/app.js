@@ -274,7 +274,7 @@ function onZoneEvent(ev) {
 }
 /* Wi-Fi devices: self-made boards on the home WiFi. Relays come as On/Off endpoints like a Zigbee plug; inputs and
    sensors are in wifi.eps with their kind (contact, water…, climate or dust). */
-const WSENSOR = { climate: ['thermometer', 'Temperature and humidity'], dust: ['wind', 'Fine dust (PM2.5)'], fan: ['wind', 'Fan'] };
+const WSENSOR = { climate: ['thermometer', 'Temperature and humidity'], dust: ['wind', 'Fine dust (PM2.5)'], fan: ['wind', 'Fan'], ir: ['circle-dot', 'Remote control'] };
 const zbDevs = () => (S.devices || []).filter((d) => !d.wifi);
 const wifiInputs = (d) => (d.wifi?.eps || []).filter((e) => ALARM[e.kind]);
 const wifiSensors = (d) => (d.wifi?.eps || []).filter((e) => WSENSOR[e.kind]);
@@ -312,10 +312,10 @@ function measureBar(d, x) {
 }
 const measureNow = (ieee, ep, on) => wifiCmd(ieee, ep, on ? 'on' : 'off');
 // Command to a dust sensor or a fan; `mode` is what the fan's buttons show until it answers
-async function wifiCmd(ieee, ep, state, mode) {
+async function wifiCmd(ieee, ep, state, mode, key_) {
   const key = `${ieee}/${ep}`;
   if (S.pending.has(key)) return;
-  const p = { mode };
+  const p = { mode, key: key_ };
   S.pending.set(key, p);
   redrawSwitches();
   try {
@@ -334,6 +334,16 @@ function fanBar(d, x) {
   return `<span class="measure-bar"><span class="seg fan-seg" role="group" aria-label="${esc(wifiEpLabel(d, x))} – ${esc(devName(d))}"${p ? ' aria-busy="true"' : ''}>${FAN_MODES.map(([m, l]) =>
     `<button type="button" data-action="fan" data-ieee="${esc(d.ieee)}" data-ep="${x.ep}" data-mode="${m}" aria-pressed="${cur === m}"${p || d.offline ? ' disabled' : ''}>${t(l)}</button>`).join('')}</span></span>`;
 }
+// Infrared remote control: one button per signal. It only sends, the machine does not say whether it is on
+const IR_KEYS = [['power', 'On/off'], ['auto', 'Auto'], ['fan', 'Fan speed'], ['turbo', 'Turbo'], ['pollen', 'Pollen'], ['sleep', 'Sleep'],
+  ['timer', 'Off timer'], ['brightness', 'Light level'], ['lock', 'Child lock']];
+function irBar(d, x) {
+  const p = S.pending.get(`${d.ieee}/${x.ep}`);
+  return `<span class="measure-bar"><span class="ir-keys" role="group" aria-label="${esc(wifiEpLabel(d, x))} – ${esc(devName(d))}">${IR_KEYS.map(([k, l]) =>
+    `<button type="button" class="btn btn-outline btn-sm" data-action="ir" data-ieee="${esc(d.ieee)}" data-ep="${x.ep}" data-key="${k}"${p?.key === k ? ' aria-busy="true"' : ''}${p || d.offline ? ' disabled' : ''}>${t(l)}</button>`).join('')}</span></span>`;
+}
+const wifiBar = (d, x) => (x.kind === 'fan' ? fanBar : x.kind === 'ir' ? irBar : measureBar)(d, x);
+const hasBar = (x) => x.measure || x.kind === 'fan' || x.kind === 'ir';
 function wifiReading(e) {
   if (e.kind === 'fan') return e.mode == null ? '' : `<span class="reading"><span class="reading-sub num">${fanText(e)}</span></span>`;
   if (e.kind === 'dust') {
@@ -979,6 +989,7 @@ function deviceWidgets(d) {
       }
       if (x.kind === 'climate') return { kind: 'wclimate', bit: i, x, icon: 'thermometer', label: wifiEpLabel(d, x) };
       if (x.kind === 'dust') return { kind: 'wdust', bit: i, x, icon: 'wind', label: wifiEpLabel(d, x) };
+      if (x.kind === 'ir') return { kind: 'wir', bit: i, x, icon: 'circle-dot', label: wifiEpLabel(d, x) };
       if (x.kind === 'fan') return { kind: 'wfan', bit: i, x, icon: 'wind', label: wifiEpLabel(d, x) };
       return ALARM[x.kind] && { kind: 'walarm', bit: i, x, icon: ALARM[x.kind][0], label: wifiEpLabel(d, x) };
     }).filter(Boolean);
@@ -1023,6 +1034,7 @@ function widgetHtml(d, w) {
     return wrow(wicon('thermometer'), esc(w.label), has ? '' : t('No readings yet'),
       has ? `<span class="w-reading">${x.temperature != null ? `<span class="w-big num">${nf1.format(x.temperature)}°</span>` : ''}${x.humidity != null ? `<span class="w-small num">${ic('droplet')}${nf0.format(x.humidity)}%</span>` : ''}</span>` : '');
   }
+  if (w.kind === 'wir') return wrow(wicon('circle-dot'), esc(w.label), t('Daikin air purifier, sends only'), irBar(d, w.x), 'has-bar');
   if (w.kind === 'wfan') return wrow(wicon('wind', w.x.on ? 'is-on' : ''), esc(w.label), fanText(w.x), fanBar(d, w.x), 'has-bar');
   if (w.kind === 'wdust') {
     const v = w.x.pm25;
@@ -2193,9 +2205,9 @@ function wifiLiveHtml(d) {
   if (ins.length) {
     html += `<div class="field"><span class="section-label">${t('Inputs and sensors')}</span><div class="card list">${ins.map((x) => {
       const haz = x.hazard && x.active;
-      const right = WSENSOR[x.kind] ? wifiReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
-      return `<div class="list-item${x.measure || x.kind === 'fan' ? ' has-bar' : ''}"><span class="item-icon${haz ? ' is-alarm' : x.active || x.on ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
-        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}${pmMore(x)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}${x.kind === 'fan' ? fanBar(d, x) : measureBar(d, x)}</div>`;
+      const right = x.kind === 'ir' ? '' : WSENSOR[x.kind] ? wifiReading(x) || `<span class="muted">${t('No readings yet')}</span>` : wifiAlarmBadge(x);
+      return `<div class="list-item${hasBar(x) ? ' has-bar' : ''}"><span class="item-icon${haz ? ' is-alarm' : x.active || x.on ? ' is-on' : ''}">${ic((WSENSOR[x.kind] || ALARM[x.kind])[0])}</span>
+        <span class="grow"><span class="title">${esc(wifiEpLabel(d, x))}</span><span class="sub">endpoint ${x.ep}${x.pm25 != null ? ` · ${pmLevelHtml(x.pm25)}${pmMore(x)}` : ''}${x.tamper ? ` · ${t('cover open')}` : ''}${x.battery_low ? ` · ${t('battery low')}` : ''}</span></span>${right}${wifiBar(d, x)}</div>`;
     }).join('')}</div></div>`;
   }
   if (!eps.length && !ins.length) html += `<p class="muted">${t('The board has not said what it can do yet.')}</p>`;
@@ -2838,6 +2850,7 @@ const actions = {
   'map-view'(btn) { S.mapList = btn.dataset.list === '1'; renderApp(); },
   'remote-press'(btn) { runPress(btn.dataset.ieee, Number(btn.dataset.button)); },
   cover(btn) { coverCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.act); },
+  ir(btn) { wifiCmd(btn.dataset.ieee, Number(btn.dataset.ep), `ir-${btn.dataset.key}`, null, btn.dataset.key); },
   fan(btn) { wifiCmd(btn.dataset.ieee, Number(btn.dataset.ep), btn.dataset.mode, btn.dataset.mode); },
   measure(btn) { measureNow(btn.dataset.ieee, Number(btn.dataset.ep), !!btn.dataset.on); },
   'toggle-onoff'(btn) { toggleOnOff(btn.dataset.ieee, Number(btn.dataset.ep)); },
@@ -3024,6 +3037,7 @@ function onoffDone(key, ok, error, dev) {
   // Fan: keep the pressed button lit until the new state is loaded
   const x = ok && p.mode && d?.wifi?.eps.find((y) => y.ep === Number(ep));
   if (x) x.mode = p.mode;
+  if (ok && p.key) toast(t('Signal sent: {name}', { name: t(IR_KEYS.find(([k]) => k === p.key)[1]) }), 'ok');
   if (!ok) {
     if (e) e.on = p.prev;
     toast(`${devName(d || dev)}: ${error || t('could not switch on/off')}`, 'err');

@@ -12,6 +12,7 @@ mod fan;
 mod gas;
 mod hw;
 mod io;
+mod ir;
 mod net;
 mod pms;
 mod setup;

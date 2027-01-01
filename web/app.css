@@ -692,6 +692,8 @@ dialog.dlg::backdrop { background: rgb(10 12 16 / 0.45); animation: fade 180ms v
 .wrow.has-bar { flex: 1 0 auto; }
 .wrows > .wrow:only-child .measure-bar { padding-left: 56px; }
 .measure-bar { flex: 0 0 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-left: 48px; }
+.ir-keys { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ir-keys .btn { min-height: 36px; padding: 4px; line-height: 16px; white-space: normal; }
 .fan-seg { display: flex; flex: 1; }
 .fan-seg button { flex: 1; padding: 0 4px; min-height: 36px; }
 .fan-seg button[aria-pressed="true"] { color: var(--primary); }

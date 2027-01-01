@@ -49,6 +49,7 @@ dust 3                 Winsen ZPH02 fine dust sensor (PM2.5) on GPIO 3, see belo
 dust 5 uart            Plantower PMS7003 fine dust sensor (PM1.0, PM2.5, PM10), its TX on GPIO 5, see below
 dust 5 uart tx=6       the same, with GPIO 6 on its RX: rests between readings and lasts longer
 fan 10 power=7         12 V fans: speed wire on GPIO 10, MOSFET for their power on GPIO 7, see below
+ir 0                   infrared LED module on GPIO 0, remote control of a Daikin air purifier, see below
 climate 5              DHT11 temperature / humidity sensor, data on GPIO 5
 gas 0 analog           MQ-2 gas sensor, AO on GPIO 0 through a divider, see below
 auto off               optional: do not look for sensors by itself, see below
@@ -79,6 +80,12 @@ gateway web shows Off / Low / Medium / High / Auto (35, 60, 100 %). Auto follows
 above 25 µg/m³ of PM2.5, high above 80; without a reading it runs low. After a power cut the fan goes back to its last
 mode. Without `power`, Off only sets the speed wire to 0 % and many fans keep turning slowly. Use it for 12 V only,
 never for mains wiring.
+
+**Infrared sender (Daikin air purifier)**: an LED module with its signal pin on the `ir` GPIO (high = light), pointed at
+the machine. The gateway web then shows the buttons of the remote. The codes are those of the MC70L (remote ARC458A7);
+other models may use others. It cannot tell whether the machine is on, and Power turns it on as well as off: use it only
+in sight of the machine. Several older Daikin models (MC75J, MC709 and others made 2006–2009) were recalled for a fire
+risk; do not use those unless Daikin has repaired them.
 
 **MQ-2 gas sensor**: VCC to 5V, GND to G, AO through 10 kΩ to the GPIO and 10 kΩ from the GPIO to GND (AO can reach 5 V,
 which would damage the board). It reports nothing for the first 5 minutes (heater), then learns its level in clean air,

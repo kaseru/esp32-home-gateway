@@ -60,6 +60,7 @@ the same way. Their IEEE address is made from the board's WiFi MAC with `ff:fe` 
 | `climate` | `temperature` (°C), `humidity` (%) | none |
 | `dust` (fine dust sensor) | `pm25` (PM2.5), `pm1` (PM1.0), `pm10` (PM10), all in µg/m³; `pm1` and `pm10` are `null` when the sensor measures PM2.5 only | none |
 | `fan` (fan of a Wi-Fi board) | `on`, `mode` (`off`, `low`, `medium`, `high`, `auto`: follows the dust sensor of the board), `speed` (now, %) | `on` (last mode), `off`, `toggle`, `low`, `medium`, `high`, `auto` |
+| `ir` (infrared remote control on a Wi-Fi board) | empty: it only sends, the machine's state is not known | none; its buttons are only on the gateway web |
 | `button` (wireless scene switch) | `last`: `{button, press}` of the last press, `press` = `single`, `double`, `hold` (Tuya) or `on`, `off`, `toggle` (standard remotes) | none |
 
 New kinds may appear later; ignore kinds you do not know.
