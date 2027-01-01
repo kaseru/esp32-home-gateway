@@ -12,6 +12,7 @@ use esp_idf_svc::sys;
 use esp_idf_svc::sys::zb as z;
 use log::{error, info, warn};
 use zgw_core::eui64;
+use zgw_core::relay::{self, Path, Via};
 
 use crate::devices;
 use crate::nvs::Nvs;
@@ -191,6 +192,7 @@ pub fn current_channel() -> Option<u8> {
 /// Ask `dst` (0xFFFF = everyone, 0x0000 = the gateway itself) to switch to `channel`. Zigbee lock held. A battery device's
 /// parent keeps a unicast for it until its next poll (a few seconds), so send it right after hearing from the device.
 pub fn nwk_update_zb(dst: u16, channel: u8) -> bool {
+    use_path(dst);
     let mut req = z::ezb_zdo_nwk_mgmt_nwk_update_req_t::default();
     req.dst_nwk_addr = dst;
     req.field.scan_channels = 1 << channel;
@@ -293,7 +295,7 @@ fn eui(e: &z::ezb_eui64_s) -> [u8; 8] {
 }
 
 fn short_dst(addr: u16) -> z::ezb_address_t {
-    use_relay(addr);
+    use_path(addr);
     let mut a = z::ezb_address_t::default();
     a.addr_mode = z::ezb_addr_mode_e_EZB_ADDR_MODE_SHORT as _;
     a.u.short_addr = addr;
@@ -334,60 +336,148 @@ pub fn neighbors() -> Vec<Neighbor> {
 // ezb_cert_set_route_cost_policy, does nothing in that version). Check them again when the library is updated.
 extern "C" {
     fn nwk_neighbor_table_get_by_short(short_addr: u16) -> *mut c_void;
-    /// Cost 0 = "the neighbor does not hear us": the library then uses its routing table. Also drops routes to and
-    /// through the neighbor. The neighbor's next link status (every 15 s) sets the cost again.
-    fn nwk_neighbor_set_outgoing_cost(neighbor: *mut c_void, cost: u8);
+    fn nwk_neighbor_get_shortaddr(neighbor: *mut c_void) -> u16;
+    fn nwk_neighbor_get_outgoing_cost(neighbor: *mut c_void) -> u8;
+    /// Cost 0 = "the neighbor does not hear us": the library then uses its routing table for it, and ignores route
+    /// requests coming straight from it, so the neighbor picks a way through another router too. Setting 0 also drops
+    /// the routes to and through the neighbor.
+    #[link_name = "__real_nwk_neighbor_set_outgoing_cost"]
+    fn real_set_outgoing_cost(neighbor: *mut c_void, cost: u8);
     fn nwk_route_table_add_rev_route(dst: u16, next_hop: u16, many_to_one: u8) -> i32;
+    fn nwk_route_table_remove_by_dst(dst: u16);
 }
 
-/// Routers that can carry packets to a device, best first (from the last map scans).
-static RELAYS: Mutex<Vec<(u16, Vec<u16>)>> = Mutex::new(Vec::new());
-/// Packets that arrived / got lost per device since start, for diagnostics.
-static SENT: Mutex<Vec<(u16, u32, u32)>> = Mutex::new(Vec::new());
-
-/// Remember the relays found by a map scan. A device without one keeps those of earlier scans.
-pub fn set_relays(list: Vec<(u16, Vec<u16>)>) {
-    let mut g = RELAYS.lock().unwrap();
-    for (dst, relays) in list.into_iter().filter(|(_, r)| !r.is_empty()) {
-        g.retain(|(d, _)| *d != dst);
-        g.push((dst, relays));
+/// The library calls this instead of its own function (`--wrap` in build.rs) for every link status it hears, i.e.
+/// every 15 s per router. Without it the direct way would open again each time, and what the library sends by itself
+/// (acknowledgements, default responses) would take it. Runs in the Zigbee task.
+#[no_mangle]
+unsafe extern "C" fn __wrap_nwk_neighbor_set_outgoing_cost(nb: *mut c_void, cost: u8) {
+    let dst = nwk_neighbor_get_shortaddr(nb);
+    if cost == 0 || via(dst).is_none_or(|v| v == Via::Direct) {
+        real_set_outgoing_cost(nb, cost);
+    } else {
+        use_path(dst);
     }
 }
 
-pub fn relays() -> Vec<(u16, Vec<u16>)> {
-    RELAYS.lock().unwrap().clone()
+/// The way to each router (see `zgw_core::relay`). Never held while calling the library.
+static PATHS: Mutex<Vec<Path>> = Mutex::new(Vec::new());
+/// Destinations that lost a packet: drop their route before the next one
+static STALE: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+/// Packets that arrived / got lost per device since start, for diagnostics.
+static SENT: Mutex<Vec<(u16, u32, u32)>> = Mutex::new(Vec::new());
+
+fn near() -> Vec<(u16, i8)> {
+    neighbors().iter().map(|n| (n.short_addr, n.rssi)).collect()
+}
+
+/// The paths as they are in flash
+static SAVED: Mutex<Vec<Path>> = Mutex::new(Vec::new());
+
+/// Relays known before the restart, so weak routers are reachable at once instead of after the first map scan.
+fn load_relays() {
+    let Some(b) = Nvs::open(NS, false).ok().and_then(|h| h.get_blob("relays")) else { return };
+    let Some(list) = relay::decode(&b) else { return };
+    *PATHS.lock().unwrap() = list.clone();
+    *SAVED.lock().unwrap() = list;
+}
+
+fn save_relays() {
+    let now = PATHS.lock().unwrap().clone();
+    let mut saved = SAVED.lock().unwrap();
+    if relay::same_relays(&now, &saved) {
+        return;
+    }
+    let r = Nvs::open(NS, true).and_then(|h| {
+        h.set_blob("relays", &relay::encode(&now))?;
+        h.commit()
+    });
+    match r {
+        Ok(()) => *saved = now,
+        Err(e) => warn!(target: TAG, "Failed to save the relays: {e}"),
+    }
+}
+
+/// All routers of the network with the relays a map scan found for each (none = the library finds a path itself when
+/// needed). Zigbee lock held, or the stack not started yet.
+pub fn set_relays(list: Vec<(u16, Vec<u16>)>) {
+    let near = if running() { near() } else { Vec::new() };
+    let mut g = PATHS.lock().unwrap();
+    g.retain(|p| list.iter().any(|(d, _)| *d == p.dst));
+    for (dst, relays) in list {
+        let i = g.iter().position(|p| p.dst == dst).unwrap_or_else(|| {
+            g.push(Path::new(dst));
+            g.len() - 1
+        });
+        g[i].set_relays(relays, near.iter().find(|n| n.0 == dst).map_or(127, |n| n.1));
+    }
+    drop(g);
+    crate::sched::after(0, save_relays);
+}
+
+/// For diagnostics: each router's path and the way it uses now. Zigbee lock held.
+pub fn paths() -> Vec<(Path, Via)> {
+    let near = near();
+    PATHS.lock().unwrap().iter_mut().map(|p| (p.via(&near), p.clone())).map(|(v, p)| (p, v)).collect()
 }
 
 pub fn sent_counts() -> Vec<(u16, u32, u32)> {
     SENT.lock().unwrap().clone()
 }
 
-/// The router that carries packets to `dst` because its direct link is too weak; None = no relay needed or known.
-/// Zigbee lock held.
-pub fn relay_for(dst: u16) -> Option<u16> {
-    let relay = RELAYS.lock().unwrap().iter().find(|(d, _)| *d == dst).and_then(|(_, r)| r.first().copied())?;
-    let near = neighbors();
-    let rssi = |a: u16| near.iter().find(|n| n.short_addr == a).map(|n| n.rssi);
-    (rssi(dst).is_none_or(zgw_core::relay::is_weak) && rssi(relay).is_some()).then_some(relay)
+/// How packets for router `dst` leave now; None = not a known router. Zigbee lock held.
+fn via(dst: u16) -> Option<Via> {
+    let near = near();
+    PATHS.lock().unwrap().iter_mut().find(|p| p.dst == dst).map(|p| p.via(&near))
 }
 
-/// Before sending to `dst`: if its direct link is too weak and another router reaches it, route through that one.
+/// Next hop of the active route to `dst`.
+fn route_hop(dst: u16) -> Option<u16> {
+    routes().iter().find(|r| r.0 == dst && r.2 == 0).map(|r| r.1)
+}
+
+/// The router that carries packets to router `dst`; None = they go straight to it, or no path is known yet.
 /// Zigbee lock held.
-fn use_relay(dst: u16) {
-    let Some(relay) = relay_for(dst) else { return };
+pub fn relay_for(dst: u16) -> Option<u16> {
+    match via(dst)? {
+        Via::Direct => None,
+        Via::Relay(r) => Some(r),
+        Via::Discover => route_hop(dst).filter(|&h| h != dst),
+    }
+}
+
+/// Call before every packet to `dst`: make the library send it the way chosen for it. Zigbee lock held.
+fn use_path(dst: u16) {
+    let stale = {
+        let mut g = STALE.lock().unwrap();
+        let n = g.len();
+        g.retain(|&d| d != dst);
+        g.len() < n
+    };
+    if stale {
+        unsafe { nwk_route_table_remove_by_dst(dst) };
+    }
+    let Some(way) = via(dst).filter(|v| *v != Via::Direct) else { return };
     unsafe {
         let nb = nwk_neighbor_table_get_by_short(dst);
-        if !nb.is_null() {
-            nwk_neighbor_set_outgoing_cost(nb, 0);
+        if !nb.is_null() && nwk_neighbor_get_outgoing_cost(nb) != 0 {
+            real_set_outgoing_cost(nb, 0);
         }
-        if !routes().iter().any(|&(d, hop, status)| d == dst && status == 0 && hop != dst) {
-            nwk_route_table_add_rev_route(dst, relay, 0);
+        if let Via::Relay(r) = way {
+            if route_hop(dst) != Some(r) {
+                nwk_route_table_add_rev_route(dst, r, 0);
+            }
         }
     }
 }
 
-/// Count the outcome of a packet; after a loss the next one tries the next relay.
-fn count_sent(dst: u16, ok: bool) {
+/// The switch count of the path to `dst`, to hand back to `count_sent` with the outcome.
+fn path_gen(dst: u16) -> u16 {
+    PATHS.lock().unwrap().iter().find(|p| p.dst == dst).map_or(0, |p| p.gen)
+}
+
+/// Count the outcome of a packet; after a loss the next one takes another way.
+fn count_sent(dst: u16, ok: bool, gen: u16) {
     {
         let mut g = SENT.lock().unwrap();
         let i = g.iter().position(|c| c.0 == dst).unwrap_or_else(|| {
@@ -396,11 +486,19 @@ fn count_sent(dst: u16, ok: bool) {
         });
         if ok { g[i].1 += 1 } else { g[i].2 += 1 }
     }
-    if !ok {
-        if let Some((_, r)) = RELAYS.lock().unwrap().iter_mut().find(|(d, _)| *d == dst) {
-            r.rotate_left(1);
+    // A battery device has no path of its own, but it may have moved to another parent: look for it again
+    let switched = PATHS.lock().unwrap().iter_mut().find(|p| p.dst == dst).map_or(!ok, |p| p.sent(ok, gen));
+    if switched {
+        let mut g = STALE.lock().unwrap();
+        if !g.contains(&dst) {
+            g.push(dst);
         }
     }
+}
+
+/// A request to `dst` was given up before the library reported its outcome: take another way for the next one.
+pub fn no_answer(dst: u16) {
+    count_sent(dst, false, path_gen(dst));
 }
 
 /// The gateway's own routing table: (destination, next hop, status 0 active … 3 inactive). Zigbee lock held.
@@ -438,16 +536,18 @@ fn sent(addr: u16, err: z::ezb_err_t) -> bool {
 
 /// The stack finished sending a unicast ZCL command (Zigbee task). Status 0 = the device acknowledged it (for a
 /// sleeping device: it picked the packet up when it woke); otherwise it never got there (no route, no answer after the
-/// retries, or a sleeping device that did not wake in time). `user` carries the device address.
+/// retries, or a sleeping device that did not wake in time). `user` carries the device address and
+/// the switch count of its path.
 unsafe extern "C" fn zcl_confirm(cnf: *mut z::ezb_af_user_cnf_t, user: *mut c_void) {
-    let (dst, ok) = (user as usize as u16, cnf.as_ref().is_some_and(|c| c.status == 0));
-    count_sent(dst, ok);
+    let (dst, gen) = (user as usize as u16, (user as usize >> 16) as u16);
+    let ok = cnf.as_ref().is_some_and(|c| c.status == 0);
+    count_sent(dst, ok, gen);
     delivery(dst, ok);
 }
 
 /// Ask the stack to report whether the command reached `addr` (see `zcl_confirm`).
 fn confirm_ctx(addr: u16) -> z::ezb_zcl_cmd_cnf_ctx_t {
-    z::ezb_zcl_cmd_cnf_ctx_t { cb: Some(zcl_confirm), user_ctx: addr as usize as *mut c_void }
+    z::ezb_zcl_cmd_cnf_ctx_t { cb: Some(zcl_confirm), user_ctx: (addr as usize | (path_gen(addr) as usize) << 16) as *mut c_void }
 }
 
 fn cmd_ctrl(addr: u16, ep: u8, cluster: u16) -> z::ezb_zcl_cmd_ctrl_t {
@@ -571,15 +671,20 @@ macro_rules! answered {
     };
 }
 
-/// Callback context: (callback, caller's number, device the request went to).
+/// Callback context: (callback, caller's number, device the request went to, switch count of its path).
+type Ctx<T> = (Cb<T>, u32, u16, u16);
+
 fn pack<T>(cb: Cb<T>, ctx: u32, addr: u16) -> *mut c_void {
-    Box::into_raw(Box::new((cb, ctx, addr))) as *mut c_void
+    Box::into_raw(Box::new((cb, ctx, addr, path_gen(addr)))) as *mut c_void
 }
 
 /// Take back the context in the stack's callback: mark the request as delivered or lost on the map, and when the
-/// device answered, show its reply travelling back.
-unsafe fn unpack<T>(p: *mut c_void, answered: bool) -> (Cb<T>, u32) {
-    let (cb, ctx, addr) = *Box::from_raw(p as *mut (Cb<T>, u32, u16));
+/// device answered, show its reply travelling back. `must` = every device answers this request, so silence is a loss.
+unsafe fn unpack<T>(p: *mut c_void, answered: bool, must: bool) -> (Cb<T>, u32) {
+    let (cb, ctx, addr, gen) = *Box::from_raw(p as *mut Ctx<T>);
+    if answered || must {
+        count_sent(addr, answered, gen);
+    }
     delivery(addr, answered);
     if answered {
         traffic(addr, 0);
@@ -599,18 +704,18 @@ fn send(addr: u16, err: z::ezb_err_t, ctx: *mut c_void, free: unsafe fn(*mut c_v
 
 /// The request was never sent: just free the context.
 unsafe fn free_ctx<T>(p: *mut c_void) {
-    drop(Box::from_raw(p as *mut (Cb<T>, u32, u16)));
+    drop(Box::from_raw(p as *mut Ctx<T>));
 }
 
 /// Bind cluster `cluster` on the device's endpoint `src_ep` to the gateway's endpoint. Result: response status.
 pub fn bind_req(addr: u16, ieee: [u8; 8], src_ep: u8, cluster: u16, cb: Cb<u8>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdp_bind_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<u8>(user, answered!(r));
+        let (cb, ctx) = unpack::<u8>(user, answered!(r), true);
         let res = r.as_ref().filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null()).map(|r| (*r.rsp).status);
         cb(res, ctx);
     }
     let mut req = z::ezb_zdo_bind_req_t::default();
-    use_relay(addr);
+    use_path(addr);
     req.dst_nwk_addr = addr;
     req.field.src_addr.__bindgen_anon_1.u8_ = ieee;
     req.field.src_ep = src_ep;
@@ -627,7 +732,7 @@ pub fn bind_req(addr: u16, ieee: [u8; 8], src_ep: u8, cluster: u16, cb: Cb<u8>, 
 /// Request the endpoint list. Result: the endpoints (None on error or non-zero status).
 pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_active_ep_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<Vec<u8>>(user, answered!(r));
+        let (cb, ctx) = unpack::<Vec<u8>>(user, answered!(r), true);
         let res = r
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
@@ -643,7 +748,7 @@ pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
         cb(res, ctx);
     }
     let mut req = z::ezb_zdo_active_ep_req_t::default();
-    use_relay(addr);
+    use_path(addr);
     req.dst_nwk_addr = addr;
     req.field.nwk_addr_of_interest = addr;
     req.cb = Some(tramp);
@@ -654,7 +759,7 @@ pub fn active_ep_req(addr: u16, cb: Cb<Vec<u8>>, ctx: u32) -> bool {
 
 pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_simple_desc_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<Clusters>(user, answered!(r));
+        let (cb, ctx) = unpack::<Clusters>(user, answered!(r), true);
         let res = r
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
@@ -672,7 +777,7 @@ pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
         cb(res, ctx);
     }
     let mut req = z::ezb_zdo_simple_desc_req_t::default();
-    use_relay(addr);
+    use_path(addr);
     req.dst_nwk_addr = addr;
     req.field.nwk_addr_of_interest = addr;
     req.field.endpoint = ep;
@@ -685,7 +790,7 @@ pub fn simple_desc_req(addr: u16, ep: u8, cb: Cb<Clusters>, ctx: u32) -> bool {
 /// Mgmt_Lqi_req: request a router's neighbor table (from index `start`).
 pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_nwk_mgmt_lqi_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<LqiRsp>(user, answered!(r));
+        let (cb, ctx) = unpack::<LqiRsp>(user, answered!(r), true);
         let res = r
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
@@ -716,7 +821,7 @@ pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
         cb(res, ctx);
     }
     let mut req = z::ezb_zdo_nwk_mgmt_lqi_req_t::default();
-    use_relay(addr);
+    use_path(addr);
     req.dst_nwk_addr = addr;
     req.field.start_index = start;
     req.cb = Some(tramp);
@@ -728,7 +833,7 @@ pub fn lqi_req(addr: u16, start: u8, cb: Cb<LqiRsp>, ctx: u32) -> bool {
 /// Mgmt_Rtg_req: request a router's routing table (from index `start`): for each destination, the next hop.
 pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
     unsafe extern "C" fn tramp(r: *const z::ezb_zdo_nwk_mgmt_rtg_req_result_t, user: *mut c_void) {
-        let (cb, ctx) = unpack::<RtgRsp>(user, answered!(r));
+        let (cb, ctx) = unpack::<RtgRsp>(user, answered!(r), false); // many routers ignore it
         let res = r
             .as_ref()
             .filter(|r| r.error == z::EZB_ERR_NONE as i32 && !r.rsp.is_null())
@@ -752,7 +857,7 @@ pub fn rtg_req(addr: u16, start: u8, cb: Cb<RtgRsp>, ctx: u32) -> bool {
         cb(res, ctx);
     }
     let mut req = z::ezb_zdo_nwk_mgmt_rtg_req_t::default();
-    use_relay(addr);
+    use_path(addr);
     req.dst_nwk_addr = addr;
     req.field.start_index = start;
     req.cb = Some(tramp);
@@ -890,6 +995,7 @@ fn on_network_ready() {
             unsafe { z::ezb_set_tx_power(p) };
             info!(target: TAG, "Transmit power {p} dBm (saved setting)");
         }
+        load_relays();
         devices::on_network_ready();
     });
 }
@@ -1089,6 +1195,7 @@ pub fn permit_join(seconds: u8, via: Option<u16>) -> Result<(), PermitErr> {
 
 /// Mgmt_Permit_Joining_req to one device (Zigbee lock held).
 unsafe fn send_permit(dst: u16, seconds: u8) -> z::ezb_err_t {
+    use_path(dst);
     let mut req = z::ezb_zdo_nwk_mgmt_permit_joining_req_t::default();
     req.dst_nwk_addr = dst;
     req.field.permit_duration = seconds;
@@ -1117,6 +1224,7 @@ unsafe extern "C" fn permit_rsp(r: *const z::ezb_zdo_nwk_mgmt_permit_joining_req
 /// held. A sleepy device's parent keeps the request only until its next poll (a few seconds), so send it right after
 /// hearing from the device.
 pub fn leave_rejoin_zb(short_addr: u16, ieee: [u8; 8]) -> bool {
+    use_path(short_addr);
     let mut req = z::ezb_zdo_nwk_mgmt_leave_req_t::default();
     req.dst_nwk_addr = short_addr;
     req.field.device_addr.__bindgen_anon_1.u8_ = ieee;

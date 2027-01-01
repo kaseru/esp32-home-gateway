@@ -106,9 +106,14 @@ default, saved in flash under `zbradio`). Lowering it can make far devices answe
 to the gateway. API: `POST /api/zigbee/power {"dbm": 14}`; add `"save": false` to try a value until the next restart.
 
 **Weak direct links**: the Zigbee library sends straight to any router that hears the gateway, even when the way back is
-too weak. For routers the gateway hears below -95 dBm it instead sends through a neighbor of the device, taken from the
-routing tables read by the map scan (`zgw-core/src/relay.rs`). `GET /api/zigbee/map` shows the choices (`relays`) and how
-many packets arrived or were lost per device (`sent`).
+too weak. For routers the gateway hears below -95 dBm the firmware closes the direct way, for the library's own
+acknowledgements too, and sends through a neighbor of the device, taken from the routing tables read by the map scan
+(`zgw-core/src/relay.rs`). Battery devices behind such a router follow the same path. When a packet to a router is lost,
+whatever its signal, the next one takes another way: the other relays, a path found by the library, or straight to it (a good direct link is given up only after two losses in
+a row). The relays are kept in flash (`zbradio/relays`), so weak routers are reachable right after a restart.
+`GET /api/zigbee/map` shows the way in use (`relays`) and how many packets arrived or were lost per device (`sent`).
+This replaces a function inside the library (`--wrap` in `firmware-rs/build.rs`): check it again when updating
+esp-zigbee-lib.
 
 **Wireless buttons**: battery scene switches such as the Tuya TS0041–TS0044 have no relay; each press
 is a command sent to the gateway. The device list shows the last press (button, pressed once / twice / held), and the

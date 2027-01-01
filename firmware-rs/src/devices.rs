@@ -135,6 +135,8 @@ struct St {
     /// Routers to query in the current scan
     queue: Vec<u16>,
     queue_pos: usize,
+    /// The router being queried already missed one request (each gets a second try, over another path)
+    retried: bool,
     req_seq: u32,
     /// Routers that did not return their neighbor table in the last scan
     failed: Vec<u16>,
@@ -168,6 +170,7 @@ static ST: Mutex<St> = Mutex::new(St {
     map: MapInfo { scanning: false, scanned_us: 0, routers_total: 0, routers_failed: 0 },
     queue: Vec::new(),
     queue_pos: 0,
+    retried: false,
     req_seq: 0,
     failed: Vec::new(),
     routes: Vec::new(),
@@ -1288,7 +1291,7 @@ fn finish_scan_zb(s: &mut St) {
     rejoin_after_scan(s);
 }
 
-/// Tell the radio side which routers can carry packets to each router (used for those with a weak direct link).
+/// Tell the radio side which routers there are, and which others can carry packets to each (from the last map scan).
 fn update_relays(s: &St) {
     let routes: Vec<zgw_core::relay::Route> = s
         .rtg_tables
@@ -1383,6 +1386,13 @@ fn next_router_zb(s: &mut St) {
 }
 
 fn router_failed_zb(s: &mut St) {
+    if !std::mem::replace(&mut s.retried, true) {
+        if let Some(&r) = s.queue.get(s.queue_pos) {
+            send_lqi_req_zb(s, r, 0);
+            return;
+        }
+    }
+    s.retried = false;
     s.map.routers_failed += 1;
     if let Some(&r) = s.queue.get(s.queue_pos) {
         s.failed.push(r);
@@ -1397,7 +1407,9 @@ fn lqi_timeout(seq: u32) {
         if seq != s.req_seq || !s.map.scanning {
             return;
         }
-        warn!(target: TAG, "Router 0x{:04x} did not return its neighbor table", s.queue[s.queue_pos]);
+        let r = s.queue[s.queue_pos];
+        warn!(target: TAG, "Router 0x{r:04x} did not return its neighbor table");
+        zigbee::no_answer(r);
         s.req_seq += 1;
         router_failed_zb(&mut s);
     });
@@ -1455,6 +1467,7 @@ fn lqi_rsp_cb(res: Option<LqiRsp>, seq: u32) {
 /// Routing table of the current router: look for its route to the gateway. Not every router supports this request;
 /// if it does not answer, move on without counting it as failed (its neighbor table already came in).
 fn rtg_done_zb(s: &mut St) {
+    s.retried = false;
     s.queue_pos += 1;
     next_router_zb(s);
 }
@@ -1554,6 +1567,7 @@ fn start_scan_zb() {
     s.links.clear();
     s.queue.clear();
     s.queue_pos = 0;
+    s.retried = false;
     // Signal last measured by the gateway itself, for neighbors that have not sent anything since (sleeping devices)
     let last: Vec<(u16, u8, Option<i8>)> =
         s.devs.iter().filter(|d| d.rssi.is_some()).filter_map(|d| Some((d.short_addr, d.lqi?, d.rssi))).collect();
@@ -1633,6 +1647,7 @@ fn tick() {
 /// Network is up (called once, in the Zigbee task): schedule the map scan and tick, set up switches / plugs again so
 /// the web has their state right away.
 pub fn on_network_ready() {
+    update_relays(&st()); // no scan yet: weak ones get a path found by the library
     sched::after(MAP_FIRST_MS, scan_alarm);
     sched::after(TICK_MS, tick);
     sched::after(5000, || zigbee::locked(|| ms_kick_zb(&mut st())));

@@ -6,6 +6,9 @@ fn main() {
     // Set by esp-idf-sys from the chip and sdkconfig
     println!("cargo:rustc-check-cfg=cfg(esp_idf_zb_enabled, esp32, esp32s2, esp32s3, esp32c3, esp32c5, esp32c6)");
 
+    // Our function runs instead of the Zigbee library's (src/zigbee.rs, "Relays"); no effect on chips without Zigbee
+    println!("cargo:rustc-link-arg=-Wl,--wrap=nwk_neighbor_set_outgoing_cost");
+
     // Firmware version: git commit hash, same as ESP-IDF sets for the C build.
     let ver = run("git", &["describe", "--always", "--dirty", "--exclude", "*"]).unwrap_or_else(|| "unknown".into());
     // Build date/time in the C build's format ("Dec 16 2026", "08:11:09").

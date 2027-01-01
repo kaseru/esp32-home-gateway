@@ -8,6 +8,7 @@ use esp_idf_svc::sys;
 use log::{info, warn};
 use serde_json::{json, Map, Value};
 use zgw_core::eui64;
+use zgw_core::relay::Via;
 use zgw_core::remote::{self, Cmd, Press, Rule};
 
 use crate::httpd::{self, Req, GET, POST};
@@ -1081,7 +1082,18 @@ fn h_map(r: &mut Req) -> R {
         .iter()
         .map(|l| json!({ "from": l.from, "to": l.to, "lqi": l.lqi, "relation": l.relation }))
         .collect();
-    let (routes, records) = zigbee::locked(|| (zigbee::routes(), zigbee::route_records()));
+    let (routes, records, paths) = zigbee::locked(|| (zigbee::routes(), zigbee::route_records(), zigbee::paths()));
+    let paths: Vec<Value> = paths
+        .iter()
+        .map(|(p, now)| {
+            let now = match now {
+                Via::Direct => json!("direct"),
+                Via::Relay(r) => json!(r),
+                Via::Discover => json!("library"),
+            };
+            json!({ "dst": p.dst, "via": p.relays, "now": now, "weak": p.weak, "switches": p.gen })
+        })
+        .collect();
     let routes: Vec<Value> = routes.iter().map(|&(d, h, s)| json!({ "dst": d, "next_hop": h, "status": s })).collect();
     let records: Vec<Value> = records.iter().map(|(d, p)| json!({ "dst": d, "path": p })).collect();
     send_json(
@@ -1090,7 +1102,7 @@ fn h_map(r: &mut Req) -> R {
         &json!({
             "gw_routes": routes,
             "gw_paths": records,
-            "relays": zigbee::relays().iter().map(|(d, r)| json!({ "dst": d, "via": r })).collect::<Vec<_>>(),
+            "relays": paths,
             "sent": zigbee::sent_counts().iter().map(|(d, ok, lost)| json!({ "dst": d, "ok": ok, "lost": lost })).collect::<Vec<_>>(),
             "router_tables": devices::rtg_tables().iter().map(|e| json!({ "router": e.router, "dst": e.dst, "next_hop": e.next_hop, "status": e.status })).collect::<Vec<_>>(),
             "router_routes": devices::rtg_info().iter().map(|(r, o, n)| json!({ "router": r, "result": o, "entries": n })).collect::<Vec<_>>(),

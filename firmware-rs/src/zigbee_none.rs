@@ -148,7 +148,9 @@ pub fn relay_for(_dst: u16) -> Option<u16> {
     None
 }
 
-pub fn relays() -> Vec<(u16, Vec<u16>)> {
+pub fn no_answer(_dst: u16) {}
+
+pub fn paths() -> Vec<(zgw_core::relay::Path, zgw_core::relay::Via)> {
     Vec::new()
 }
 
