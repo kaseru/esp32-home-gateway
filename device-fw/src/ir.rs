@@ -20,16 +20,18 @@ impl Ir {
             trans_queue_depth: 1,
             ..Default::default()
         };
-        let carrier = sys::rmt_carrier_config_t { frequency_hz: CARRIER_HZ, duty_cycle: 0.33, ..Default::default() };
+        // Half on and the strongest pin drive, for range: weak light made the purifier miss presses
+        let carrier = sys::rmt_carrier_config_t { frequency_hz: CARRIER_HZ, duty_cycle: 0.5, ..Default::default() };
         let e = unsafe {
             [
                 sys::rmt_new_tx_channel(&c, &mut s.ch),
                 sys::rmt_apply_carrier(s.ch, &carrier),
                 sys::rmt_new_copy_encoder(&sys::rmt_copy_encoder_config_t::default(), &mut s.enc),
                 sys::rmt_enable(s.ch),
+                sys::gpio_set_drive_capability(pin as i32, sys::gpio_drive_cap_t_GPIO_DRIVE_CAP_3),
             ]
         };
-        if e != [sys::ESP_OK; 4] {
+        if e != [sys::ESP_OK; 5] {
             log::warn!(target: "IR", "No infrared on GPIO {pin}: {e:?}");
             return None;
         }

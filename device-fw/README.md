@@ -82,7 +82,7 @@ mode. Without `power`, Off only sets the speed wire to 0 % and many fans keep tu
 never for mains wiring.
 
 **Infrared sender (Daikin air purifier)**: an LED module with its signal pin on the `ir` GPIO (high = light), pointed at
-the machine. The gateway web then shows the buttons of the remote. The codes are those of the MC70L (remote ARC458A7);
+the machine. The gateway web then shows the buttons of the remote. The codes are those of the MC70L (remote ARC458A7) and work on the MC75JK-W too;
 other models may use others. It cannot tell whether the machine is on, and Power turns it on as well as off: use it only
 in sight of the machine. Several older Daikin models (MC75J, MC709 and others made 2006–2009) were recalled for a fire
 risk; do not use those unless Daikin has repaired them.

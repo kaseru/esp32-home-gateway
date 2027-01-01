@@ -1,5 +1,5 @@
-//! Infrared remote of Daikin air purifiers: one code per button, as sent by the remote ARC458A7 of the MC70L. Older
-//! models (remote ARC457A2) are expected to be close relatives, which is not confirmed.
+//! Infrared remote of Daikin air purifiers: one code per button, as sent by the remote ARC458A7 of the MC70L. The
+//! older MC75JK-W (remote ARC457A2) obeys them too.
 //!
 //! Codes from github.com/maraswrona/Daikin-MC70L-IR-Remote, same as the recordings in
 //! github.com/GregKolod/Daikin-MC70L-IR-Codes-ESPHOME. Bytes go out lowest bit first, the last one is the sum of the
