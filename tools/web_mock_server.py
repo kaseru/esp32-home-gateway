@@ -522,7 +522,7 @@ def status():
                    "channel_check": {"ago_s": 1260, "channel": 15, "wifi_networks": 9, "moved_to": None, "suggested": 25,
                                      "wifi_dbm": [{"channel": 15, "dbm": -42.3}, {"channel": 20, "dbm": -78.6},
                                                   {"channel": 25, "dbm": None}, {"channel": 11, "dbm": -88.1}]},
-                   "channel_move": move_json(s)},
+                   "channel_move": move_json(s), "tx_power_dbm": s.get("tx_power", 20)},
         "led": s["led"],
         "wifi_devices": {"devices": sum(1 for d in s["devices"] if d.get("wifi")),
                          "devices_offline": sum(1 for d in s["devices"] if d.get("wifi") and d["offline"]),
@@ -531,7 +531,8 @@ def status():
     if s["scenario"] == "nozigbee":
         v["system"].update(chip="ESP32-S3 rev v0.2", flash_size=4194304, app_partition_size=1966080)
         v["firmware"]["zigbee"] = ""
-        v["zigbee"].update(state="unsupported", channel=0, pan_id=0, ext_pan_id="00:00:00:00:00:00:00:00", channel_check=None)
+        v["zigbee"].update(state="unsupported", channel=0, pan_id=0, ext_pan_id="00:00:00:00:00:00:00:00", channel_check=None,
+                           tx_power_dbm=None)
         v["led"] = None  # as on boards without an RGB LED
     return v
 
@@ -791,6 +792,12 @@ class Handler(SimpleHTTPRequestHandler):
                         push_event({"type": "device_joined", "short_addr": j["short_addr"], "ieee": j["ieee"]})
                 threading.Thread(target=join_later, daemon=True).start()
             return self._json(200, {"permit_join_s": sec, "permit_total_s": sec or 180, "permit_via": via})
+        if url.path == "/api/zigbee/power":
+            dbm = body.get("dbm")
+            if not isinstance(dbm, int) or not -15 <= dbm <= 20:
+                return self._json(400, {"error": "Transmit power must be -15 to 20 dBm"})
+            STATE["tx_power"] = dbm
+            return self._json(200, {"tx_power_dbm": dbm})
         if url.path == "/api/zigbee/channel":
             m = STATE.get("move")
             active = m and m["phase"] in ("notify", "moving", "verify")

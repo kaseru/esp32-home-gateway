@@ -604,6 +604,11 @@ const VI = {
   'Some battery devices did not come back; pair them again': 'Có thiết bị chạy pin chưa quay lại, hãy ghép lại các thiết bị đó',
   'No battery device came back, so the network went back to the old channel': 'Không thiết bị chạy pin nào quay lại nên mạng đã về kênh cũ',
   // Radio channel card
+  'Transmit power': 'Công suất phát',
+  'Lower it if far devices keep trying to reach the gateway directly instead of going through a nearby repeater.': 'Giảm xuống nếu thiết bị ở xa cứ cố nối thẳng về gateway thay vì đi qua bộ kích sóng gần đó.',
+  'Could not change the transmit power: {err}': 'Không đổi được công suất phát: {err}',
+  'Transmit power must be -15 to 20 dBm': 'Công suất phát phải từ -15 đến 20 dBm',
+  'The transmit power changed but could not be saved': 'Đã đổi công suất phát nhưng không lưu được',
   'Radio channel': 'Kênh sóng',
   'Zigbee shares the 2.4 GHz band with WiFi. A channel away from nearby WiFi gives a steadier signal.': 'Zigbee dùng chung băng 2,4 GHz với WiFi. Kênh xa các mạng WiFi xung quanh cho sóng ổn định hơn.',
   'Quiet': 'Yên',

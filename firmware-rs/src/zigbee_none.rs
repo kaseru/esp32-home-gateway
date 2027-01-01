@@ -50,6 +50,10 @@ pub fn tx_power() -> Option<i8> {
     None
 }
 
+pub fn set_tx_power(_dbm: i8, _save: bool) -> Result<(), PowerErr> {
+    Err(PowerErr::NotRunning)
+}
+
 pub fn current_channel() -> Option<u8> {
     None
 }

@@ -1310,6 +1310,31 @@ function moveResult(m) {
   const missing = m.phase === 'done' && m.devices.some((x) => x.state === 'missing');
   return alertBox(kind, esc(tServer(m.note))) + (missing ? `<dl class="rows" style="margin:0">${moveDevRows(m)}</dl>` : '');
 }
+const TX_POWERS = [20, 14, 8, 2];
+function powerRow(z) {
+  const cur = z.tx_power_dbm;
+  if (cur == null) return '';
+  const list = TX_POWERS.includes(cur) ? TX_POWERS : [...TX_POWERS, cur].sort((a, b) => b - a);
+  return `<div class="row"><dt>${t('Transmit power')}</dt><dd><div class="seg" role="group" aria-label="${t('Transmit power')}">${list.map((p) =>
+    `<button type="button" data-action="tx-power" data-dbm="${p}" aria-pressed="${p === cur}">${p} dBm</button>`).join('')}</div>
+    <span class="hint led-hint">${t('Lower it if far devices keep trying to reach the gateway directly instead of going through a nearby repeater.')}</span></dd></div>`;
+}
+async function setTxPower(dbm) {
+  const z = S.status.zigbee, prev = z.tx_power_dbm;
+  if (prev === dbm) return;
+  const show = (p) => {
+    if (S.status?.zigbee) S.status.zigbee.tx_power_dbm = p;
+    renderApp();
+    $(`[data-action="tx-power"][data-dbm="${p}"]`)?.focus();
+  };
+  show(dbm);
+  try {
+    show((await api('POST', '/api/zigbee/power', { dbm })).tx_power_dbm ?? dbm);
+  } catch (e) {
+    show(prev);
+    toast(t('Could not change the transmit power: {err}', { err: e.message }), 'err');
+  }
+}
 function channelSection(z) {
   const c = z.channel_check, m = z.channel_move;
   const active = m && MOVE_ACTIVE.includes(m.phase);
@@ -1326,7 +1351,7 @@ function channelSection(z) {
       <div class="group-head"><div class="group-icon">${ic('wifi', 'icon-20')}</div>
         <div class="grow"><h2 class="group-title" id="net-channel">${t('Radio channel')}</h2><p class="group-desc">${t('Zigbee shares the 2.4 GHz band with WiFi. A channel away from nearby WiFi gives a steadier signal.')}</p></div></div>
       ${body ? `<div class="stack channel-body">${body}</div>` : ''}
-      ${rows ? `<dl class="rows channel-rows" style="margin:0">${rows}</dl>` : ''}
+      ${rows || z.tx_power_dbm != null ? `<dl class="rows channel-rows" style="margin:0">${rows}${powerRow(z)}</dl>` : ''}
       <p class="hint channel-foot">${c ? t('Checked {ago} · {n} WiFi networks nearby', { ago: timeAgo(c.ago_s), n: c.wifi_networks }) : t('The gateway checks nearby WiFi 3 minutes after start, then every 6 hours.')}</p>
     </section>`;
 }
@@ -2876,6 +2901,7 @@ const actions = {
     const k = ['mode', 'level', 'rx_color', 'tx_color'].find((k) => btn.dataset[k] != null);
     setLed({ [k]: btn.dataset[k] });
   },
+  'tx-power'(btn) { setTxPower(Number(btn.dataset.dbm)); },
   'led-activity'() { setLed({ activity: !S.status.led.activity }, '[data-action="led-activity"]'); },
   async 'led-identify'(btn) {
     setBusy(btn, true, t('Sending command…'));

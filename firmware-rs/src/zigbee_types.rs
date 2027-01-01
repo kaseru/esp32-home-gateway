@@ -51,6 +51,16 @@ pub struct Info {
     pub joins: Vec<Join>,
 }
 
+/// Transmit power the radio accepts, dBm
+pub const TX_POWER_RANGE: std::ops::RangeInclusive<i8> = -15..=20;
+
+pub enum PowerErr {
+    NotRunning,
+    Busy,
+    /// In use now, but could not be stored for the next start
+    NotSaved,
+}
+
 static EVENT_CB: OnceLock<fn(&str)> = OnceLock::new();
 
 pub fn set_event_cb(cb: fn(&str)) {

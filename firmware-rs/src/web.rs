@@ -476,6 +476,23 @@ fn h_channel(r: &mut Req) -> R {
     }
 }
 
+/// Radio transmit power: {"dbm": -15..20, "save": true}. With "save": false it lasts until the next restart.
+fn h_power(r: &mut Req) -> R {
+    require_auth!(r);
+    let v = body!(r);
+    let dbm = v.get("dbm").and_then(Value::as_i64).and_then(|p| i8::try_from(p).ok());
+    let Some(dbm) = dbm.filter(|p| zigbee::TX_POWER_RANGE.contains(p)) else {
+        return err(r, 400, "Transmit power must be -15 to 20 dBm");
+    };
+    let save = v.get("save").and_then(Value::as_bool).unwrap_or(true);
+    match zigbee::set_tx_power(dbm, save) {
+        Ok(()) => send_json(r, 200, &json!({ "tx_power_dbm": zigbee::tx_power() })),
+        Err(zigbee::PowerErr::NotRunning) => err(r, 503, "Zigbee is not ready"),
+        Err(zigbee::PowerErr::Busy) => err(r, 503, "Zigbee is busy, try again in a few seconds"),
+        Err(zigbee::PowerErr::NotSaved) => err(r, 500, "The transmit power changed but could not be saved"),
+    }
+}
+
 /// Safe channel move in progress or last finished (null = none since start).
 fn channel_move_json() -> Value {
     use crate::chan::Phase;
@@ -1271,6 +1288,7 @@ pub fn start() {
         (c"/api/wifi", POST, h_wifi_set, false),
         (c"/api/zigbee/permit", POST, h_permit, false),
         (c"/api/zigbee/channel", POST, h_channel, false),
+        (c"/api/zigbee/power", POST, h_power, false),
         (c"/api/zigbee/beacons", GET, h_beacons, false),
         (c"/api/reboot", POST, h_reboot, false),
         (c"/api/led", POST, h_led, false),

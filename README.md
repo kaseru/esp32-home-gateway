@@ -101,6 +101,10 @@ you can tell it has power. **Settings → Status light** picks what it does next
 (steady green = normal, blue blinking = pairing open, red blinking = home WiFi lost, yellow blinking = setup WiFi on), or
 stay off entirely, plus brightness and a button that blinks it white for 5 seconds to find the board.
 
+**Transmit power**: **Devices → Zigbee network → Radio channel** sets how strongly the gateway transmits (20 dBm by
+default, saved in flash under `zbradio`). Lowering it can make far devices answer through a repeater instead of straight
+to the gateway. API: `POST /api/zigbee/power {"dbm": 14}`; add `"save": false` to try a value until the next restart.
+
 **Wireless buttons**: battery scene switches such as the Tuya TS0041–TS0044 have no relay; each press
 is a command sent to the gateway. The device list shows the last press (button, pressed once / twice / held), and the
 device dialog lets you pick what each press does: turn on, turn off or toggle any plug or switch button. The gateway

@@ -14,6 +14,7 @@ use log::{error, info, warn};
 use zgw_core::eui64;
 
 use crate::devices;
+use crate::nvs::Nvs;
 use crate::util::{cstr_ptr, now_us};
 pub use crate::zigbee_types::*;
 
@@ -24,6 +25,8 @@ const MAX_CHILDREN: u8 = 32;
 const PRIMARY_CHANNEL_MASK: u32 = 1 << 15;
 const SECONDARY_CHANNEL_MASK: u32 = 0x07FF_F800;
 const RECENT_JOINS: usize = 16;
+/// Saved radio settings
+const NS: &str = "zbradio";
 static MANUFACTURER: &[u8] = b"\x05DG-lx\0";
 static MODEL: &[u8] = b"\x0bC6-ZGW-0001\0";
 
@@ -149,6 +152,29 @@ pub fn tx_power() -> Option<i8> {
     let mut p: i8 = 0;
     unsafe { z::ezb_get_tx_power(&mut p) };
     Some(p)
+}
+
+/// Change the transmit power at once. `save` keeps it after a restart; without it the change is only a trial.
+/// Less power makes far devices stop hearing the gateway directly, so they answer through a repeater instead of
+/// straight to the gateway with a signal too weak to arrive.
+pub fn set_tx_power(dbm: i8, save: bool) -> Result<(), PowerErr> {
+    if !running() {
+        return Err(PowerErr::NotRunning);
+    }
+    {
+        let _g = lock(Some(2000)).ok_or(PowerErr::Busy)?;
+        unsafe { z::ezb_set_tx_power(dbm) };
+    }
+    info!(target: TAG, "Transmit power {dbm} dBm{}", if save { "" } else { " (until restart)" });
+    if save {
+        Nvs::open(NS, true)
+            .and_then(|h| {
+                h.set_u8("tx_dbm", dbm as u8)?;
+                h.commit()
+            })
+            .map_err(|_| PowerErr::NotSaved)?;
+    }
+    Ok(())
 }
 
 /// Network channel the stack is on right now (also refreshes the copy shown in the status).
@@ -776,6 +802,11 @@ fn on_network_ready() {
         unsafe {
             z::ezb_zcl_core_action_handler_register(Some(zcl_action_handler));
             z::ezb_zcl_raw_command_handler_register(Some(raw_frame_handler));
+        }
+        let saved = Nvs::open(NS, false).ok().and_then(|h| h.get_u8("tx_dbm")).map(|v| v as i8);
+        if let Some(p) = saved.filter(|p| TX_POWER_RANGE.contains(p)) {
+            unsafe { z::ezb_set_tx_power(p) };
+            info!(target: TAG, "Transmit power {p} dBm (saved setting)");
         }
         devices::on_network_ready();
     });
